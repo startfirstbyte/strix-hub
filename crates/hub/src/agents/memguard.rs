@@ -498,11 +498,9 @@ mod tests {
                 let room = hub
                     .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
                     .unwrap();
-                hub.set_room_permission_mode(
-                    &room.code,
-                    crate::permissions::RoomPermissionMode::AcceptEdits,
-                )
-                .unwrap();
+                hub.conn()
+                    .execute("UPDATE rooms SET permission_mode=NULL", [])
+                    .unwrap();
                 hub.launch_test_agent(&room.code, Provider::Claude, &["Code"])
                     .unwrap();
                 hub.post_user(&room.code, "@Coder start").unwrap();
@@ -600,11 +598,9 @@ mod tests {
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
             .unwrap();
-        hub.set_room_permission_mode(
-            &room.code,
-            crate::permissions::RoomPermissionMode::AcceptEdits,
-        )
-        .unwrap();
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode=NULL", [])
+            .unwrap();
         let member = hub
             .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();

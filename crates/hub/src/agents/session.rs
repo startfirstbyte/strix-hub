@@ -8,12 +8,6 @@ use anyhow::{Result, bail};
 use rusqlite::params;
 use std::time::Instant;
 
-/// You're forced to open a new session when you don't know the context window.
-#[cfg(test)]
-pub(crate) fn session_rollover_limit() -> i64 {
-    session_rollover_limit_for(None)
-}
-
 pub(crate) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
     rollover_limit_from(
         std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(),
@@ -66,21 +60,6 @@ impl Hub {
         Ok(())
     }
 
-    #[cfg(any(windows, test))]
-    pub(super) fn note_isolated_session_growth(
-        &self,
-        member_id: i64,
-        session: &str,
-        tokens: i64,
-    ) -> Result<()> {
-        self.conn().execute(
-            "UPDATE members SET session_tokens = session_tokens + ?3
-             WHERE id = ?1 AND cli_session_id = ?2",
-            params![member_id, session, tokens],
-        )?;
-        Ok(())
-    }
-
     /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
@@ -109,10 +88,6 @@ impl Hub {
             } else {
                 discard_compacted_session_handoff(conn, job.member_id)?;
             }
-            return Ok(false);
-        }
-        // The isolated adapter opens the replacement before changing the stored session.
-        if isolated_antigravity_session(job).is_some() {
             return Ok(false);
         }
         let session = initial_cli_session(job.provider);
@@ -293,7 +268,7 @@ fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Resul
 /// `read_upto_msg_id` to NULL to request a full briefing.
 /// Keep `session_context_window` for the same model and preserve any handoff.
 /// Manual Restart discards the handoff separately.
-pub(super) fn start_fresh_session(
+fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
     session: Option<&str>,
@@ -307,22 +282,8 @@ pub(super) fn start_fresh_session(
     Ok(())
 }
 
-pub(super) fn isolated_antigravity_session(job: &AgentJob) -> Option<&str> {
-    job.session.as_deref()?.strip_prefix("isolated:")
-}
-
 pub(super) fn handoff_due(tokens: i64, limit: i64) -> bool {
     tokens < limit && i128::from(tokens) * 100 >= i128::from(limit) * 85
-}
-
-#[cfg(any(windows, test))]
-pub(super) fn oversized_session(
-    conn: &rusqlite::Connection,
-    member_id: i64,
-    limit_for: impl FnOnce(Option<i64>) -> i64,
-) -> Result<Option<i64>> {
-    let (tokens, limit) = session_usage(conn, member_id, limit_for)?;
-    Ok((tokens >= limit).then_some(tokens))
 }
 
 fn session_usage(
@@ -338,7 +299,7 @@ fn session_usage(
     Ok((tokens, limit_for(window)))
 }
 
-pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
+fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
     let current = conn.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM members WHERE id = ?1 AND status != 'removed' AND cli_session_id IS ?2
@@ -352,7 +313,7 @@ pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob)
     Ok(())
 }
 
-pub(super) fn replace_large_session(
+fn replace_large_session(
     conn: &rusqlite::Connection,
     job: &AgentJob,
     session: Option<&str>,

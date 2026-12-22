@@ -94,15 +94,12 @@ fn reviewer(job: &AgentJob) -> &'static str {
 }
 
 fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
-    let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
     let approval = if restricted_profile(job) && !job.can_write {
         "never"
-    } else if manual {
-        "untrusted"
     } else {
         "on-request"
     };
-    let writable = job.can_write && !manual;
+    let writable = job.can_write;
     let mut params = json!({
         "cwd": job.folder,
         "approvalPolicy": approval,
@@ -129,21 +126,18 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     )
     .await?;
     rpc.notify("initialized").await?;
-    let restricted = restricted_profile(job);
-    if restricted {
-        let requirements = rpc.request("configRequirements/read", json!({})).await?;
-        let config = rpc
-            .request(
-                "config/read",
-                json!({"cwd":job.folder,"includeLayers":true}),
-            )
-            .await?;
-        validate_restricted_profile(&requirements, &config, job.can_write)
-            .context("Could not verify the restricted Codex profile")?;
-    }
+    let requirements = rpc.request("configRequirements/read", json!({})).await?;
+    let config = rpc
+        .request(
+            "config/read",
+            json!({"cwd":job.folder,"includeLayers":true}),
+        )
+        .await?;
+    validate_restricted_profile(&requirements, &config, job.can_write)
+        .context("Could not verify the restricted Codex profile")?;
     let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
-    validate_review_policy(&started, approval, writable, restricted, reviewer(job))?;
+    validate_review_policy(&started, approval, writable, reviewer(job))?;
     let id = started["thread"]["id"]
         .as_str()
         .context("Codex did not return a thread ID")?
@@ -159,7 +153,6 @@ fn validate_review_policy(
     started: &Value,
     approval: &str,
     writable: bool,
-    restricted: bool,
     reviewer: &str,
 ) -> Result<()> {
     let sandbox_type = if writable {
@@ -175,13 +168,10 @@ fn validate_review_policy(
     {
         bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
     }
-    if restricted {
-        ensure!(
-            started["approvalsReviewer"] == reviewer
-                && started["sandbox"]["networkAccess"] == false,
-            "The restricted Codex profile requires its configured reviewer and a sandbox with networking disabled"
-        );
-    }
+    ensure!(
+        started["approvalsReviewer"] == reviewer && started["sandbox"]["networkAccess"] == false,
+        "The restricted Codex profile requires its configured reviewer and a sandbox with networking disabled"
+    );
     Ok(())
 }
 

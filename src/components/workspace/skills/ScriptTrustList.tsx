@@ -69,7 +69,7 @@ export default function ScriptTrustList({ skillId, hasScripts }: { skillId: numb
   return (
     <section className="doc-section" aria-labelledby={HEADING_ID}>
       <h3 id={HEADING_ID} className="label">Always allowed</h3>
-      <span className="field-help">These scripts run without asking in the listed project, except in Manual mode.</span>
+      <span className="field-help">These scripts run without asking in the listed project, except in rooms that use legacy settings.</span>
       {loading && <span className="muted xs" role="status">Loading always allowed scripts…</span>}
       {error && (
         <div className="row" role="alert">

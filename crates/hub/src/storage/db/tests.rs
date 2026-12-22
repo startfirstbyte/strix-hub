@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 43);
+    assert_eq!(SCHEMA_VERSION, 44);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -547,7 +547,7 @@ fn migrates_v20_rooms_with_an_unread_plan_wake() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(rooms, ["auto", "auto", "accept_edits"]);
+    assert_eq!(rooms, ["auto", "auto", "auto"]);
     let wakes: Vec<i64> = conn
         .prepare("SELECT wake FROM inbox ORDER BY member_id")
         .unwrap()
@@ -596,24 +596,16 @@ fn migrates_v23_removes_plan_mode() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(wakes, [1, 1]);
-    assert!(
-        conn.execute(
-            "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
-            [],
-        )
-        .is_ok(),
-        "legacy v23 table keeps its original CHECK constraint while new rows use auto"
-    );
     let fresh = open_in_memory().unwrap();
-    assert!(
-        fresh
-            .execute(
+    for db in [&conn, &fresh] {
+        assert!(
+            db.execute(
                 "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
                 [],
             )
-            .is_err(),
-        "fresh v24 schema rejects plan permission_mode"
-    );
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -1802,7 +1794,7 @@ fn upgrades_v42_dropping_unused_columns_and_removing_observers() {
 
     run_migrations(&conn, 42, SCHEMA_VERSION).unwrap();
 
-    assert_eq!(user_version(&conn), 43);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     let statuses: Vec<(i64, String)> = conn
         .prepare("SELECT id, status FROM members ORDER BY id")
         .unwrap()
@@ -1837,9 +1829,9 @@ fn upgrades_v42_dropping_unused_columns_and_removing_observers() {
 }
 
 #[test]
-fn a_fresh_database_is_at_v43_without_unused_columns() {
+fn a_fresh_database_has_no_unused_columns() {
     let conn = open_in_memory().unwrap();
-    assert_eq!(user_version(&conn), 43);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     for &(table, column) in V43_DROPPED_COLUMNS {
         assert!(
             !has_column(&conn, table, column).unwrap(),
@@ -1854,4 +1846,69 @@ fn a_fresh_database_is_at_v43_without_unused_columns() {
         )
         .unwrap();
     assert!(!has_app_connections);
+}
+
+#[test]
+fn upgrades_v43_retiring_legacy_permission_modes_and_isolated_sessions() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 43).unwrap();
+    conn.execute_batch(
+        "INSERT INTO rooms(id, code, name, permission_mode) VALUES
+           (1, 'r1', 'Manual', 'manual'),
+           (2, 'r2', 'Accept edits', 'accept_edits'),
+           (3, 'r3', 'Auto', 'auto'),
+           (4, 'r4', 'Legacy', NULL);
+         INSERT INTO members(id, room_id, app, label, session_key, cli_session_id,
+                             session_tokens, summary_seen_version, read_upto_msg_id) VALUES
+           (1, 1, 'antigravity', 'Isolated', 'mk_1', 'isolated:worker', 90, 3, 7),
+           (2, 3, 'antigravity', 'Standard', 'mk_2', 'conversation', 90, 3, 7);
+         INSERT INTO member_handoffs(id, member_id, text, through_msg_id) VALUES (1, 1, 'Keep', 7);",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 43, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), 44);
+    let modes: Vec<Option<String>> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let auto = Some("auto".to_string());
+    assert_eq!(modes, [auto.clone(), auto.clone(), auto, None]);
+    for mode in ["manual", "accept_edits"] {
+        assert!(
+            conn.execute("UPDATE rooms SET permission_mode = ?1", [mode])
+                .is_err(),
+            "{mode}"
+        );
+    }
+    type Session = (Option<String>, i64, i64, Option<i64>);
+    let sessions: Vec<Session> = conn
+        .prepare(
+            "SELECT cli_session_id, session_tokens, summary_seen_version, read_upto_msg_id
+             FROM members ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        sessions,
+        [
+            (None, 0, -1, None),
+            (Some("conversation".to_string()), 90, 3, Some(7)),
+        ]
+    );
+    let handoff: String = conn
+        .query_row(
+            "SELECT text FROM member_handoffs WHERE member_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(handoff, "Keep");
 }

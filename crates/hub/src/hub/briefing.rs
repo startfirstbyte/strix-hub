@@ -16,57 +16,14 @@ impl Hub {
         let m = self.member(key)?;
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let briefing = briefing(self, &tx, &m, None)?;
-        briefing.acknowledge(&tx, m.id, None, self.has_active_turn(m.id))?;
+        let briefing = briefing(self, &tx, &m)?;
+        briefing.acknowledge(&tx, m.id, self.has_active_turn(m.id))?;
         tx.commit()?;
         Ok(briefing.text)
     }
 
     fn has_active_turn(&self, member_id: i64) -> bool {
         crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&member_id)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
-        let conn = self.conn();
-        let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
-        let through = self.isolated_read_boundary(m.id);
-        let preview = briefing(self, &conn, &m, through)?;
-        // Negative values still require a full briefing on disconnect. A later
-        // invalidation writes -1 again, even if this preview was already full.
-        if m.needs_full {
-            conn.execute(
-                "UPDATE members SET summary_seen_version = -2 WHERE id = ?1",
-                [m.id],
-            )?;
-        }
-        Ok(preview)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
-        crate::lock_or_recover(&self.active_turns, "active_turns")
-            .get(&member_id)
-            .map(|turn| turn.inbox_mark)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn acknowledge_isolated_briefing(
-        &self,
-        member_id: i64,
-        session: &str,
-        briefing: &RoomBriefing,
-    ) -> Result<()> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        briefing.acknowledge(
-            &tx,
-            member_id,
-            Some(session),
-            self.has_active_turn(member_id),
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     #[cfg(test)]
@@ -131,36 +88,26 @@ fn is_cut_of(note: &str, reply: &str) -> bool {
     flat(reply).starts_with(note.trim_end_matches('…').trim_end())
 }
 
-/// Pack the context for the member and mark it as read.
+/// The rendered room context for a member and the message boundary it covers.
 ///
-/// Members need sufficient packages (just in or just changing labels) to receive room information and
-/// The rendered room context and the message boundary it covers.
-pub(crate) struct RoomBriefing {
-    pub(crate) text: String,
+/// Members who just joined or just changed labels receive the full package with room information.
+struct RoomBriefing {
+    text: String,
     through: Option<i64>,
     handoff_id: Option<i64>,
 }
 
 impl RoomBriefing {
-    fn acknowledge(
-        &self,
-        conn: &Connection,
-        member_id: i64,
-        session: Option<&str>,
-        active_turn: bool,
-    ) -> Result<()> {
+    /// Mark the briefing as read by the member.
+    fn acknowledge(&self, conn: &Connection, member_id: i64, active_turn: bool) -> Result<()> {
         let updated = conn.execute(
             "UPDATE members
              SET read_upto_msg_id = CASE
                      WHEN ?2 IS NULL OR read_upto_msg_id > ?2 THEN read_upto_msg_id ELSE ?2 END,
-                 summary_seen_version = CASE
-                     WHEN ?3 IS NOT NULL AND summary_seen_version = -1 THEN -1 ELSE 0 END
-             WHERE id = ?1 AND status != 'removed' AND (?3 IS NULL OR cli_session_id = ?3)",
-            params![member_id, self.through, session],
+                 summary_seen_version = 0
+             WHERE id = ?1 AND status != 'removed'",
+            params![member_id, self.through],
         )?;
-        if updated == 0 && session.is_some() {
-            bail!("The isolated Antigravity session changed before receiving its briefing");
-        }
         if updated != 0
             && let Some(id) = self.handoff_id
         {
@@ -310,12 +257,7 @@ fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
     })
 }
 
-fn briefing(
-    hub: &Hub,
-    conn: &Connection,
-    m: &Member,
-    inbox_through: Option<i64>,
-) -> Result<RoomBriefing> {
+fn briefing(hub: &Hub, conn: &Connection, m: &Member) -> Result<RoomBriefing> {
     let room = briefing_room(conn, m)?;
     let mut out = String::new();
     if m.needs_full {
@@ -332,20 +274,12 @@ fn briefing(
     } else {
         CONTEXT_BUDGET_TOKENS
     };
-    let decisions = room_decisions(conn, m, inbox_through)?;
+    let decisions = room_decisions(conn, m)?;
     if resumed {
         if let Some(decisions) = decisions {
             out.push_str(&decisions.resumed_section());
         }
-    } else if append_room_digest(
-        conn,
-        m,
-        &folders,
-        inbox_through,
-        decisions.as_ref(),
-        &mut out,
-    )? > 0
-    {
+    } else if append_room_digest(conn, m, &folders, decisions.as_ref(), &mut out)? > 0 {
         // The own-message share in append_messages is a quarter of this reduced budget.
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
         message_floor = DIGEST_MESSAGE_FLOOR;
@@ -356,14 +290,14 @@ fn briefing(
     budget = budget
         .saturating_sub(skill_tokens)
         .max(message_floor.min(budget));
-    let mut messages = briefing_messages(conn, m, inbox_through)?;
+    let mut messages = briefing_messages(conn, m)?;
     localize_attachments(&mut messages.msgs, &folders);
     let shown_whole = append_messages(m, &messages, budget, &mut out);
     append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
 
     let through = conn.query_row(
-        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
-        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
+        "SELECT max(id) FROM messages WHERE room_id = ?1",
+        [m.room_id],
         |r| r.get(0),
     )?;
     Ok(RoomBriefing {
@@ -377,7 +311,6 @@ fn append_room_digest(
     conn: &Connection,
     m: &Member,
     folders: &Option<(PathBuf, PathBuf)>,
-    inbox_through: Option<i64>,
     decisions: Option<&RoomDecisions>,
     out: &mut String,
 ) -> Result<usize> {
@@ -396,23 +329,15 @@ fn append_room_digest(
     // Keep room for useful paths even when a large plan fills the task section.
     let mut file_query = conn.prepare(
         "SELECT name, path FROM attachments
-         WHERE room_id = ?1 AND message_id <= ?2 ORDER BY id DESC LIMIT 10",
+         WHERE room_id = ?1 AND message_id IS NOT NULL ORDER BY id DESC LIMIT 10",
     )?;
-    let file_rows = file_query.query_map(
-        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
-        |row| {
-            let name: String = row.get(0)?;
-            let path: String = row.get(1)?;
-            Ok(format!("- {name} — {}", local_path(folders, &path)))
-        },
-    )?;
+    let file_rows = file_query.query_map([m.room_id], |row| {
+        let name: String = row.get(0)?;
+        let path: String = row.get(1)?;
+        Ok(format!("- {name} — {}", local_path(folders, &path)))
+    })?;
     let files = digest_section("Recent files", file_rows, budget)?;
-    let tasks = digest_tasks(
-        conn,
-        m.room_id,
-        inbox_through,
-        budget - text::estimate_tokens(&files),
-    )?;
+    let tasks = digest_tasks(conn, m.room_id, budget - text::estimate_tokens(&files))?;
     if decisions.is_empty() && tasks.is_empty() && files.is_empty() {
         return Ok(0);
     }
@@ -427,16 +352,11 @@ fn append_room_digest(
 /// Show current task state, with open tasks by newest ID first, then the ten most
 /// recently finished tasks. `digest_section` stops at the first line that does
 /// not fit, dropping the rest in this order.
-fn digest_tasks(
-    conn: &Connection,
-    room_id: i64,
-    inbox_through: Option<i64>,
-    budget: usize,
-) -> Result<String> {
+fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
     let mut query = conn.prepare(
         "WITH room_tasks AS (
              SELECT t.id, t.status, l.name, t.title, t.finished_at,
-                    CASE WHEN t.result_msg_id <= ?2 THEN t.result_msg_id END AS result_msg_id,
+                    t.result_msg_id,
                     substr(t.note, 1, 200) AS note, t.status IN ('done', 'cancelled') AS finished
              FROM tasks t JOIN plans p ON p.id = t.plan_id JOIN labels l ON l.id = t.label_id
              WHERE p.room_id = ?1
@@ -448,7 +368,7 @@ fn digest_tasks(
              UNION ALL SELECT * FROM recent_finished
          ) ORDER BY finished, CASE WHEN finished THEN finished_at END DESC, id DESC",
     )?;
-    let rows = query.query_map(params![room_id, inbox_through.unwrap_or(i64::MAX)], |row| {
+    let rows = query.query_map([room_id], |row| {
         let id: i64 = row.get("id")?;
         let status: String = row.get("status")?;
         let label: String = row.get("name")?;
@@ -640,18 +560,13 @@ struct BriefingMessages {
     called: HashSet<i64>,
 }
 
-fn briefing_messages(
-    conn: &Connection,
-    m: &Member,
-    inbox_through: Option<i64>,
-) -> Result<BriefingMessages> {
+fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> {
     let after = m.read_upto.unwrap_or(0);
-    let through = inbox_through.unwrap_or(i64::MAX);
     let mut msgs = load_messages(
         conn,
         m.room_id,
         after,
-        through,
+        i64::MAX,
         m.read_upto.map(|_| m.id),
         -1,
     )?;
@@ -666,10 +581,10 @@ fn briefing_messages(
     let peers = conn
         .prepare(
             "SELECT id FROM messages
-             WHERE room_id = ?1 AND id > ?2 AND id <= ?3
-               AND member_id IS NOT NULL AND member_id != ?4 AND kind != 'event'",
+             WHERE room_id = ?1 AND id > ?2
+               AND member_id IS NOT NULL AND member_id != ?3 AND kind != 'event'",
         )?
-        .query_map(params![m.room_id, after, through, m.id], |r| r.get(0))?
+        .query_map(params![m.room_id, after, m.id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     // Keep wake messages, including direct notices whose inbox entries were
     // already marked delivered before the agent called hub_read.

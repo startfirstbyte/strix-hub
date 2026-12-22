@@ -8,8 +8,8 @@ use super::rules::{
 use super::tests;
 use super::{DenialSource, log_denial};
 use super::{
-    EVENT_COMMAND_CHARS, PERMISSION_SETTLE_SECS, PromptOutcome, REQUEST_TTL_SECS,
-    RoomPermissionMode, notify_decision, one_line, rules_text,
+    EVENT_COMMAND_CHARS, PERMISSION_SETTLE_SECS, PromptOutcome, REQUEST_TTL_SECS, notify_decision,
+    one_line, rules_text,
 };
 use crate::agents::Provider;
 use crate::hub::{Hub, insert_event};
@@ -117,7 +117,6 @@ struct RequestRow {
     wake_after: Option<i64>,
     provider_approval: bool,
     tool_name: String,
-    permission_mode: Option<RoomPermissionMode>,
 }
 
 impl RequestRow {
@@ -152,11 +151,7 @@ impl Hub {
         has_project: bool,
         member_id: i64,
     ) -> bool {
-        tool == SKILL_SCRIPT_TOOL
-            && has_project
-            && self
-                .active_permission_mode(member_id)
-                .is_some_and(RoomPermissionMode::honors_script_trust)
+        tool == SKILL_SCRIPT_TOOL && has_project && self.active_permission_mode(member_id).is_some()
     }
 }
 
@@ -316,7 +311,7 @@ fn load_pending(tx: &Transaction<'_>, id: i64) -> Result<RequestRow> {
             "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
                     pr.created_at < unixepoch() - ?2, rm.project_id, m.wake_after,
                     json_extract(pr.input_json, '$.provider_approval') IS 1,
-                    pr.tool_name, rm.permission_mode, pr.task_id
+                    pr.tool_name, pr.task_id
              FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
              JOIN members m ON m.id = pr.member_id
              WHERE pr.id = ?1",
@@ -335,8 +330,7 @@ fn load_pending(tx: &Transaction<'_>, id: i64) -> Result<RequestRow> {
                     wake_after: r.get(9)?,
                     provider_approval: r.get(10)?,
                     tool_name: r.get(11)?,
-                    permission_mode: r.get(12)?,
-                    task_id: r.get(13)?,
+                    task_id: r.get(12)?,
                 })
             },
         )
@@ -359,24 +353,13 @@ enum Availability {
 
 // The connection lock prevents new waiters from registering until after the
 // decision. Existing waiters may disconnect before delivery.
-fn availability(hub: &Hub, id: i64, r: &RequestRow, decision: Decision) -> Availability {
+fn availability(hub: &Hub, id: i64, r: &RequestRow) -> Availability {
     if r.stale {
         return Availability::Expired(format!(
             "Permission request #{id} expired after 24 hours. Ask the agent to request permission again"
         ));
     }
     let waiting = hub.prompt_waits.has_live_waiter(id);
-    if decision != Decision::Deny
-        && !waiting
-        && !r.provider_approval
-        && r.provider == Provider::Claude.app()
-        && r.permission_mode == Some(RoomPermissionMode::Manual)
-        && is_edit_tool(&r.tool_name)
-    {
-        return Availability::Expired(
-            "Claude Code Manual edit approvals require a fresh request from an active turn".into(),
-        );
-    }
     Availability::Active { waiting }
 }
 
@@ -730,7 +713,7 @@ impl Hub {
             let tx = conn.unchecked_transaction()?;
 
             let r = load_pending(&tx, id)?;
-            let waiting = match availability(self, id, &r, decision) {
+            let waiting = match availability(self, id, &r) {
                 Availability::Active { waiting } => waiting,
                 Availability::Expired(message) => {
                     tx.execute(

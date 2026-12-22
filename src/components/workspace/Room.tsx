@@ -105,8 +105,6 @@ export default function Room({ code, header, onOpenConnections }: {
   const permissionMode = usePermissionMode(code, roomKey, room.reloadInBackground);
 
   const selectedMode = info?.permission_mode ?? null;
-  const modeLimits = room.data?.permission_mode_limits;
-  const selectedModeError = selectedMode ? modeLimits?.[selectedMode]?.join(" ") || null : null;
   const fullAccessEligibleIds = useMemo(
     () => new Set(room.data?.full_access_eligible_member_ids ?? []),
     [room.data?.full_access_eligible_member_ids],
@@ -137,10 +135,9 @@ export default function Room({ code, header, onOpenConnections }: {
     value: selectedMode,
     fullAccessSession: room.data?.full_access_session,
     fullAccessWriters,
-    limits: modeLimits,
     saving: permissionMode.saving,
     working: activeAgents.some((member) => member.status === "working"),
-    error: permissionMode.error ?? selectedModeError,
+    error: permissionMode.error,
     onSelect: permissionMode.change,
     onGrantFullAccess: permissionMode.grantFullAccess,
     onRevokeFullAccess: permissionMode.revokeFullAccess,

@@ -957,10 +957,10 @@ fn permission_decision_resumes_same_task_but_side_mention_does_not() {
 }
 
 #[test]
-fn review_regression_final_manual_denial_blocks_dependents() {
+fn review_regression_final_denial_blocks_dependents() {
     let h = hub();
     let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
-    h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Auto)
         .unwrap();
     h.create_tasks(
         &key,
@@ -993,18 +993,18 @@ fn review_regression_final_manual_denial_blocks_dependents() {
 }
 
 #[tokio::test]
-async fn review_regression_manual_invalid_edits_keep_dependents_waiting() {
+async fn review_regression_invalid_edits_keep_dependents_waiting() {
     for input in [
         serde_json::json!({"file_path":"ui.txt"}),
         serde_json::json!({"file_path":"ui.txt","content":"x".repeat(20_001)}),
     ] {
-        check_manual_denial(input, false, "Code").await;
+        check_denial(input, false, "Code").await;
     }
 }
 
 #[tokio::test]
-async fn review_regression_manual_denial_keeps_dependents_waiting() {
-    check_manual_denial(
+async fn review_regression_denial_keeps_dependents_waiting() {
+    check_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         true,
         "Code",
@@ -1013,8 +1013,8 @@ async fn review_regression_manual_denial_keeps_dependents_waiting() {
 }
 
 #[tokio::test]
-async fn manual_writer_policy_denial_keeps_dependents_waiting() {
-    check_manual_denial(
+async fn writer_policy_denial_keeps_dependents_waiting() {
+    check_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         false,
         "Code review",
@@ -1022,11 +1022,11 @@ async fn manual_writer_policy_denial_keeps_dependents_waiting() {
     .await;
 }
 
-async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label: &str) {
+async fn check_denial(input: serde_json::Value, expect_card: bool, label: &str) {
     use crate::permissions::{PromptOutcome, RoomPermissionMode};
     let h = hub();
     let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     h.create_tasks(
         &key,
@@ -3945,4 +3945,22 @@ fn software_task_reminds_once_when_turn_replies_lack_evidence() {
         .filter(|msg| msg.body.contains("Send evidence for every criterion"))
         .count();
     assert_eq!(reminders, 1);
+}
+
+#[test]
+fn a_master_cannot_block_another_members_task() {
+    let h = hub();
+    let (_code, _, key, _, _) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(&key, &[spec(None, "Design", "Draw", None)])
+        .unwrap();
+    let task: i64 = h
+        .conn()
+        .query_row("SELECT id FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    let before = task_status(&h, task);
+    let error = h
+        .update_task(&key, task, "blocked", None, Some("Missing input"))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Only the assignee can set this status");
+    assert_eq!(task_status(&h, task), before);
 }

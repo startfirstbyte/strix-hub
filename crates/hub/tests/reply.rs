@@ -68,7 +68,7 @@ Where should the change apply?
     db::open(&database)
         .unwrap()
         .execute(
-            "UPDATE rooms SET permission_mode = 'accept_edits' WHERE id = ?1",
+            "UPDATE rooms SET permission_mode = NULL WHERE id = ?1",
             [room.id],
         )
         .unwrap();

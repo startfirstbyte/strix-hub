@@ -18,13 +18,14 @@ CREATE TABLE rooms (
   name        TEXT NOT NULL,
   goal        TEXT NOT NULL DEFAULT '',
   mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
-  permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits')),
   status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   pinned      INTEGER NOT NULL DEFAULT 0,
   last_opened_at INTEGER,                   -- Used by the Recent section
   turn_limit_per_hour INTEGER NOT NULL DEFAULT 30, -- The Hub pauses and asks the user when this limit is exceeded
   master_member_id INTEGER,
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  -- NULL keeps a room's legacy settings. Full access is never stored.
+  permission_mode TEXT CHECK (permission_mode IN ('auto'))
 );
 CREATE INDEX idx_rooms_recent ON rooms(last_opened_at DESC);
 CREATE INDEX idx_rooms_project ON rooms(project_id, status);

@@ -4,7 +4,8 @@
 //! Hub takes the script from the revision the agent loaded in this turn, checks its SHA-256, shows
 //! the whole script on an approval card, and runs it itself in the project directory as the desktop
 //! user. A run needs approval unless the user always allows that script in the project (see the
-//! `trust` module) and the turn's permission mode is not Manual. No permission rule is saved. The
+//! `trust` module) and the turn has a permission mode, which a room with legacy settings does not.
+//! No permission rule is saved. The
 //! provider's sandbox does not apply, because the provider does not run the script.
 
 use std::path::{Path, PathBuf};
@@ -20,9 +21,7 @@ use super::{LOG_TARGET, trust};
 use crate::agents::TurnAccess;
 use crate::files::sha256_bytes;
 use crate::hub::{Hub, Member, insert_event};
-use crate::permissions::{
-    DenialSource, RoomPermissionMode, WritePolicy, is_dangerous, one_line, was_approved_always,
-};
+use crate::permissions::{DenialSource, WritePolicy, is_dangerous, one_line, was_approved_always};
 
 /// Tool name of the approval card and of blocked-action logs.
 pub(crate) const SKILL_SCRIPT_TOOL: &str = "SkillScript";
@@ -103,8 +102,8 @@ impl Drop for RunningScript<'_> {
 }
 
 impl Hub {
-    /// MCP tool `hub_skill_run` and the isolated Antigravity action `skill_run`: run a script of a
-    /// skill the agent loaded in this turn, after the user approves the run or without a card when
+    /// MCP tool `hub_skill_run`: run a script of a skill the agent loaded in this turn, after the
+    /// user approves the run or without a card when
     /// the project always allows the script.
     ///
     /// Fails without running anything when the turn cannot write, the skill was not loaded in this
@@ -190,10 +189,7 @@ impl Hub {
     /// Whether this run needs no card: the turn's mode honors trusts, the project always allows
     /// this exact script, and nothing the card path checks would stop it.
     fn runs_without_asking(&self, member: &Member, run: &ScriptRun) -> Result<bool> {
-        if !self
-            .active_permission_mode(member.id)
-            .is_some_and(RoomPermissionMode::honors_script_trust)
-        {
+        if self.active_permission_mode(member.id).is_none() {
             return Ok(false);
         }
         let conn = self.conn();

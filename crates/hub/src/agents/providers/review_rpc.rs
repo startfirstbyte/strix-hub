@@ -174,13 +174,7 @@ pub(in crate::agents) async fn run(
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
     let mut rpc = Rpc::new(&mut child, &process.output)?;
-    let turn = adapter.run(
-        hub,
-        job,
-        &mut rpc,
-        #[cfg(windows)]
-        cancel.clone(),
-    );
+    let turn = adapter.run(hub, job, &mut rpc);
     let result = supervise_turn(
         hub,
         job.member_id,

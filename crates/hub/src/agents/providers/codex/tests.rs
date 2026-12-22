@@ -124,31 +124,31 @@ fn auto_requires_unmanaged_configuration_and_read_only_uses_only_strix_mcp() {
 
 #[test]
 fn review_thread_rejects_a_policy_mismatch() {
-    let manual = json!({
-        "approvalPolicy":"untrusted",
+    let read_only = json!({
+        "approvalPolicy":"never",
         "approvalsReviewer":"user",
-        "sandbox":{"type":"readOnly"},
+        "sandbox":{"type":"readOnly","networkAccess":false},
     });
-    assert!(validate_review_policy(&manual, "untrusted", false, false, "user").is_ok());
-    assert!(validate_review_policy(&manual, "on-request", false, false, "user").is_err());
-    assert!(validate_review_policy(&manual, "untrusted", true, false, "user").is_err());
-    let mut delegated = manual;
+    assert!(validate_review_policy(&read_only, "never", false, "user").is_ok());
+    assert!(validate_review_policy(&read_only, "on-request", false, "user").is_err());
+    assert!(validate_review_policy(&read_only, "never", true, "user").is_err());
+    let mut delegated = read_only;
     delegated["approvalsReviewer"] = json!("auto_review");
-    assert!(validate_review_policy(&delegated, "untrusted", false, false, "user").is_err());
+    assert!(validate_review_policy(&delegated, "never", false, "user").is_err());
 
     let mut auto = json!({
         "approvalPolicy":"on-request",
         "approvalsReviewer":"auto_review",
         "sandbox":{"type":"workspaceWrite","networkAccess":false},
     });
-    assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_ok());
+    assert!(validate_review_policy(&auto, "on-request", true, "auto_review").is_ok());
     auto["sandbox"]["networkAccess"] = json!(true);
-    assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
+    assert!(validate_review_policy(&auto, "on-request", true, "auto_review").is_err());
     auto["sandbox"]["networkAccess"] = json!(false);
     auto["approvalsReviewer"] = json!("user");
-    assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
+    assert!(validate_review_policy(&auto, "on-request", true, "auto_review").is_err());
     auto["approvalsReviewer"] = Value::Null;
-    assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
+    assert!(validate_review_policy(&auto, "on-request", true, "auto_review").is_err());
 }
 use crate::{
     agents::Provider,
@@ -242,12 +242,7 @@ fn labels_read_turn_never_requests_escalation_in_any_base_mode() {
     let (_hub, mut job, _) = fixture(dir.path());
     job.turn_access = Some(crate::agents::TurnAccess::Read);
     job.can_write = false;
-    for mode in [
-        None,
-        Some(RoomPermissionMode::Auto),
-        Some(RoomPermissionMode::Manual),
-        Some(RoomPermissionMode::AcceptEdits),
-    ] {
+    for mode in [None, Some(RoomPermissionMode::Auto)] {
         job.permission_mode = mode;
         assert!(restricted_profile(&job));
         let (_, params, approval, writable) = review_thread_params(&job);
@@ -270,20 +265,16 @@ fn labels_read_turn_never_requests_escalation_in_any_base_mode() {
 fn review_grants_are_recomputed_on_start_and_resume() {
     let dir = tempfile::tempdir().unwrap();
     let (_hub, mut job, _) = fixture(dir.path());
-    for mode in [
-        RoomPermissionMode::Manual,
-        RoomPermissionMode::AcceptEdits,
-        RoomPermissionMode::Auto,
-    ] {
-        job.permission_mode = Some(mode);
+    for mode in [None, Some(RoomPermissionMode::Auto)] {
+        job.permission_mode = mode;
         for session in [None, Some("thread-123".to_string())] {
             job.session = session;
             for grant in [false, true, false] {
                 job.can_write = grant;
                 let (method, params, approval, writable) = review_thread_params(&job);
                 assert_eq!(method == "thread/resume", job.session.is_some());
-                assert_eq!(writable, grant && mode != RoomPermissionMode::Manual);
-                if mode == RoomPermissionMode::Auto && !grant {
+                assert_eq!(writable, grant);
+                if mode == Some(RoomPermissionMode::Auto) && !grant {
                     assert_eq!(approval, "never");
                 }
                 assert_eq!(

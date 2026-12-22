@@ -23,7 +23,7 @@ mod tests;
 mod turns;
 mod usage;
 
-pub(crate) use briefing::*;
+use briefing::*;
 pub(crate) use members::{
     RoomMember, find_member, member_by_id, remove_window_members, room_members,
 };
@@ -304,9 +304,6 @@ pub(crate) struct MessageSkill {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemberView {
-    #[cfg(test)]
-    #[serde(skip)]
-    pub(crate) isolated: bool,
     pub id: i64,
     pub(crate) label: String,
     pub(crate) app: String,

@@ -51,8 +51,6 @@ async fn provider_exit_expires_a_pending_approval() {
     let member = hub
         .launch_test_agent(&room.code, Provider::Codex, &["Code"])
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
-        .unwrap();
     begin_user_turn(&hub, member);
 
     #[cfg(windows)]
@@ -114,328 +112,6 @@ async fn provider_exit_expires_a_pending_approval() {
 }
 
 #[tokio::test]
-async fn isolated_requests_are_bound_to_the_active_session() {
-    let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
-    let room = hub
-        .create_room("", "Review", project.path().to_str(), "review")
-        .unwrap();
-    let member = hub
-        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
-        .unwrap();
-    std::fs::write(project.path().join("context.txt"), "Project context").unwrap();
-    for (method, mode, change, refusal, file_exists, tool) in [
-        (
-            "session/new",
-            RoomPermissionMode::AcceptEdits,
-            json!({"action":"write","path":"note.txt","content":"ok"}),
-            None,
-            true,
-            "Write",
-        ),
-        (
-            "session/load",
-            RoomPermissionMode::Manual,
-            json!({"action":"delete","path":"note.txt"}),
-            Some("BLOCKED: Edit declined"),
-            true,
-            "Delete",
-        ),
-        (
-            "session/load",
-            RoomPermissionMode::AcceptEdits,
-            json!({"action":"command","script":"Set-Content marker.txt test"}),
-            Some("BLOCKED: Command declined"),
-            true,
-            "Shell",
-        ),
-        (
-            "session/load",
-            RoomPermissionMode::AcceptEdits,
-            json!({"action":"delete","path":"note.txt"}),
-            None,
-            false,
-            "Delete",
-        ),
-    ] {
-        hub.conn()
-            .execute(
-                "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
-                rusqlite::params![mode.as_str(), room.id],
-            )
-            .unwrap();
-        begin_user_turn(&hub, member);
-        let _activity = hub.begin_activity(member);
-        let job = hub.agent_job(member).unwrap().unwrap();
-        let (client, fixture) = tokio::io::duplex(32 * 1024);
-        let (read, write) = tokio::io::split(client);
-        let mut client = Rpc::from_streams(write, read);
-        let (read, write) = tokio::io::split(fixture);
-        let mut fixture = Rpc::from_streams(write, read);
-        let reads = if method == "session/new" { 23 } else { 1 };
-        let provider = async {
-            let init = fixture.recv().await.unwrap();
-            fixture
-                .reply(&init["id"], json!({"protocolVersion":1}))
-                .await
-                .unwrap();
-            let start = fixture.recv().await.unwrap();
-            assert_eq!(start["method"], method);
-            if method == "session/load" {
-                assert_eq!(start["params"]["sessionId"], "worker");
-            }
-            fixture
-                .reply(&start["id"], json!({"sessionId":"worker"}))
-                .await
-                .unwrap();
-            let mode = fixture.recv().await.unwrap();
-            assert_eq!(mode["method"], "session/set_mode");
-            fixture.reply(&mode["id"], json!({})).await.unwrap();
-            let answer = refusal
-                .is_none()
-                .then(|| json!({"action":"answer","text":"done"}));
-            let read = json!({"action":"read","path":"context.txt"});
-            for action in std::iter::repeat_n(read, reads)
-                .chain([change])
-                .chain(answer)
-            {
-                let request = fixture.recv().await.unwrap();
-                assert_eq!(request["method"], "session/prompt");
-                for session in ["unrelated", "worker"] {
-                    fixture
-                        .write(json!({"method":"session/update","params":{
-                            "sessionId":session,"update":{"sessionUpdate":"agent_message_chunk",
-                            "content":{"type":"text","text":action.to_string()}}
-                        }}))
-                        .await
-                        .unwrap();
-                }
-                fixture
-                    .reply(&request["id"], json!({"stopReason":"end_turn"}))
-                    .await
-                    .unwrap();
-            }
-        };
-        let user = async {
-            if refusal.is_none() {
-                return;
-            }
-            loop {
-                if let Some(card) = hub
-                    .permission_requests(&room.code)
-                    .unwrap()
-                    .into_iter()
-                    .find(|card| card.status == "pending")
-                {
-                    assert!(card.in_turn);
-                    hub.decide_permission(card.id, "deny", None, None).unwrap();
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                super::super::antigravity_review::review_turn(
-                    &hub,
-                    &job,
-                    &mut client,
-                    CancellationToken::new()
-                ),
-                provider,
-                user
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(result.unwrap().as_deref(), Some(refusal.unwrap_or("done")));
-        assert_eq!(project.path().join("note.txt").exists(), file_exists);
-        assert!(!project.path().join("marker.txt").exists());
-        let activity = hub.snapshot_activity(member).unwrap();
-        assert_eq!(activity.total_tools as usize, reads + 1);
-        let recent = &activity.recent[activity.recent.len() - 2..];
-        assert_eq!(recent[0].tool, "Read");
-        assert_eq!(recent[0].detail, "context.txt");
-        assert_eq!(recent[1].tool, tool);
-    }
-}
-
-#[tokio::test]
-async fn restart_during_isolated_session_setup_preserves_the_reset() {
-    let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
-    let room = hub
-        .create_room("", "Review", project.path().to_str(), "review")
-        .unwrap();
-    let member = hub
-        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
-        .unwrap();
-    for empty_session in [true, false] {
-        let cancel = CancellationToken::new();
-        if empty_session {
-            hub.agent_runs
-                .lock()
-                .unwrap()
-                .insert(member, cancel.clone());
-        } else {
-            // Exercise the stored session check independently of cancellation.
-            hub.set_agent_session(member, "native-session").unwrap();
-        }
-        let mut job = hub.agent_job(member).unwrap().unwrap();
-        job.permission_mode = Some(RoomPermissionMode::Manual);
-        let (client, fixture) = tokio::io::duplex(4096);
-        let (read, write) = tokio::io::split(client);
-        let mut client = Rpc::from_streams(write, read);
-        let provider = async {
-            let (read, write) = tokio::io::split(fixture);
-            let mut fixture = Rpc::from_streams(write, read);
-            for (method, value) in [
-                ("initialize", json!({"protocolVersion":1})),
-                ("session/new", json!({"sessionId":"stale"})),
-                ("session/set_mode", json!({})),
-            ] {
-                let request = fixture.recv().await.unwrap();
-                assert_eq!(request["method"], method);
-                if method == "session/set_mode" {
-                    hub.restart_agent(member).unwrap();
-                }
-                fixture.reply(&request["id"], value).await.unwrap();
-            }
-        };
-        let (result, ()) = tokio::join!(
-            super::super::antigravity_review::review_turn(&hub, &job, &mut client, cancel),
-            provider,
-        );
-        assert!(result.is_err());
-        assert!(hub.agent_job(member).unwrap().unwrap().session.is_none());
-    }
-}
-
-#[tokio::test]
-async fn a_disconnected_isolated_worker_leaves_its_first_briefing_pending() {
-    let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
-    let room = hub
-        .create_room("", "Review", project.path().to_str(), "review")
-        .unwrap();
-    let member = hub
-        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
-        .unwrap();
-    hub.set_agent_session(member, "native-session").unwrap();
-    let key = hub.agent_job(member).unwrap().unwrap().key;
-    hub.post_user(&room.code, "Describe the project").unwrap();
-    let native_briefing = hub.read(&key).unwrap();
-    assert!(native_briefing.contains("Describe the project"));
-    assert!(!hub.read(&key).unwrap().contains("Describe the project"));
-    hub.conn()
-        .execute(
-            "UPDATE rooms SET permission_mode='accept_edits' WHERE id=?1",
-            [room.id],
-        )
-        .unwrap();
-    hub.post_user(&room.code, "Implement the plan").unwrap();
-
-    for (disconnect, rollover) in [(true, false), (false, false), (false, true)] {
-        if rollover {
-            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
-                .unwrap();
-            hub.note_session_size(
-                member,
-                crate::agents::SessionSize::Exact(crate::agents::session_rollover_limit()),
-            )
-            .unwrap();
-        }
-        begin_user_turn(&hub, member);
-        let mut job = hub.agent_job(member).unwrap().unwrap();
-        if rollover {
-            assert!(!hub.roll_large_session(&mut job, 1).unwrap());
-            assert_eq!(job.session.as_deref(), Some("isolated:worker"));
-        }
-        let session = if rollover { "replacement" } else { "worker" };
-        let (client, fixture) = tokio::io::duplex(32 * 1024);
-        let (read, write) = tokio::io::split(client);
-        let mut client = Rpc::from_streams(write, read);
-        let provider =
-            async {
-                let (read, write) = tokio::io::split(fixture);
-                let mut fixture = Rpc::from_streams(write, read);
-                for (method, value) in [
-                    ("initialize", json!({"protocolVersion":1})),
-                    (
-                        if disconnect || rollover {
-                            "session/new"
-                        } else {
-                            "session/load"
-                        },
-                        json!({"sessionId":session}),
-                    ),
-                    ("session/set_mode", json!({})),
-                ] {
-                    let request = fixture.recv().await.unwrap();
-                    assert_eq!(request["method"], method);
-                    fixture.reply(&request["id"], value).await.unwrap();
-                }
-                if disconnect {
-                    return;
-                }
-                let request = fixture.recv().await.unwrap();
-                assert_eq!(request["method"], "session/prompt");
-                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
-                assert!(text.contains("Describe the project"));
-                assert!(text.contains("Implement the plan"));
-                hub.post_user(&room.code, "Include the layout").unwrap();
-                fixture.write(json!({"method":"session/update","params":{
-                    "sessionId":session,"update":{"sessionUpdate":"agent_message_chunk",
-                    "content":{"type":"text","text":"{\"action\":\"answer\",\"text\":\"done\"}"}}
-                }})).await.unwrap();
-                fixture
-                    .reply(&request["id"], json!({"stopReason":"end_turn"}))
-                    .await
-                    .unwrap();
-            };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                super::super::antigravity_review::review_turn(
-                    &hub,
-                    &job,
-                    &mut client,
-                    CancellationToken::new()
-                ),
-                provider,
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(result.is_err(), disconnect, "{result:?}");
-        assert!(hub.has_wake(member).unwrap());
-        let (stored, tokens): (String, i64) = hub
-            .conn()
-            .query_row(
-                "SELECT cli_session_id, session_tokens FROM members WHERE id = ?1",
-                [member],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(stored, format!("isolated:{session}"));
-        if disconnect {
-            assert_eq!(tokens, 0);
-        } else {
-            assert!((1..crate::agents::session_rollover_limit()).contains(&tokens));
-        }
-    }
-    let remaining = hub
-        .preview_isolated_briefing(&hub.agent_job(member).unwrap().unwrap().key)
-        .unwrap();
-    // The second prompt acknowledged only messages from the original turn snapshot.
-    assert!(!remaining.text.contains("Describe the project"));
-    assert!(
-        hub.read(&hub.agent_job(member).unwrap().unwrap().key)
-            .unwrap()
-            .contains("Include the layout")
-    );
-}
-
-#[tokio::test]
 async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("note.txt");
@@ -452,8 +128,6 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                 effort: None,
             }],
         )
-        .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
         .unwrap();
     let code = hub
         .list_labels()
@@ -481,59 +155,24 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
     hub.create_tasks(&key, &specs).unwrap();
     hub.dispatch_for_test(&room.code);
 
-    for (mode, approval, expected, sandbox, oversized_edit, disconnect) in [
-        (
-            RoomPermissionMode::Manual,
-            "untrusted",
-            "decline",
-            "readOnly",
-            false,
-            None,
-        ),
-        (
-            RoomPermissionMode::Auto,
-            "on-request",
-            "accept",
-            "workspaceWrite",
-            false,
-            None,
-        ),
-        (
-            RoomPermissionMode::AcceptEdits,
-            "on-request",
-            "accept",
-            "workspaceWrite",
-            false,
-            None,
-        ),
-        (
-            RoomPermissionMode::AcceptEdits,
-            "on-request",
-            "accept",
-            "workspaceWrite",
-            false,
-            Some("failed"),
-        ),
-        (
-            RoomPermissionMode::AcceptEdits,
-            "on-request",
-            "accept",
-            "workspaceWrite",
-            false,
-            Some("unconfirmed"),
-        ),
-        (
-            RoomPermissionMode::Manual,
-            "untrusted",
-            "decline",
-            "readOnly",
-            true,
-            None,
-        ),
+    // A file change the user denies, a command the user allows, broken deliveries and a diff too
+    // large to review.
+    for (file_change, oversized_edit, disconnect) in [
+        (true, false, None),
+        (false, false, None),
+        (false, false, Some("failed")),
+        (false, false, Some("unconfirmed")),
+        (true, true, None),
     ] {
-        hub.set_room_permission_mode(&room.code, mode).unwrap();
+        let expected = if file_change { "decline" } else { "accept" };
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+            .unwrap();
         let turn = hub.turn_start(member).unwrap();
         hub.begin_task_turn(member, &turn).unwrap();
+        // The running turn keeps its own mode when the stored one changes.
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode=NULL", [])
+            .unwrap();
         let mut job = hub.agent_job(member).unwrap().unwrap();
         job.permission_mode = turn.permission_mode;
         let tokens = || {
@@ -552,35 +191,30 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
         let mut client = Rpc::from_streams(write, read);
         let (read, write) = tokio::io::split(fixture);
         let mut fixture = Rpc::from_streams(write, read);
-        let manual = mode == RoomPermissionMode::Manual;
-        let auto = mode == RoomPermissionMode::Auto;
-
         let provider = async {
             let init = fixture.recv().await.unwrap();
             assert_eq!(init["method"], "initialize");
             fixture.reply(&init["id"], json!({})).await.unwrap();
             assert_eq!(fixture.recv().await.unwrap()["method"], "initialized");
-            if auto {
-                let requirements = fixture.recv().await.unwrap();
-                assert_eq!(requirements["method"], "configRequirements/read");
-                fixture
-                    .reply(&requirements["id"], json!({"requirements":null}))
+            let requirements = fixture.recv().await.unwrap();
+            assert_eq!(requirements["method"], "configRequirements/read");
+            fixture
+                .reply(&requirements["id"], json!({"requirements":null}))
+                .await
+                .unwrap();
+            let config = fixture.recv().await.unwrap();
+            assert_eq!(config["method"], "config/read");
+            assert_eq!(config["params"]["includeLayers"], true);
+            fixture
+                    .reply(
+                        &config["id"],
+                        json!({
+                            "config":{"mcp_servers":{"strix":{}}},
+                            "layers":[{"name":{"type":"user","file":project.path().join("config.toml")}}]
+                        }),
+                    )
                     .await
                     .unwrap();
-                let config = fixture.recv().await.unwrap();
-                assert_eq!(config["method"], "config/read");
-                assert_eq!(config["params"]["includeLayers"], true);
-                fixture
-                        .reply(
-                            &config["id"],
-                            json!({
-                                "config":{"mcp_servers":{"strix":{}}},
-                                "layers":[{"name":{"type":"user","file":project.path().join("config.toml")}}]
-                            }),
-                        )
-                        .await
-                        .unwrap();
-            }
             let thread = fixture.recv().await.unwrap();
             assert_eq!(
                 thread["method"],
@@ -593,20 +227,23 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
             if job.session.is_some() {
                 assert_eq!(thread["params"]["threadId"], "thread-1");
             }
-            assert_eq!(thread["params"]["approvalPolicy"], approval);
+            assert_eq!(thread["params"]["approvalPolicy"], "on-request");
             fixture
                 .reply(
                     &thread["id"],
                     json!({
-                        "thread":{"id":"thread-1"},"approvalPolicy":approval,
-                        "approvalsReviewer":if auto { "auto_review" } else { "user" },
-                        "sandbox":{"type":sandbox,"networkAccess":false},
+                        "thread":{"id":"thread-1"},"approvalPolicy":"on-request",
+                        "approvalsReviewer":"auto_review",
+                        "sandbox":{"type":"workspaceWrite","networkAccess":false},
                     }),
                 )
                 .await
                 .unwrap();
             let open_turn = fixture.recv().await.unwrap();
-            assert_eq!(open_turn["params"]["sandboxPolicy"]["type"], sandbox);
+            assert_eq!(
+                open_turn["params"]["sandboxPolicy"]["type"],
+                "workspaceWrite"
+            );
             assert_eq!(open_turn["params"]["sandboxPolicy"]["networkAccess"], false);
             fixture
                 .reply(&open_turn["id"], json!({"turn":{"id":"turn-1"}}))
@@ -633,7 +270,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                     hub.exec_task(member),
                 );
             }
-            let request = if manual {
+            let request = if file_change {
                 let diff = if oversized_edit {
                     format!("-original\n+{}", "é".repeat(10_001))
                 } else {
@@ -665,7 +302,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                 drop(fixture);
                 return;
             }
-            if manual {
+            if file_change {
                 fixture
                     .write(json!({"method":"item/completed","params":{
                         "threadId":"thread-1","turnId":"turn-1",
@@ -707,7 +344,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                     .find(|card| card.status == "pending")
                 {
                     assert!(card.in_turn && card.provider_approval);
-                    if manual {
+                    if file_change {
                         assert!(card.command.starts_with("Update "));
                         assert!(card.command.contains("-original\n+edited"));
                     } else {
@@ -720,12 +357,12 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                     );
                     hub.decide_permission(
                         card.id,
-                        if manual { "deny" } else { "once" },
+                        if file_change { "deny" } else { "once" },
                         None,
                         None,
                     )
                     .unwrap();
-                    if manual {
+                    if file_change {
                         let messages = hub.messages(&room.code, 0).unwrap();
                         let event = &messages.last().unwrap().body;
                         assert!(
@@ -769,7 +406,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
             );
         } else {
             let reply = result.unwrap();
-            if manual {
+            if file_change {
                 let text = reply.as_deref().unwrap();
                 assert!(text.contains("The edit was denied."));
                 assert_eq!(text, "BLOCKED: Codex action declined. The edit was denied.");
@@ -792,11 +429,14 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
             let cards = hub.permission_requests(&room.code).unwrap();
             let card = cards.last().unwrap();
             assert!(hub.decide_permission(card.id, "once", None, None).is_err());
-            assert_eq!(card.delivery.as_deref(), (!manual).then_some("delivered"));
+            assert_eq!(
+                card.delivery.as_deref(),
+                (!file_change).then_some("delivered")
+            );
         }
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            if manual && !oversized_edit {
+            if file_change && !oversized_edit {
                 "original"
             } else {
                 "edited"

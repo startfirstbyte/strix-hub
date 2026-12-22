@@ -217,29 +217,6 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
     assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
 }
 
-#[test]
-fn restart_leaves_isolated_auto_but_resume_preserves_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
-    let room = hub
-        .create_room("", "Recovery", dir.path().to_str(), "review")
-        .unwrap();
-    let id = hub
-        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
-        .unwrap();
-    let isolated = || {
-        RoomPermissionMode::Auto.uses_isolation(
-            Provider::Antigravity,
-            hub.members(&room.code).unwrap()[0].isolated,
-        )
-    };
-    hub.set_agent_session(id, "isolated:demo").unwrap();
-    hub.resume_agent(id).unwrap();
-    assert!(isolated());
-    hub.restart_agent(id).unwrap();
-    assert!(!isolated());
-}
-
 #[tokio::test]
 async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let dir = tempfile::tempdir().unwrap();
@@ -278,7 +255,8 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let member = hub
         .launch_labels_agent(&room.code, Provider::Codex, &[code_label], None, None)
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let original_job = hub.agent_job(member).unwrap().unwrap();
     assert!(original_job.can_write);
@@ -575,6 +553,39 @@ fn session_handoff_threshold_uses_the_rollover_limit() {
 }
 
 #[test]
+fn rollover_refuses_to_replace_a_session_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let room = hub
+        .create_room("", "Rollover", dir.path().to_str(), "review")
+        .unwrap();
+    let id = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    hub.set_agent_session(id, "older-session").unwrap();
+    let mut job = hub.agent_job(id).unwrap().unwrap();
+    hub.set_agent_session(id, "newer-session").unwrap();
+    hub.note_session_size(id, SessionSize::Exact(2_000))
+        .unwrap();
+
+    let error = hub.roll_large_session(&mut job, 1_000).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "The agent session changed before replacement"
+    );
+    let stored: String = hub
+        .conn()
+        .query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "newer-session");
+}
+
+#[test]
 fn antigravity_rollover_drops_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
@@ -719,7 +730,8 @@ fn mcp_turn_setup(
     let room = hub
         .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -1108,7 +1120,8 @@ async fn turn_streams_activity_while_running() {
     let room = hub
         .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -1922,12 +1935,12 @@ fn permission_mode_guides_codex_writers_to_native_approvals() {
     use RoomPermissionMode::*;
     let mut job = prompt_test_job();
     job.provider = Provider::Codex;
-    for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits)] {
+    for mode in [None, Some(Auto)] {
         job.permission_mode = mode;
         for writer in [true, false] {
             job.can_write = writer;
             let text = prompt(&job);
-            let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
+            let interactive = writer && mode == Some(Auto);
             assert_eq!(text.contains("native approval"), interactive);
             assert_eq!(text.contains("cannot override"), !interactive);
             assert!(!text.contains("hub_permission_request"));
@@ -1964,7 +1977,8 @@ fn agent_job_carries_approved_claude_rules() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -1998,7 +2012,8 @@ fn once_rule_approved_during_a_turn_survives_it() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -2040,7 +2055,8 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])

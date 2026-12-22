@@ -126,12 +126,6 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         }
         Some(RoomPermissionMode::FullAccess) => {
             anyhow::ensure!(job.can_write, "Full access requires a writer");
-            anyhow::ensure!(
-                job.session
-                    .as_deref()
-                    .is_none_or(|session| !session.starts_with("isolated:")),
-                "Restart the isolated Antigravity session before enabling Full access"
-            );
             cmd.args([
                 "--mode",
                 "accept-edits",
@@ -139,7 +133,6 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
                 r#"{"toolPermission":"always-proceed"}"#,
             ]);
         }
-        Some(_) => anyhow::bail!("This Antigravity permission mode requires an isolated worker"),
     }
     if let Some(m) = &job.model {
         cmd.args(["--model", m]);
@@ -147,11 +140,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(e) = &job.effort {
         cmd.args(["--effort", e]);
     }
-    if let Some(c) = job
-        .session
-        .as_ref()
-        .filter(|id| !id.starts_with("isolated:"))
-    {
+    if let Some(c) = &job.session {
         cmd.args(["--conversation", c]);
     }
     cmd.current_dir(&job.folder);
@@ -646,14 +635,7 @@ mod tests {
                 job.session.is_some()
             );
         }
-        job.session = Some("isolated:conv-1".into());
-        assert!(build_command(&job, &eng).is_err());
-        job.session = None;
         job.can_write = false;
         assert!(build_command(&job, &eng).is_err());
-
-        job.permission_mode = Some(RoomPermissionMode::Manual);
-        let error = build_command(&job, &eng).unwrap_err();
-        assert!(error.to_string().contains("requires an isolated worker"));
     }
 }

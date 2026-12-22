@@ -29,14 +29,7 @@ pub(crate) use scheduler::label_turn_access;
 use serde::Serialize;
 use serde_json::Value;
 pub(crate) use session::move_project_agents;
-#[cfg(test)]
-pub(crate) use session::session_rollover_limit;
 pub(crate) use session::session_rollover_limit_for;
-#[cfg(any(windows, test))]
-use session::{
-    check_current_session, isolated_antigravity_session, oversized_session, replace_large_session,
-    start_fresh_session,
-};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turn::SaveTaskActivityGuard;
@@ -72,20 +65,9 @@ pub(crate) use usage::claude_reset_time;
 pub mod runner;
 
 #[cfg(windows)]
-pub(crate) use providers::antigravity_review::{execute_powershell, powershell_path};
-
-/// The Windows review adapter requires a separately provisioned AppContainer.
-pub fn antigravity_review_unavailable_reason() -> Option<&'static str> {
-    #[cfg(windows)]
-    {
-        let executable = providers::antigravity::find_cli();
-        providers::antigravity_review::ReviewEnvironment::resolve(executable.as_deref()).err()
-    }
-    #[cfg(not(windows))]
-    {
-        Some("Antigravity isolation requires Windows.")
-    }
-}
+mod powershell;
+#[cfg(windows)]
+pub(crate) use powershell::{execute_powershell, powershell_path};
 
 /// An agent's turn running this far stops (not counting the user's time of authorization).
 pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);

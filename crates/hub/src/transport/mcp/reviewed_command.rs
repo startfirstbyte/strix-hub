@@ -18,11 +18,7 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
         job.provider == Provider::Antigravity
             && job.can_write
             && job.permission_mode == Some(RoomPermissionMode::Auto)
-            && hub.active_permission_mode(id) == job.permission_mode
-            && !job
-                .session
-                .as_deref()
-                .is_some_and(|s| s.starts_with("isolated:")),
+            && hub.active_permission_mode(id) == job.permission_mode,
         {
             hub.log_blocked_action(
                 DenialSource::WritePolicy,
@@ -310,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn inactive_read_only_isolated_and_manual_turns_are_ineligible() {
+    fn inactive_read_only_and_legacy_turns_are_ineligible() {
         let s = Session::new();
         assert!(writer_folder(&s.hub, s.id).is_err());
         s.begin();
@@ -330,14 +326,7 @@ mod tests {
         assert!(writer_folder(&s.hub, s.id).is_ok());
         s.hub
             .conn()
-            .execute("UPDATE members SET cli_session_id='isolated:test'", [])
-            .unwrap();
-        assert!(writer_folder(&s.hub, s.id).is_err());
-        s.hub
-            .conn()
-            .execute_batch(
-                "UPDATE members SET cli_session_id=NULL; UPDATE rooms SET permission_mode='manual';",
-            )
+            .execute("UPDATE rooms SET permission_mode=NULL", [])
             .unwrap();
         s.begin();
         assert!(writer_folder(&s.hub, s.id).is_err());

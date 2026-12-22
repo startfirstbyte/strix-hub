@@ -28,7 +28,6 @@ impl Hub {
             )
             .optional()?
             .ok_or_else(|| anyhow::anyhow!("Room {code} does not exist"))?;
-        crate::permissions::validate_room_provider(&conn, rid, provider)?;
         let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else {
             bail!("Choose a project folder before launching an agent");
         };

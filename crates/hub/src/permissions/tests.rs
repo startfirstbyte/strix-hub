@@ -1582,10 +1582,17 @@ fn permission_mode_change_retires_only_this_rooms_once_rules() {
             .iter()
             .any(|r| r.scope == "once")
     };
+    // Saving the mode the room already has keeps them.
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     assert!(has_once(a) && has_once(b));
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.conn()
+        .execute(
+            "UPDATE rooms SET permission_mode=NULL WHERE code=?1",
+            [&code],
+        )
+        .unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     assert!(!has_once(a) && !has_once(b));
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
@@ -1932,11 +1939,11 @@ async fn only_a_skill_script_card_accepts_always_among_provider_approvals() {
 }
 
 #[tokio::test]
-async fn manual_edit_approval_expires_with_its_waiter() {
+async fn edit_approval_expires_with_its_waiter() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let key = key_of(&h, member);
@@ -2003,7 +2010,7 @@ async fn manual_edit_approval_expires_with_its_waiter() {
 }
 
 #[tokio::test]
-async fn switching_to_plan_preserves_the_running_manual_approval() {
+async fn changing_the_stored_mode_preserves_the_running_approval() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
@@ -2019,15 +2026,14 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
         )
         .unwrap()[0];
     h.decide_permission(saved, "always", None, None).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
-        .unwrap();
     begin_user_turn(&h, member);
 
-    h.set_room_permission_mode(&code, RoomPermissionMode::AcceptEdits)
+    h.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     assert_eq!(
         h.active_permission_mode(member),
-        Some(RoomPermissionMode::Manual)
+        Some(RoomPermissionMode::Auto)
     );
     let key = key_of(&h, member);
     let request = {
@@ -2045,10 +2051,7 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
     assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
 
     begin_user_turn(&h, member);
-    assert_eq!(
-        h.active_permission_mode(member),
-        Some(RoomPermissionMode::AcceptEdits)
-    );
+    assert_eq!(h.active_permission_mode(member), None);
 }
 
 #[tokio::test]
@@ -3106,10 +3109,10 @@ async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once
 }
 
 #[tokio::test]
-async fn manual_edit_summary_error_denies_logs_once_and_marks_turn_denied() {
+async fn edit_summary_error_denies_logs_once_and_marks_turn_denied() {
     let (h, code, member, _) = setup();
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let input = json!({"file_path": "C:/code/perm/private-208.rs"});
@@ -3151,7 +3154,7 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let key = key_of(&h, member);

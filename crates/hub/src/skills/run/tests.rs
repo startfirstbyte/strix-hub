@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::agents::Provider;
-use crate::permissions::PermissionRequestView;
+use crate::permissions::{PermissionRequestView, RoomPermissionMode};
 use crate::skills::{SaveOutcome, SkillDraft, SkillEdit, SkillScriptInput};
 #[cfg(unix)]
 use crate::skills::{SkillScript, SkillScriptMeta};
@@ -58,7 +58,7 @@ impl Session {
         Self::join(hub, directory, room, Provider::Claude, skill_id, script.0)
     }
 
-    /// Add an agent to `room` with an active Manual turn that may write and has loaded the skill.
+    /// Add an agent to `room` with an active Auto turn that may write and has loaded the skill.
     fn join(
         hub: Arc<Hub>,
         directory: Arc<tempfile::TempDir>,
@@ -69,7 +69,7 @@ impl Session {
     ) -> Self {
         let id = hub.launch_test_agent(&room, provider, &["Code"]).unwrap();
         hub.conn()
-            .execute("UPDATE rooms SET permission_mode='manual'", [])
+            .execute("UPDATE rooms SET permission_mode='auto'", [])
             .unwrap();
         let key: String = hub
             .conn()
@@ -303,12 +303,7 @@ async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script(
         )));
         assert!(card.command.contains(&sha256_bytes(script.1.as_bytes())));
         assert!(card.command.ends_with(script.1));
-        assert!(
-            s.hub
-                .decide_permission(card.id, "always", None, None)
-                .is_err(),
-            "Manual asks every time"
-        );
+        assert!(card.script_trust);
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -403,11 +398,7 @@ async fn an_always_allowed_script_runs_without_a_card() {
         eprintln!("PowerShell 7 unavailable");
         return;
     };
-    for mode in [
-        RoomPermissionMode::Auto,
-        RoomPermissionMode::AcceptEdits,
-        RoomPermissionMode::FullAccess,
-    ] {
+    for mode in [RoomPermissionMode::Auto, RoomPermissionMode::FullAccess] {
         let s = Session::new(script);
         s.set_mode(mode);
         s.run_answering(|card| {
@@ -456,12 +447,13 @@ async fn allow_once_records_no_trust() {
 }
 
 #[tokio::test]
-async fn manual_mode_asks_even_for_an_always_allowed_script() {
+async fn a_legacy_room_asks_even_for_an_always_allowed_script() {
     let Some(script) = marker_script() else {
         eprintln!("PowerShell 7 unavailable");
         return;
     };
     let s = Session::new(script);
+    s.with_turn(|turn| turn.permission_mode = None);
     s.insert_trust();
     let result = s
         .run_answering(|card| {

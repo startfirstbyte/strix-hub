@@ -6,7 +6,7 @@ impl Hub {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT m.id, m.label, m.app, m.status, m.launched_by_hub, m.model, m.effort, m.wake_error,
-                        r.master_member_id, m.cli_session_id
+                        r.master_member_id
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
@@ -14,11 +14,6 @@ impl Hub {
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
-                            #[cfg(test)]
-                            isolated: r
-                                .get::<_, Option<String>>(9)?
-                                .as_deref()
-                                .is_some_and(|session| session.starts_with("isolated:")),
                             id: r.get(0)?,
                             label: r.get(1)?,
                             app: r.get(2)?,

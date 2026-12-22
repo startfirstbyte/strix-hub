@@ -298,7 +298,6 @@ impl Hub {
             }
             return Ok(Vec::new());
         }
-        let manual = mode == Some(RoomPermissionMode::Manual);
         let fresh: Vec<Denial> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
@@ -307,24 +306,8 @@ impl Hub {
                    AND decided_at >= ?4)",
             )?;
             let mut out = vec![];
-            let mut final_only = None;
             for d in denials {
                 let tool = d.tool_name.trim();
-                if manual && is_edit_tool(tool) {
-                    // Claude may report a denial only in its final result.
-                    if *final_only.get_or_insert_with(|| self.record_claude_denial(member_id)) {
-                        let room = member_by_id(&conn, member_id).ok().map(|m| m.room_id);
-                        super::log_denial(
-                            super::DenialSource::ProviderExit,
-                            tool,
-                            Some(member_id),
-                            room,
-                            self.exec_task(member_id),
-                            None,
-                        );
-                    }
-                    continue;
-                }
                 let command: String = command_of(tool, &d.input)
                     .chars()
                     .take(MAX_COMMAND_CHARS)
@@ -374,13 +357,6 @@ impl Hub {
             bail!("Specify the command or path that requires permission in the command parameter");
         }
         let tool = normalize_tool(tool, provider_of(&m.app));
-        if m.app == Provider::Claude.app()
-            && is_edit_tool(&tool)
-            && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Manual)
-        {
-            self.log_blocked_action(super::DenialSource::NotReviewable, &tool, m.id, m.room_id);
-            bail!("In Manual mode, use the edit tool to request approval for the active edit.");
-        }
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
         let mut input = if is_edit_tool(&tool) {
             json!({"file_path": command})

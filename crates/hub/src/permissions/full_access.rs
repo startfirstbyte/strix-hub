@@ -61,7 +61,7 @@ impl Hub {
         let eligible = eligible_writers(&conn, room)?;
         ensure!(
             !eligible.is_empty(),
-            "At least one eligible writer is required in an open room. Restart an isolated Antigravity session first."
+            "At least one eligible writer is required in an open room."
         );
         let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         if grants.contains_key(&room) {
@@ -112,11 +112,7 @@ impl Hub {
         let Some(grant) = grants.get_mut(&job.room_id) else {
             return false;
         };
-        let isolated = job
-            .session
-            .as_deref()
-            .is_some_and(|session| session.starts_with("isolated:"));
-        if !job.can_write || isolated || cancel.is_cancelled() {
+        if !job.can_write || cancel.is_cancelled() {
             return false;
         }
         grant.turns.insert(job.member_id, cancel.clone());
@@ -158,7 +154,6 @@ fn eligible_writers(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
          FROM members m JOIN rooms r ON r.id = m.room_id
          WHERE r.id = ?1 AND r.status = 'open'
            AND m.launched_by_hub = 1 AND m.status <> 'removed'
-           AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
          ORDER BY m.id",
     )?;
     Ok(stmt

@@ -522,25 +522,6 @@ impl Hub {
             .map(|turn| (turn.served_tokens, turn.agy_tool_steps.len() as i64))
     }
 
-    #[cfg(any(windows, test))]
-    pub(crate) fn start_tool_activity(&self, member_id: i64, id: &str, tool: &str, detail: &str) {
-        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
-            turn.start(
-                id,
-                tool_name(tool),
-                one_line(detail, MAX_DETAIL_CHARS),
-                None,
-            );
-        }
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn finish_tool_activity(&self, member_id: i64, id: &str) {
-        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
-            turn.finish(id, None);
-        }
-    }
-
     /// A stdout line of the turn is running.
     pub(crate) fn note_agent_output(&self, member_id: i64, line: &[u8]) {
         let line = line.trim_ascii();

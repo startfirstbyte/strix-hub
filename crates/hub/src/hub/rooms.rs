@@ -235,28 +235,6 @@ impl Hub {
         Ok(())
     }
 
-    pub(crate) fn permission_mode_messages(
-        members: &[MemberView],
-        message: impl Fn(RoomPermissionMode, Provider) -> Option<&'static str>,
-    ) -> Vec<(RoomPermissionMode, Vec<&'static str>)> {
-        let providers = members
-            .iter()
-            .filter(|member| member.launched && member.status != "removed")
-            .filter_map(|member| Provider::parse(&member.app).ok());
-        RoomPermissionMode::STORED
-            .into_iter()
-            .map(|mode| {
-                let mut reasons: Vec<_> = providers
-                    .clone()
-                    .filter_map(|provider| message(mode, provider))
-                    .collect();
-                reasons.sort_unstable();
-                reasons.dedup();
-                (mode, reasons)
-            })
-            .collect()
-    }
-
     pub(crate) fn set_room_permission_mode(
         &self,
         code: &str,
@@ -285,17 +263,6 @@ impl Hub {
             [id],
             |row| row.get(0),
         )?;
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT app FROM members WHERE room_id = ?1 AND launched_by_hub = 1 AND status != 'removed'",
-        )?;
-        let apps = stmt
-            .query_map([id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for app in apps {
-            if let Some(reason) = mode.unsupported_reason(Provider::parse(&app)?) {
-                bail!("{reason}");
-            }
-        }
         let changed = conn.execute(
             "UPDATE rooms SET permission_mode = ?2
              WHERE id = ?1 AND status = 'open'",

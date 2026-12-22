@@ -1,9 +1,7 @@
 import { call, enc } from "./client.ts";
 import type { Provider } from "./providers.ts";
 
-export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "full_access";
-
-export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
+export type RoomPermissionMode = "auto" | "full_access";
 
 export type PermissionDecision = "once" | "always" | "deny";
 

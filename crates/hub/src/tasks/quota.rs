@@ -117,7 +117,7 @@ fn absolute_reset(error: &str, now: DateTime<Local>) -> Option<i64> {
 }
 
 /// Parse compact and spelled-out durations, including hours followed by minutes.
-pub(crate) fn relative_seconds(mut duration: &str) -> Option<i64> {
+fn relative_seconds(mut duration: &str) -> Option<i64> {
     let mut total = 0_i64;
     loop {
         duration = duration.trim_start();

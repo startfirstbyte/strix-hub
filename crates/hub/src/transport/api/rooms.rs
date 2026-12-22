@@ -42,8 +42,6 @@ pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) ->
         "base_permission_mode": base_permission_mode,
         "full_access_session": access.active,
         "full_access_eligible_member_ids": access.eligible_member_ids,
-        "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
-            .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "members": members,
         "queued": h.queued_requests(&code)?,
         // null = enough RAM; the value is that Strix is pausing to open the new turn.
@@ -101,9 +99,6 @@ pub(super) async fn set_permission_mode(
                 ));
             }
             h.grant_full_access(&code)?;
-        }
-        RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
-            return Err(ApiError::bad_request("Choose Auto or Full access"));
         }
     }
     Ok(Json(json!({"permission_mode": request.permission_mode})))

@@ -100,7 +100,6 @@ impl Hub {
             // runs it. The runner skips the card for a script the project always allows.
             let eligible = tool == crate::skills::SKILL_SCRIPT_TOOL
                 || match self.active_permission_mode(member_id) {
-                    Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
                     Some(RoomPermissionMode::Auto) => {
                         [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
                             || (provider == Provider::Antigravity.app()
@@ -250,9 +249,7 @@ impl Hub {
         if let Some(outcome) = self.check_in_turn_write_policy(&m, mode, tool, input)? {
             return Ok(outcome);
         }
-        if mode == Some(RoomPermissionMode::Auto)
-            || (mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool))
-        {
+        if mode == Some(RoomPermissionMode::Auto) {
             return self.ask_live_in_turn(&m, tool, input, wait).await;
         }
         if self.is_covered_by_always_rule(&m, tool, input)? {
@@ -304,10 +301,7 @@ impl Hub {
                         {
                             PromptOutcome::Allow
                         } else {
-                            if matches!(
-                                mode,
-                                Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
-                            ) {
+                            if mode == Some(RoomPermissionMode::Auto) {
                                 self.record_claude_denial(m.id);
                             }
                             self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);

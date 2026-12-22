@@ -145,16 +145,11 @@ fn every_read_lists_the_skills_that_are_on_and_follows_changes() {
 }
 
 #[test]
-fn a_fresh_read_and_the_isolated_preview_list_the_skills() {
+fn a_fresh_read_lists_the_skills() {
     let h = hub();
     let (code, key, _) = coder(&h);
     let id = add_skill(&h, "Review", "When reviewing.", "Be strict.", true);
     h.post_user(&code, "Start").unwrap();
-    let preview = h.preview_isolated_briefing(&key).unwrap().text;
-    assert!(
-        preview.contains(&format!("- #{id} Review: When reviewing.")),
-        "{preview}"
-    );
     let fresh = h.read(&key).unwrap();
     assert!(
         fresh.contains(&format!("- #{id} Review: When reviewing.")),
