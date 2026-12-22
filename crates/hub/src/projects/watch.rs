@@ -789,11 +789,13 @@ impl WatchState {
             };
             match result {
                 Ok(Some(local)) => {
-                    let due = self.shared.is_pr_due(room.id);
-                    let run_pr = tools.gh.is_some() && (due || room_kicked || local.moved);
                     let in_flight =
                         crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight")
                             .contains(&room.id);
+                    // A running check already covers the interval. Only a kick or a branch
+                    // change needs another one after it.
+                    let due = !in_flight && self.shared.is_pr_due(room.id);
+                    let run_pr = tools.gh.is_some() && (due || room_kicked || local.moved);
                     if let Some(gh) = tools.gh.clone()
                         && run_pr
                     {
@@ -1257,11 +1259,19 @@ mod tests {
                 while count() < 1 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                // Kick while the first PR check is still running.
+                // A round without a kick during a slow check does not queue another one.
+                hub.git_kick.notify_one();
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                assert_eq!(count(), 1);
                 hub.kick_git(room.id);
-                // The queued recheck must run promptly once the first finishes, without
-                // waiting for the 120 s PR_EVERY interval.
                 while count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Kick while this PR check is still running.
+                hub.kick_git(room.id);
+                // The queued recheck must run promptly once the check finishes, without
+                // waiting for the 120 s PR_EVERY interval.
+                while count() < 3 {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 cancel.cancel();
@@ -1270,7 +1280,7 @@ mod tests {
         .await
         .expect("recheck did not run after the in-flight PR check ended");
 
-        assert_eq!(count(), 2);
+        assert_eq!(count(), 3);
         assert!(
             !overlap_flag.exists(),
             "two PR checks for the same room must never overlap"
