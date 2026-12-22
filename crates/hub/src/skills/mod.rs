@@ -16,7 +16,7 @@ mod tests;
 
 pub(crate) use agent::{AgentSkill, LoadedSkill, agent_skills, library_has_skills, tag_message};
 pub(crate) use documents::{SkillDocument, SkillDocumentInput, SkillDocumentMeta};
-pub(crate) use run::SKILL_SCRIPT_TOOL;
+pub(crate) use run::{SCRIPT_TIMEOUT, SKILL_SCRIPT_TOOL};
 pub(crate) use scripts::{SkillScript, SkillScriptInput, SkillScriptMeta};
 
 use anyhow::{Result, bail};

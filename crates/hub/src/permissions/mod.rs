@@ -48,6 +48,12 @@ pub(crate) const PERMISSION_SETTLE_SECS: i64 = 5;
 /// Claude Code asks the right in the middle of the turn: hold the maximum number of queries and return the refusal (card still open).
 pub(crate) const PERMISSION_PROMPT_WAIT: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
+/// The longest a Strix MCP call can take: the approval wait, a skill script run, and a margin.
+/// Provider MCP timeouts must be at least this, or the provider gives up and the agent retries
+/// while the card or the script is still running.
+pub(crate) const MCP_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(
+    PERMISSION_PROMPT_WAIT.as_secs() + crate::skills::SCRIPT_TIMEOUT.as_secs() + 60,
+);
 /// The display commands longer than this are cut.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Maximize the number of bytes.

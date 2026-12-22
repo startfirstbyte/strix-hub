@@ -23,7 +23,7 @@ use crate::permissions::{DenialSource, one_line};
 /// Tool name of the approval card and of blocked-action logs.
 pub(crate) const SKILL_SCRIPT_TOOL: &str = "SkillScript";
 /// Longest time a script may run.
-const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 const CARD_REASON: &str = "Run a skill script";
 
 /// Everything a run needs, read again after approval so a change in between stops the run.
@@ -91,6 +91,7 @@ impl Hub {
         name: &str,
     ) -> Result<String> {
         let run = self.prepare_script_run(member, skill_id, name)?;
+        self.ensure_no_pending_card(member.id, &run)?;
         let approved = self
             .provider_approval_id(member.id, SKILL_SCRIPT_TOOL, &run.card(), Some(CARD_REASON))
             .await?;
@@ -105,13 +106,7 @@ impl Hub {
         );
         let meta = &run.script.meta;
         tracing::info!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = run.revision, script = meta.id, "Running skill script");
-        let outcome = tokio::time::timeout(SCRIPT_TIMEOUT, execute(&run))
-            .await
-            .unwrap_or_else(|_| {
-                Err(anyhow!(
-                    "Script timed out. Check the outcome before any retry."
-                ))
-            });
+        let outcome = execute_within(&run, SCRIPT_TIMEOUT).await;
         let result = match &outcome {
             Ok(output) => output.lines().next().unwrap_or_default().to_owned(),
             Err(error) => error.to_string(),
@@ -135,6 +130,22 @@ impl Hub {
                 meta.name, run.revision
             )
         })
+    }
+
+    /// Refuse a second card for a run that is already waiting for the user. A provider that retries
+    /// a slow call would otherwise stack identical cards.
+    fn ensure_no_pending_card(&self, member_id: i64, run: &ScriptRun) -> Result<()> {
+        let waiting: bool = self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM permission_requests
+             WHERE member_id = ?1 AND tool_name = ?2 AND command = ?3 AND status = 'pending')",
+            rusqlite::params![member_id, SKILL_SCRIPT_TOOL, run.card()],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !waiting,
+            "A run of this script is already waiting for approval. Wait for the user's answer instead of asking again."
+        );
+        Ok(())
     }
 
     /// Check that this turn may run the script, and read it from the loaded revision.
@@ -172,6 +183,7 @@ impl Hub {
             );
         }
         let program = interpreter_program(script.meta.interpreter)?;
+        ensure_outside_data_dir(&job.folder)?;
         Ok(ScriptRun {
             skill_id,
             skill_name,
@@ -192,13 +204,58 @@ fn revision_label(conn: &Connection, revision_id: i64) -> Result<(String, i64)> 
     )?)
 }
 
+/// The folder that holds one private subfolder per script run.
+///
+/// It is not under the system temp folder. Provider sandboxes such as Codex workspace-write may
+/// write there, which would let an agent plant files next to the script or swap the script after
+/// the hash check. The Strix data directory is outside every provider's writable roots. Tests use
+/// a temp folder so they never touch the user's real data directory.
+fn runs_root() -> PathBuf {
+    #[cfg(not(test))]
+    return crate::data_dir().join("skill-runs");
+    #[cfg(test)]
+    return std::env::temp_dir().join("strix-test-skill-runs");
+}
+
+/// Refuse a project folder inside the Strix data directory, where an agent could reach the
+/// database and the private run folders.
+fn ensure_outside_data_dir(project: &Path) -> Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let data = crate::data_dir();
+    let inside = |folder: &Path| {
+        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        canonical(folder).starts_with(canonical(&data))
+    };
+    ensure!(
+        !inside(project),
+        "The project folder is inside the Strix data directory, so the script did not run."
+    );
+    Ok(())
+}
+
+/// Run the script and give up after `limit`. The run is dropped when the limit passes, which stops
+/// the script and any background process it started.
+async fn execute_within(run: &ScriptRun, limit: Duration) -> Result<String> {
+    tokio::time::timeout(limit, execute(run))
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow!(
+                "Script timed out. Check the outcome before any retry."
+            ))
+        })
+}
+
 /// Write the approved script to a new private folder, check the bytes on disk, and run them in the
 /// project directory. The folder is removed when the run ends.
 async fn execute(run: &ScriptRun) -> Result<String> {
     let meta = &run.script.meta;
+    let root = runs_root();
+    std::fs::create_dir_all(&root).context("Could not create the script run folder")?;
     let folder = tempfile::Builder::new()
-        .prefix("strix-skill-script-")
-        .tempdir()
+        .prefix("run-")
+        .tempdir_in(&root)
         .context("Could not create a folder for the script")?;
     // Names are checked as one portable file name when the user saves the skill.
     let path = folder.path().join(&meta.name);
@@ -223,7 +280,10 @@ async fn execute(run: &ScriptRun) -> Result<String> {
 fn interpreter_args(interpreter: Interpreter) -> &'static [&'static str] {
     match interpreter {
         Interpreter::Pwsh => &["-NoProfile", "-NonInteractive", "-File"],
-        Interpreter::Sh | Interpreter::Python | Interpreter::Node => &[],
+        // Isolated mode: the script folder is not put on sys.path, and PYTHON* variables and the
+        // user site are ignored, so nothing next to the script or in the user's setup can load.
+        Interpreter::Python => &["-I"],
+        Interpreter::Sh | Interpreter::Node => &[],
     }
 }
 

@@ -191,12 +191,32 @@ fn check_one(input: &SkillScriptInput) -> std::result::Result<CheckedScript<'_>,
     if input.content.contains('\0') {
         return Err(format!("{shown} is not a text file."));
     }
+    if let Some(hidden) = input.content.chars().find(|c| is_hidden_character(*c)) {
+        return Err(format!(
+            "{shown} contains a hidden character (U+{:04X}). Remove it so the approval card shows exactly what runs.",
+            u32::from(hidden)
+        ));
+    }
     Ok(CheckedScript {
         sha256: crate::files::sha256_bytes(input.content.as_bytes()),
         name,
         interpreter,
         content: &input.content,
     })
+}
+
+/// Whether a character would be invisible or would change how the approval card reads: a control
+/// character other than tab, line feed and carriage return, a zero-width character, a byte order
+/// mark, or a bidirectional control. The card must show exactly what runs.
+fn is_hidden_character(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{061C}'
+            | '\u{FEFF}'
+    ) || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
 }
 
 /// Whether a draft keeps exactly the stored scripts, in any order.

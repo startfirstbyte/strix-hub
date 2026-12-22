@@ -35,8 +35,9 @@ pub(super) fn review_command(
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&program);
     cmd.args(["-c", &format!(
-        "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
+        "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec={}}}",
         serde_json::to_string(&url)?,
+        crate::permissions::MCP_CALL_BUDGET.as_secs(),
     )]).args(["app-server", "--listen", "stdio://"])
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
     if restricted_profile(job) {
@@ -589,8 +590,9 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         // Strix MCP checks permissions before performing its own actions.
         .arg("-c")
         .arg(format!(
-            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
-            serde_json::to_string(url)?
+            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec={}}}",
+            serde_json::to_string(url)?,
+            crate::permissions::MCP_CALL_BUDGET.as_secs()
         ))
         .env("STRIX_MCP_TOKEN", token);
     if let Some(model) = &job.model {

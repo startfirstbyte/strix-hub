@@ -3,7 +3,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::agents::Provider;
 use crate::permissions::RoomPermissionMode;
-use crate::skills::{SaveOutcome, SkillDraft, SkillScriptInput};
+use crate::skills::{SaveOutcome, SkillDraft, SkillScript, SkillScriptInput, SkillScriptMeta};
 
 /// A room whose writer has an active turn and has loaded a skill with one script.
 struct Session {
@@ -305,6 +305,7 @@ async fn a_run_after_the_turn_ends_is_refused() {
 
 #[test]
 fn programs_come_only_from_absolute_path_folders() {
+    assert_eq!(interpreter_args(Interpreter::Python), ["-I"]);
     let names = interpreter_args(Interpreter::Pwsh);
     assert_eq!(names.last(), Some(&"-File"));
     assert!(interpreter_args(Interpreter::Sh).is_empty());
@@ -313,4 +314,142 @@ fn programs_come_only_from_absolute_path_folders() {
             == cfg!(windows)
     );
     assert!(!is_store_alias_folder(Path::new("C:/Program Files/nodejs")));
+}
+
+/// Wait until `path` exists, up to `limit`, for a script that may have been left running.
+#[cfg(unix)]
+async fn exists_within(path: &Path, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
+        if path.exists() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    path.exists()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_the_turn_after_approval_stops_the_script() {
+    let s = Session::new(("slow.sh", "sleep 3\nprintf x > result.txt\n"));
+    let approve_then_cancel = async {
+        tokio::task::yield_now().await;
+        let card = s.card().expect("approval card");
+        s.hub
+            .decide_permission(card.id, "once", None, None)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        s.hub
+            .agent_runs
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .unwrap()
+            .cancel();
+    };
+    let (result, ()) = tokio::join!(s.run(), approve_then_cancel);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(
+        !exists_within(&s.marker(), Duration::from_secs(4)).await,
+        "the script kept running after the turn was cancelled"
+    );
+}
+
+#[cfg(unix)]
+fn script_run(project: &Path, content: &str) -> ScriptRun {
+    let name = "bg.sh";
+    ScriptRun {
+        skill_id: 1,
+        skill_name: "Release".into(),
+        revision: 1,
+        script: SkillScript {
+            meta: SkillScriptMeta {
+                id: 1,
+                name: name.into(),
+                interpreter: Interpreter::Sh,
+                sha256: sha256_bytes(content.as_bytes()),
+                size_bytes: content.len() as i64,
+            },
+            content: content.into(),
+        },
+        folder: project.to_path_buf(),
+        program: PathBuf::from("/bin/sh"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_time_limit_stops_background_processes_of_the_script() {
+    let project = tempfile::tempdir().unwrap();
+    let run = script_run(
+        project.path(),
+        "(sleep 2; printf x > result.txt) &\nsleep 30\n",
+    );
+    let error = execute_within(&run, Duration::from_millis(500))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("timed out"), "{error}");
+    assert!(
+        !exists_within(&project.path().join("result.txt"), Duration::from_secs(3)).await,
+        "a background process outlived the time limit"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_background_child_holding_stdout_does_not_block_the_result() {
+    let project = tempfile::tempdir().unwrap();
+    let run = script_run(project.path(), "sleep 30 &\necho done\n");
+    let started = std::time::Instant::now();
+    let output = execute_within(&run, Duration::from_secs(20)).await.unwrap();
+    assert!(output.contains("done"), "{output}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{output}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_script_runs_from_a_folder_under_the_runs_root() {
+    let s = Session::new(("where.sh", "printf '%s' \"$0\"\n"));
+    let approve = async {
+        tokio::task::yield_now().await;
+        let card = s.card().expect("approval card");
+        s.hub
+            .decide_permission(card.id, "once", None, None)
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(s.run(), approve);
+    let output = result.unwrap();
+    let path = output.lines().last().unwrap();
+    assert!(
+        Path::new(path).starts_with(runs_root()),
+        "{path} is not under {}",
+        runs_root().display()
+    );
+}
+
+#[tokio::test]
+async fn a_second_request_for_a_script_that_waits_for_approval_is_refused() {
+    let s = Session::new(("mark.py", "print('x')\n"));
+    let second = async {
+        tokio::task::yield_now().await;
+        let first = s.card().expect("approval card");
+        let error = s.run().await.unwrap_err().to_string();
+        assert!(error.contains("already waiting"), "{error}");
+        let cards = s
+            .hub
+            .permission_requests(&s.room)
+            .unwrap()
+            .into_iter()
+            .filter(|card| card.tool_name == SKILL_SCRIPT_TOOL)
+            .count();
+        assert_eq!(cards, 1);
+        s.hub
+            .decide_permission(first.id, "deny", None, None)
+            .unwrap();
+    };
+    let (first, ()) = tokio::join!(s.run(), second);
+    assert!(first.is_err());
 }
