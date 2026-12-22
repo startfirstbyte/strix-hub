@@ -619,7 +619,6 @@ async fn check_prs(
         }
     }
     let existing = hub.run_blocking(move |h| h.room_prs(room_id)).await?;
-    let mut updates = Vec::new();
     for v in existing {
         // PR is closed or merged, don't ask.
         if seen.contains(&v.number)
@@ -628,18 +627,13 @@ async fn check_prs(
             continue;
         }
         match git::pr(gh, &room.folder, &v.repo, v.number).await {
-            Ok(p) => updates.push((v.repo, p, v.linked_by)),
+            // Save before the next read, so a slow PR cannot hold back or outdate this one.
+            Ok(p) => {
+                hub.run_blocking(move |h| h.save_pr(room_id, &v.repo, &p, &v.linked_by))
+                    .await?;
+            }
             Err(e) => tracing::debug!("Could not read PR {}#{}: {e}", v.repo, v.number),
         }
-    }
-    if !updates.is_empty() {
-        hub.run_blocking(move |h| {
-            for (repo, p, linked_by) in &updates {
-                h.save_pr(room_id, repo, p, linked_by)?;
-            }
-            Ok(())
-        })
-        .await?;
     }
     Ok(())
 }
@@ -750,10 +744,16 @@ impl Default for WatchState {
     }
 }
 
+/// The value of a finished room check, or `None` after logging that its task panicked.
+fn finished_check<T>(joined: Result<T, tokio::task::JoinError>) -> Option<T> {
+    joined
+        .inspect_err(|e| tracing::warn!("A room check stopped unexpectedly: {e}"))
+        .ok()
+}
+
 impl WatchState {
     async fn check_active_rooms(&mut self, hub: &Arc<Hub>, tools: &Tools) {
-        // Reap finished background PR tasks so the JoinSet does not grow unboundedly.
-        while self.pr_tasks.try_join_next().is_some() {}
+        self.reap_pr_tasks();
 
         let rooms = match hub.run_blocking(|h| h.active_rooms()).await {
             Ok(r) => r,
@@ -784,7 +784,7 @@ impl WatchState {
         }
 
         while let Some(joined) = local_tasks.join_next().await {
-            let Ok((room, room_kicked, result)) = joined else {
+            let Some((room, room_kicked, result)) = finished_check(joined) else {
                 continue;
             };
             match result {
@@ -806,6 +806,15 @@ impl WatchState {
                 }
                 Ok(None) => self.shared.note_ok(room.id, false),
                 Err(e) => self.shared.note_error(room.id, &e, false),
+            }
+        }
+    }
+
+    /// Drop finished background PR tasks so the JoinSet does not grow unboundedly.
+    fn reap_pr_tasks(&mut self) {
+        while let Some(joined) = self.pr_tasks.try_join_next() {
+            if let Err(e) = joined {
+                tracing::warn!("A pull request check stopped unexpectedly: {e}");
             }
         }
     }
@@ -1084,6 +1093,59 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0]["label"], "Claude");
         assert!(members[0]["role"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_pr_is_saved_before_the_next_one_is_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("release");
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *'pr view 1 '*) while [ ! -e '{}' ]; do sleep 0.02; done ;;\nesac\nprintf '{{\"number\":%s,\"title\":\"PR\",\"state\":\"OPEN\"}}\\n' \"$3\"\n",
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+        let room = hub.create_room("", "PRs", None, "review").unwrap();
+        for number in [1, 2] {
+            hub.link_pr(room.id, "owner/repo", number, "user").unwrap();
+        }
+        let active = ActiveRoom {
+            id: room.id,
+            folder: dir.path().to_path_buf(),
+        };
+        let saved = |number: i64| {
+            hub.room_prs(room.id)
+                .unwrap()
+                .iter()
+                .any(|pr| pr.number == number && pr.checked_at.is_some())
+        };
+        let ((), checked) = tokio::join!(
+            async {
+                // PR 2 is read first. PR 1 stays blocked until the release file exists.
+                let early = tokio::time::timeout(Duration::from_secs(5), async {
+                    while !saved(2) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+                let first_pending = !saved(1);
+                std::fs::write(&release, "").unwrap();
+                early.expect("PR 2 was not saved while PR 1 was still loading");
+                assert!(first_pending);
+            },
+            check_prs(&hub, &gh, &active, "owner/repo", None),
+        );
+        checked.unwrap();
+        assert!(saved(1));
     }
 
     #[cfg(unix)]
