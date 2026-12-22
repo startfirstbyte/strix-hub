@@ -163,13 +163,12 @@ pub(super) fn add_requests_in(
     let m = member_by_id(&tx, member_id)?;
     let task_id = hub.exec_task(member_id);
     let provider = provider_of(&m.app).to_string();
-    // Always rule of the project (both the project or the
-    // agent's role): the authorized portion of the order is not recommended.
-    let allowed = always_rules(&tx, m.room_id, &provider, m.role_id)?;
+    // Always rules of the project: the authorized portion of the order is not recommended.
+    let allowed = always_rules(&tx, m.room_id, &provider)?;
     // No project file editing permission: the blocked file editing is not a
     // tag (browser is also useless); the agent has been notified of the reason.
     let strix_only = matches!(
-        hub.write_policy(&tx, m.room_id, member_id)?,
+        hub.write_policy(&tx, member_id)?,
         WritePolicy::StrixOnly { .. }
     );
     let folder = member_folder(&tx, member_id)?;
@@ -393,7 +392,7 @@ impl Hub {
         }
         if is_edit_tool(&tool) {
             let conn = self.conn();
-            if let WritePolicy::StrixOnly { reason } = self.write_policy(&conn, m.room_id, m.id)? {
+            if let WritePolicy::StrixOnly { reason } = self.write_policy(&conn, m.id)? {
                 let folder = member_folder(&conn, m.id)?;
                 if self.active_turn_access(m.id) == Some(crate::agents::TurnAccess::Read)
                     || !in_strix_dir(folder.as_deref(), command)
@@ -431,7 +430,6 @@ impl Hub {
 struct AlwaysRuleSnapshot {
     rule: String,
     created_at: i64,
-    role_id: Option<i64>,
 }
 
 struct RoomAlwaysRules {
@@ -447,19 +445,10 @@ impl RoomAlwaysRules {
         })
     }
 
-    fn covered_before(
-        &self,
-        rules: &[RuleOption],
-        agy: bool,
-        created_at: i64,
-        role_id: Option<i64>,
-    ) -> Vec<String> {
+    fn covered_before(&self, rules: &[RuleOption], agy: bool, created_at: i64) -> Vec<String> {
         let active: Vec<String> = if agy { &self.agy } else { &self.claude }
             .iter()
-            .filter(|entry| {
-                entry.created_at < created_at
-                    && (entry.role_id.is_none() || entry.role_id == role_id)
-            })
+            .filter(|entry| entry.created_at < created_at)
             .map(|entry| entry.rule.clone())
             .collect();
         rules
@@ -484,17 +473,15 @@ fn load_provider_always_rules(
     provider: Provider,
 ) -> Result<Vec<AlwaysRuleSnapshot>> {
     // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
-    // role caps: the rule of thumb counts for the agent's card holding that role.
     Ok(conn
         .prepare(
-            "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+            "SELECT pr.rule, pr.created_at FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
              WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
         )?
         .query_map(params![rid, provider.app()], |r| {
             Ok(AlwaysRuleSnapshot {
                 rule: r.get(0)?,
                 created_at: r.get(1)?,
-                role_id: r.get(2)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -505,9 +492,9 @@ fn request_view_from_row(
     prompt_waits: &super::PromptWaits,
     always: &RoomAlwaysRules,
 ) -> rusqlite::Result<PermissionRequestView> {
-    let provider: String = r.get(4)?;
-    let rule: String = r.get(7)?;
-    let input_json: String = r.get(14)?;
+    let provider: String = r.get(3)?;
+    let rule: String = r.get(6)?;
+    let input_json: String = r.get(12)?;
     let input = serde_json::from_str::<Value>(&input_json).unwrap_or_default();
     let provider_approval = input["provider_approval"].as_bool() == Some(true);
     let reason = input
@@ -528,11 +515,10 @@ fn request_view_from_row(
     let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
     let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
     let once_only = rules.iter().any(|o| literal_compound(&o.rule));
-    let status: String = r.get(9)?;
-    let created_at: i64 = r.get(11)?;
-    let role_id: Option<i64> = r.get(13)?;
+    let status: String = r.get(8)?;
+    let created_at: i64 = r.get(10)?;
     let already_allowed = if status == "pending" {
-        always.covered_before(&rules, agy, created_at, role_id)
+        always.covered_before(&rules, agy, created_at)
     } else {
         vec![]
     };
@@ -542,23 +528,22 @@ fn request_view_from_row(
         in_turn: status == "pending" && prompt_waits.has_live_waiter(id),
         member_id: r.get(1)?,
         from: r.get(2)?,
-        role: r.get(3)?,
         provider,
-        tool_name: r.get(5)?,
-        command: r.get(6)?,
+        tool_name: r.get(4)?,
+        command: r.get(5)?,
         reason,
         rule,
         agy_rule,
         rules,
-        dangerous: r.get::<_, i64>(8)? != 0,
+        dangerous: r.get::<_, i64>(7)? != 0,
         once_only,
         provider_approval,
-        delivery: r.get(15)?,
+        delivery: r.get(13)?,
         already_allowed,
         status,
-        note: r.get(10)?,
+        note: r.get(9)?,
         created_at,
-        decided_at: r.get(12)?,
+        decided_at: r.get(11)?,
     })
 }
 
@@ -577,9 +562,9 @@ impl Hub {
         let always = RoomAlwaysRules::load(&conn, rid)?;
         let mut stmt = conn.prepare(
             "SELECT * FROM (
-               SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
-                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id, pr.input_json, pr.delivery
-               FROM permission_requests pr JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
+               SELECT pr.id, pr.member_id, m.label, pr.provider, pr.tool_name, pr.command, pr.rule,
+                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, pr.input_json, pr.delivery
+               FROM permission_requests pr JOIN members m ON m.id = pr.member_id
                WHERE pr.room_id = ?1 ORDER BY pr.id DESC LIMIT ?2
              ) ORDER BY id",
         )?;

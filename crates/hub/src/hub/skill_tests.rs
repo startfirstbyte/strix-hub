@@ -9,11 +9,11 @@ fn hub() -> Hub {
     Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
 }
 
-/// A Coder in a new room: the code, the member key and the member id.
+/// A member holding the Code label in a new room: the code, the member key and the member id.
 fn coder(h: &Hub) -> (String, String, i64) {
     let code = h.create_room("", "Work", None, "review").unwrap().code;
-    let (id, key) = h.add_test_member(&code, "claude_code", None).unwrap();
-    h.assign_role(id, Some("Coder")).unwrap();
+    let (id, key) = h.add_test_member(&code, "claude_code").unwrap();
+    h.set_test_labels(id, &["Code"]).unwrap();
     (code, key, id)
 }
 
@@ -168,7 +168,9 @@ fn observers_get_no_skill_list() {
     let (code, key, id) = coder(&h);
     add_skill(&h, "Review", "When reviewing.", "Be strict.", true);
     h.post_user(&code, "Start").unwrap();
-    h.assign_role(id, None).unwrap();
+    h.conn()
+        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [id])
+        .unwrap();
     assert!(!h.read(&key).unwrap().contains("## Skills"));
 }
 

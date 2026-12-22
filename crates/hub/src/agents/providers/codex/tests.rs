@@ -171,8 +171,21 @@ fn fixture(dir: &Path) -> (Hub, AgentJob, AgentEngine) {
             [room.id],
         )
         .unwrap();
+    let code_label = hub
+        .list_labels()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "Code")
+        .unwrap()
+        .id;
     let id = hub
-        .launch_agent(&room.code, Provider::Codex, "Coder", None, Some("high"))
+        .launch_labels_agent(
+            &room.code,
+            Provider::Codex,
+            &[code_label],
+            None,
+            Some("high"),
+        )
         .unwrap();
     let job = hub.agent_job(id).unwrap().unwrap();
     let mcp = dir.join("mcp.json");
@@ -230,7 +243,6 @@ fn approval_cards_identify_operations_and_working_directory() {
 fn labels_read_turn_never_requests_escalation_in_any_base_mode() {
     let dir = tempfile::tempdir().unwrap();
     let (_hub, mut job, _) = fixture(dir.path());
-    job.flow = "labels".into();
     job.turn_access = Some(crate::agents::TurnAccess::Read);
     job.can_write = false;
     for mode in [

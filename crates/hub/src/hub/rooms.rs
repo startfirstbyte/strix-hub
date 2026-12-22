@@ -1,6 +1,10 @@
 use super::*;
 
 impl Hub {
+    /// Just for testing: create a room without agents. Rooms with agents come from
+    /// `create_labels_room`.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
     pub fn create_room(
         &self,
         name: &str,

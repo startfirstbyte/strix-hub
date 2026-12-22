@@ -2,7 +2,7 @@ use super::rules::str_field;
 use crate::agents::TurnAccess;
 use crate::hub::Hub;
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 // -------------------------------------------------------------------- the proposed rule
@@ -106,47 +106,17 @@ impl Hub {
         }
     }
 
-    /// Label rooms narrow write capability for each turn. Role rooms use the selected writer.
-    pub(crate) fn write_policy(
-        &self,
-        conn: &Connection,
-        room_id: i64,
-        member_id: i64,
-    ) -> Result<WritePolicy> {
-        let flow: String =
-            conn.query_row("SELECT flow FROM rooms WHERE id = ?1", [room_id], |r| {
-                r.get(0)
-            })?;
-        if flow == "labels" {
-            Ok(if self.label_writer(conn, member_id)? {
-                WritePolicy::Full
-            } else {
-                WritePolicy::StrixOnly {
-                    reason: not_code_label_message(),
-                }
-            })
+    /// Label rooms narrow write capability for each turn.
+    pub(crate) fn write_policy(&self, conn: &Connection, member_id: i64) -> Result<WritePolicy> {
+        Ok(if self.label_writer(conn, member_id)? {
+            WritePolicy::Full
         } else {
-            Ok(match other_writer(conn, room_id, member_id)? {
-                Some(w) => WritePolicy::StrixOnly {
-                    reason: not_writer_message(&w),
-                },
-                None => WritePolicy::Full,
-            })
-        }
+            WritePolicy::StrixOnly {
+                reason: not_code_label_message(),
+            }
+        })
     }
 }
-/// The writer of the room when selected and not `member_id`: pay the writer label.
-fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT w.label FROM rooms r JOIN members w ON w.id = r.writer_member_id
-             WHERE r.id = ?1 AND r.writer_member_id != ?2",
-            params![room_id, member_id],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
 impl Hub {
     pub(super) fn is_review_writer(
         &self,
@@ -154,28 +124,16 @@ impl Hub {
         room_id: i64,
         member_id: i64,
     ) -> Result<bool> {
-        let (flow, mode, writer_id): (String, String, Option<i64>) = conn.query_row(
-            "SELECT flow, mode, writer_member_id FROM rooms WHERE id = ?1",
-            [room_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let mode: String =
+            conn.query_row("SELECT mode FROM rooms WHERE id = ?1", [room_id], |r| {
+                r.get(0)
+            })?;
         if mode == "auto" {
             return Ok(false);
         }
-        if flow == "labels" {
-            self.label_writer(conn, member_id)
-        } else {
-            Ok(writer_id == Some(member_id))
-        }
+        self.label_writer(conn, member_id)
     }
 }
-/// Refusal when the non-writer agent intends to edit a file other than `.strix/`.
-fn not_writer_message(writer: &str) -> String {
-    format!(
-        "Only {writer} can edit project files in this room. Mention their @role and describe the changes needed. You can still write canvas files and attachments in .strix/."
-    )
-}
-
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 pub(super) fn not_code_label_message() -> String {
     "Project writes require a write-enabled task or a direct user chat turn. You can still write canvas files and attachments in .strix/ when the provider allows it.".to_string()

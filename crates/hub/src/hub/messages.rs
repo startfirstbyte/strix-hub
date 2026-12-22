@@ -7,27 +7,6 @@ impl Hub {
         load_messages(&conn, room_id, after, i64::MAX, None, -1)
     }
 
-    pub(crate) fn handoffs(&self, code: &str) -> Result<Vec<HandoffView>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT h.id, m.label, ro.name, h.brief, h.status FROM handoffs h JOIN rooms r ON r.id = h.room_id
-             JOIN roles ro ON ro.id = h.to_role_id LEFT JOIN members m ON m.id = h.from_member_id
-             WHERE r.code = ?1 ORDER BY h.id",
-        )?;
-        let rows = stmt
-            .query_map([code], |r| {
-                Ok(HandoffView {
-                    id: r.get(0)?,
-                    from: r.get(1)?,
-                    to_role: r.get(2)?,
-                    brief: r.get(3)?,
-                    status: r.get(4)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-
     // ------------------------------------------------------------ the membership
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
@@ -100,9 +79,6 @@ impl Hub {
         if m.observer {
             bail!("Observers cannot post to the room");
         }
-        if m.role_name.is_none() {
-            bail!("You have no role yet. The Hub will wake you when the user assigns one.");
-        }
         let tokens = text::estimate_tokens(body);
         if tokens > MAX_MESSAGE_TOKENS {
             bail!(
@@ -123,76 +99,10 @@ impl Hub {
             tracing::warn!(target: super::LOG_TARGET, "Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(if woken.is_empty() {
-            format!("Posted #{id}. No agents were woken. Mention a role to wake it now.")
+            format!("Posted #{id}. No agents were woken. Mention an agent to wake it now.")
         } else {
             format!("Posted #{id}. Agents woken: {}.", woken.len())
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
-        let m = self.member(key)?;
-        if m.flow == "labels" {
-            bail!("Mention @Claude, @Antigravity, or @Codex in this label-based room");
-        }
-        let woken;
-        let reply = {
-            let conn = self.conn();
-            let to_role_id: i64 = conn
-                .query_row(
-                    "SELECT id FROM roles WHERE lower(name)=lower(?1)",
-                    [to_role],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| anyhow!("Role {to_role} does not exist"))?;
-            let body = format!("Proposed handoff to @{to_role}: {brief}");
-            let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(&m), "handoff", &body)?;
-            conn.execute(
-                "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![m.room_id, msg_id, m.id, to_role_id, brief],
-            )?;
-            let hid = conn.last_insert_rowid();
-            let mode: String =
-                conn.query_row("SELECT mode FROM rooms WHERE id=?1", [m.room_id], |r| {
-                    r.get(0)
-                })?;
-            if mode == "auto" {
-                woken = approve_handoff(&conn, hid)?;
-                format!("Assigned work to {to_role} (Auto mode).")
-            } else {
-                woken = vec![];
-                format!("Proposal #{hid} is awaiting user approval.")
-            }
-        };
-        self.wake(&woken);
-        Ok(reply)
-    }
-
-    pub(crate) fn decide_handoff(&self, id: i64, approve: bool) -> Result<()> {
-        let woken = {
-            let conn = self.conn();
-            let status: String = conn
-                .query_row("SELECT status FROM handoffs WHERE id=?1", [id], |r| {
-                    r.get(0)
-                })
-                .optional()?
-                .ok_or_else(|| anyhow!("Proposal #{id} does not exist"))?;
-            if status != "proposed" {
-                bail!("Proposal #{id} has already been decided");
-            }
-            if approve {
-                approve_handoff(&conn, id)?
-            } else {
-                conn.execute(
-                    "UPDATE handoffs SET status='declined', decided_at=unixepoch() WHERE id=?1",
-                    [id],
-                )?;
-                vec![]
-            }
-        };
-        self.wake(&woken);
-        Ok(())
     }
 
     /// `hub_history`: Re-read the room messages, no change in the score, the inbox or whoever woke up.
@@ -266,8 +176,9 @@ impl Hub {
         let conn = self.conn();
         let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
-            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
+            "SELECT m.id, COALESCE(mb.label, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+             LEFT JOIN members mb ON mb.id = m.member_id
              WHERE messages_fts MATCH ?1 AND m.room_id = ?2
              ORDER BY rank LIMIT ?3",
         )?;
@@ -318,8 +229,8 @@ impl Hub {
                 continue;
             }
             hits.push(conn.query_row(
-                "SELECT id, COALESCE(role_name, CASE WHEN member_id IS NULL THEN 'You' ELSE 'agent' END), substr(body, 1, 80), body
-                 FROM messages WHERE id = ?1",
+                "SELECT m.id, COALESCE(mb.label, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), substr(m.body, 1, 80), m.body
+                 FROM messages m LEFT JOIN members mb ON mb.id = m.member_id WHERE m.id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?);
@@ -380,8 +291,7 @@ pub(crate) fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
 /// Report and route, return the messages IDs and the list of members who need to wake up.
 ///
 /// - The user's message is anonymous: wake up the Master; the room without the Master is awake.
-///   Every member has a role.
-/// - There's `@vai`: just wake up the guy who's holding the role.
+/// - There's `@name`: just wake up the member with that label.
 /// - Agent's messages: Only wake up the person named or the author of the messages.
 /// - Others still have an inbox (wake = 0) and read the messages on the next turn.
 ///
@@ -433,12 +343,11 @@ fn post_routed(
     reply_to: Option<i64>,
     route_body: &str,
 ) -> Result<(i64, Vec<i64>)> {
-    let (flow, room_name): (String, String) = conn.query_row(
-        "SELECT flow, name FROM rooms WHERE id = ?1",
-        [room_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if sender.is_none() && kind == "chat" && flow == "labels" && room_name == "New room" {
+    let room_name: String =
+        conn.query_row("SELECT name FROM rooms WHERE id = ?1", [room_id], |r| {
+            r.get(0)
+        })?;
+    if sender.is_none() && kind == "chat" && room_name == "New room" {
         let title = text::title_from_goal(body);
         if !title.is_empty() {
             conn.execute(
@@ -460,21 +369,14 @@ fn post_routed(
             .flatten(),
         None => None,
     };
-    let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, &flow, None)?;
-    if flow == "roles" && route_body != body {
-        conn.execute(
-            "UPDATE messages SET to_role_id = (SELECT id FROM roles WHERE lower(replace(name,' ','')) = lower(?1)) WHERE id = ?2",
-            params![mentions.first(), msg_id],
-        )?;
-    }
+    let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, None)?;
     let members = room_members(conn, room_id)?;
     let has_master = members.iter().any(|m| m.master && !m.observer);
     let fallback_to_master = sender.is_none()
         && (mentions.is_empty()
-            || (flow == "labels"
-                && !members
-                    .iter()
-                    .any(|rm| !rm.observer && rm.role.is_some() && mentioned(&mentions, rm))));
+            || !members
+                .iter()
+                .any(|rm| !rm.observer && mentioned(&mentions, rm)));
     let woken = deliver(
         conn,
         room_id,
@@ -501,15 +403,9 @@ fn post_routed(
 }
 
 pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
-    rm.role
-        .as_deref()
-        .is_some_and(|r| mentions.iter().any(|m| text::same_name(m, r)))
+    mentions.iter().any(|m| text::same_name(m, &rm.label))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the arguments are independent inputs for one `messages` row"
-)]
 pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
@@ -517,31 +413,14 @@ pub(crate) fn insert_message(
     kind: &str,
     body: &str,
     reply_to: Option<i64>,
-    flow: &str,
     task_id: Option<i64>,
 ) -> Result<i64> {
-    let to_role_id: Option<i64> = if flow == "roles" {
-        match text::mentions(body).first() {
-            Some(first) => conn
-                .query_row(
-                    "SELECT id FROM roles WHERE lower(replace(name,' ',''))=lower(?1)",
-                    [first],
-                    |r| r.get(0),
-                )
-                .optional()?,
-            None => None,
-        }
-    } else {
-        None
-    };
     conn.execute(
-        "INSERT INTO messages(room_id, member_id, kind, role_name, to_role_id, reply_to_id, body, tokens, task_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO messages(room_id, member_id, kind, reply_to_id, body, tokens, task_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             room_id,
             sender.map(|m| m.id),
             kind,
-            sender.and_then(|m| m.role_name.clone()),
-            to_role_id,
             reply_to,
             body,
             text::estimate_tokens(body) as i64,
@@ -552,7 +431,7 @@ pub(crate) fn insert_message(
 }
 
 /// Insert the message into each room member's inbox except the sender's. `wake` decides who is
-/// The one who is watching and the one who has no role is never.
+/// woken. An observer is never woken.
 pub(crate) fn deliver(
     conn: &Connection,
     room_id: i64,
@@ -565,7 +444,7 @@ pub(crate) fn deliver(
         if Some(rm.id) == sender {
             continue;
         }
-        let wake = !rm.observer && rm.role.is_some() && wake(&rm);
+        let wake = !rm.observer && wake(&rm);
         conn.execute(
             "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, ?3)",
             params![rm.id, msg_id, wake as i64],
@@ -574,53 +453,6 @@ pub(crate) fn deliver(
             woken.push(rm.id);
         }
     }
-    Ok(woken)
-}
-
-/// Report without waking anyone.
-#[cfg(test)]
-fn post_inner_silent(
-    conn: &Connection,
-    room_id: i64,
-    sender: Option<&Member>,
-    kind: &str,
-    body: &str,
-) -> Result<(i64, ())> {
-    conn.execute(
-        "INSERT INTO messages(room_id, member_id, kind, role_name, body, tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![room_id, sender.map(|m| m.id), kind, sender.and_then(|m| m.role_name.clone()), body, text::estimate_tokens(body) as i64],
-    )?;
-    let id = conn.last_insert_rowid();
-    for rm in room_members(conn, room_id)? {
-        if Some(rm.id) != sender.map(|m| m.id) {
-            conn.execute(
-                "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 0)",
-                params![rm.id, id],
-            )?;
-        }
-    }
-    Ok((id, ()))
-}
-
-fn approve_handoff(conn: &Connection, id: i64) -> Result<Vec<i64>> {
-    let (room_id, role, brief): (i64, String, String) = conn.query_row(
-        "SELECT h.room_id, ro.name, h.brief FROM handoffs h JOIN roles ro ON ro.id = h.to_role_id WHERE h.id=?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    conn.execute(
-        "UPDATE handoffs SET status='approved', decided_at=unixepoch() WHERE id=?1",
-        [id],
-    )?;
-    let tag = role.replace(' ', "");
-    let (_, woken) = post_inner(
-        conn,
-        room_id,
-        None,
-        "event",
-        &format!("{HANDOFF_EVENT_PREFIX}{tag}: {brief}"),
-        None,
-    )?;
     Ok(woken)
 }
 
@@ -634,7 +466,7 @@ pub(super) fn load_messages(
     limit: i64,
 ) -> Result<Vec<MessageView>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'You' END), m.role_name, m.body, m.reply_to_id, m.created_at, m.task_id
+        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'You' END), m.member_id IS NOT NULL, m.body, m.reply_to_id, m.created_at, m.task_id
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
          WHERE m.room_id = ?1 AND m.id > ?2 AND m.id <= ?3 AND (?4 IS NULL OR m.member_id IS NULL OR m.member_id != ?4)
          ORDER BY m.id LIMIT ?5",
@@ -647,7 +479,7 @@ pub(super) fn load_messages(
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     from: r.get(2)?,
-                    role: r.get(3)?,
+                    from_agent: r.get(3)?,
                     body: r.get(4)?,
                     reply_to: r.get(5)?,
                     created_at: r.get(6)?,

@@ -75,7 +75,7 @@ Where should the change apply?
             [room.id],
         )
         .unwrap();
-    hub.launch_agent(&room.code, Provider::Claude, "Master", None, None)
+    hub.launch_test_agent(&room.code, Provider::Claude, &["Planning"])
         .unwrap();
     let ct = CancellationToken::new();
     tokio::spawn(agent_loop(
@@ -99,7 +99,7 @@ Where should the change apply?
         hub.messages(&room.code, 0)
             .unwrap()
             .into_iter()
-            .filter(|m| m.kind == "chat" && m.role.as_deref() == Some("Master"))
+            .filter(|m| m.kind == "chat" && m.from_agent)
             .map(|m| m.body)
             .collect::<Vec<_>>()
     };

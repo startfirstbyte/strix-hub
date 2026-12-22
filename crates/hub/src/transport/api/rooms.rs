@@ -11,42 +11,15 @@ use super::{ApiError, ApiResult};
 use crate::{hub::Hub, permissions::RoomPermissionMode};
 
 #[derive(Deserialize)]
-struct NewRoom {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    goal: String,
+pub(super) struct NewRoom {
     folder: Option<String>,
-    #[serde(default = "review")]
-    mode: String,
+    #[serde(default)]
+    providers: Vec<crate::hub::NewRoomProvider>,
 }
 
-fn review() -> String {
-    "review".into()
-}
-
-pub(super) async fn create_room(
-    State(h): State<Arc<Hub>>,
-    Json(v): Json<serde_json::Value>,
-) -> ApiResult {
-    if let Some(providers_val) = v.get("providers").filter(|p| !p.is_null()) {
-        let folder = v
-            .get("folder")
-            .and_then(|f| f.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ApiError::bad_request("A label-based room needs a project folder"))?;
-        let providers: Vec<crate::hub::NewRoomProvider> =
-            serde_json::from_value(providers_val.clone())?;
-        return Ok(Json(json!(h.create_labels_room(folder, &providers)?)));
-    }
-    let r: NewRoom = serde_json::from_value(v)?;
-    Ok(Json(json!(h.create_room(
-        &r.name,
-        &r.goal,
-        r.folder.as_deref(),
-        &r.mode
-    )?)))
+pub(super) async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom>) -> ApiResult {
+    let folder = r.folder.as_deref().map(str::trim).unwrap_or_default();
+    Ok(Json(json!(h.create_labels_room(folder, &r.providers)?)))
 }
 
 pub(super) async fn room_usage(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
@@ -72,7 +45,6 @@ pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) ->
         "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "members": members,
-        "handoffs": h.handoffs(&code)?,
         "queued": h.queued_requests(&code)?,
         // null = enough RAM; the value is that Strix is pausing to open the new turn.
         "memory_pause": h.memory_pause(),
@@ -175,21 +147,6 @@ pub(super) async fn say(
 ) -> ApiResult {
     let id = h.post_user_with_attachments(&code, &s.text, &s.attachment_ids)?;
     Ok(Json(json!({"id": id})))
-}
-
-#[derive(Deserialize)]
-pub(super) struct Writer {
-    /// null = everyone is filed
-    member_id: Option<i64>,
-}
-
-pub(super) async fn set_writer(
-    State(h): State<Arc<Hub>>,
-    Path(code): Path<String>,
-    Json(w): Json<Writer>,
-) -> ApiResult {
-    h.set_writer(&code, w.member_id)?;
-    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

@@ -364,11 +364,7 @@ fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
     if member.check_digest_update_access().is_err() {
         return "";
     }
-    if member.flow == "labels" {
-        r#"When a decision is made or a task completes, update the room decisions with {"action":"digest_update","decisions":"Complete room decisions"} (hub_digest_update)."#
-    } else {
-        r#"For hub_digest_update use {"action":"digest_update","decisions":"Complete room decisions"}."#
-    }
+    r#"When a decision is made or a task completes, update the room decisions with {"action":"digest_update","decisions":"Complete room decisions"} (hub_digest_update)."#
 }
 
 fn handoff_action_hint(job: &AgentJob) -> &'static str {
@@ -733,16 +729,12 @@ async fn isolated_turn(
         None => anyhow::bail!("Missing permission mode"),
     };
     let briefing = hub.preview_isolated_briefing(&job.key)?;
-    let task_actions = if job.flow == "labels" {
-        r#"Use these actions in place of the Hub tools named in the briefing:
+    let task_actions = r#"Use these actions in place of the Hub tools named in the briefing:
 hub_tasks (Master only): {"action":"create_tasks","tasks":[{"ref":"a","label":"Code","title":"Implement","brief":"Details","after":[],"level":"standard","done_when":["State the expected behavior"]}]}
 Use after to list prerequisite refs. Do not repeat successful assignments.
 hub_task_update: {"action":"update_task","task_id":1,"state":"done","evidence":[{"criterion":1,"detail":"Test command and result"}]}
 hub_task_review: {"action":"review_task","task_id":1,"round":1,"findings":["Specific issue at file:line"]}
-States: done, waiting (waiting_on user or provider), blocked, cancelled (Master only). Correct errors before reporting success."#
-    } else {
-        ""
-    };
+States: done, waiting (waiting_on user or provider), blocked, cancelled (Master only). Correct errors before reporting success."#;
     let digest_action = match hub.member(&job.key) {
         Ok(member) => digest_action_hint(&member),
         Err(_) => {
@@ -775,7 +767,7 @@ Room briefing:
 {}
 Use list to find project files and directories. If a list is truncated, refine the name prefix. If a file is missing, list its parent directory and try another path.
 Respond with ONE JSON action now. Only Strix can access project files. Never assume an action from a previous turn succeeded. {policy}"#,
-        job.role,
+        job.label,
         briefing.text,
         handoff_action = handoff_action_hint(job),
     );

@@ -294,7 +294,7 @@ impl Hub {
         // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
         if is_edit_tool(tool) {
             let conn = self.conn();
-            match self.write_policy(&conn, m.room_id, m.id)? {
+            match self.write_policy(&conn, m.id)? {
                 WritePolicy::StrixOnly { reason } => {
                     let folder = member_folder(&conn, m.id)?;
                     return Ok(Some(
@@ -329,8 +329,7 @@ impl Hub {
         }
         if mode == Some(RoomPermissionMode::Auto)
             && !is_edit_tool(tool)
-            && let WritePolicy::StrixOnly { reason } =
-                self.write_policy(&self.conn(), m.room_id, m.id)?
+            && let WritePolicy::StrixOnly { reason } = self.write_policy(&self.conn(), m.id)?
         {
             self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);
             return Ok(Some(PromptOutcome::Deny(reason)));
@@ -367,8 +366,7 @@ impl Hub {
             }
         };
         if outcome == PromptOutcome::Allow
-            && let WritePolicy::StrixOnly { reason } =
-                self.write_policy(&self.conn(), m.room_id, m.id)?
+            && let WritePolicy::StrixOnly { reason } = self.write_policy(&self.conn(), m.id)?
         {
             log_denial(
                 DenialSource::WritePolicy,
@@ -391,7 +389,7 @@ impl Hub {
         if is_dangerous(tool, &command) {
             return Ok(false);
         }
-        let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app(), m.role_id)?;
+        let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app())?;
         let rules = suggest_rules(tool, input);
         Ok(!rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)))
     }

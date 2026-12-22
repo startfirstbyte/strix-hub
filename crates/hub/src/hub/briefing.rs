@@ -133,7 +133,7 @@ fn is_cut_of(note: &str, reply: &str) -> bool {
 
 /// Pack the context for the member and mark it as read.
 ///
-/// Members need sufficient packages (just in, just in or just changing roles) to receive room information and
+/// Members need sufficient packages (just in or just changing labels) to receive room information and
 /// The rendered room context and the message boundary it covers.
 pub(crate) struct RoomBriefing {
     pub(crate) text: String,
@@ -195,95 +195,92 @@ fn append_task_context(
     shown_whole: &HashSet<i64>,
     out: &mut String,
 ) -> Result<()> {
-    if m.flow == "labels" {
-        let open_task: Option<(i64, String, String, String)> = conn
-            .query_row(
-                "SELECT t.id, l.name, t.title, t.brief
-                 FROM tasks t JOIN labels l ON l.id = t.label_id
-                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
-                 ORDER BY t.id LIMIT 1",
-                [m.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
-            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
-            if !tbrief.trim().is_empty() {
-                out.push_str(&format!("{}\n", tbrief.trim()));
-            }
-            let deps: Vec<(i64, String, String, Option<String>)> = conn
-                .prepare(
-                    "SELECT dep.id, l.name, dep.title, dep.note
-                     FROM task_deps d
-                     JOIN tasks dep ON dep.id = d.depends_on
-                     JOIN labels l ON l.id = dep.label_id
-                     WHERE d.task_id = ?1
-                     ORDER BY dep.id ASC",
-                )?
-                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
-            if !deps.is_empty() {
-                let mut att_stmt = conn.prepare(
-                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
-                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
-                )?;
-                // Criticism of stored messages is a result; no (click Mark done, error turn) is
-                // merely a transfer of notes, so that messages of ununderstood progress is a result.
-                let mut reply_stmt = conn.prepare(
-                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
-                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
-                )?;
-                let mut quoted = 0usize;
-                for (dep_id, dep_label, dep_title, dep_note) in deps {
-                    let reply: Option<(i64, String)> = reply_stmt
-                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?;
-                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
-                    // The result line, and this package has either the result content or just the information.
-                    let mut result_line = String::new();
-                    let mut has_content = false;
-                    if let Some((msg_id, body)) = &reply {
-                        if shown_whole.contains(msg_id) {
+    let open_task: Option<(i64, String, String, String)> = conn
+        .query_row(
+            "SELECT t.id, l.name, t.title, t.brief
+             FROM tasks t JOIN labels l ON l.id = t.label_id
+             WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
+             ORDER BY t.id LIMIT 1",
+            [m.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
+        out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
+        if !tbrief.trim().is_empty() {
+            out.push_str(&format!("{}\n", tbrief.trim()));
+        }
+        let deps: Vec<(i64, String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT dep.id, l.name, dep.title, dep.note
+                 FROM task_deps d
+                 JOIN tasks dep ON dep.id = d.depends_on
+                 JOIN labels l ON l.id = dep.label_id
+                 WHERE d.task_id = ?1
+                 ORDER BY dep.id ASC",
+            )?
+            .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        if !deps.is_empty() {
+            let mut att_stmt = conn.prepare(
+                "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
+                 WHERE msg.task_id = ?1 ORDER BY a.id ASC",
+            )?;
+            // Criticism of stored messages is a result; no (click Mark done, error turn) is
+            // merely a transfer of notes, so that messages of ununderstood progress is a result.
+            let mut reply_stmt = conn.prepare(
+                "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
+                 WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
+            )?;
+            let mut quoted = 0usize;
+            for (dep_id, dep_label, dep_title, dep_note) in deps {
+                let reply: Option<(i64, String)> = reply_stmt
+                    .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
+                // The result line, and this package has either the result content or just the information.
+                let mut result_line = String::new();
+                let mut has_content = false;
+                if let Some((msg_id, body)) = &reply {
+                    if shown_whole.contains(msg_id) {
+                        has_content = true;
+                        result_line = format!("  Result: see #{msg_id} above.\n");
+                    } else {
+                        let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
+                        let t = text::estimate_tokens(&excerpt);
+                        if quoted + t <= DEP_TOTAL_TOKENS {
+                            quoted += t;
                             has_content = true;
-                            result_line = format!("  Result: see #{msg_id} above.\n");
+                            result_line = format!("  Result (#{msg_id}): {excerpt}\n");
                         } else {
-                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
-                            let t = text::estimate_tokens(&excerpt);
-                            if quoted + t <= DEP_TOTAL_TOKENS {
-                                quoted += t;
-                                has_content = true;
-                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
-                            } else {
-                                result_line = format!("  Result: #{msg_id}\n");
-                            }
+                            result_line = format!("  Result: #{msg_id}\n");
                         }
                     }
-                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
-                    if let Some(note) = dep_note
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .filter(|n| {
-                            !(has_content
-                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
-                        })
-                    {
-                        line.push_str(&format!(" — {note}"));
-                    }
-                    let mut paths = Vec::new();
-                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
-                        let p = local_path(folders, &raw_path?);
-                        if !paths.contains(&p) {
-                            paths.push(p);
-                        }
-                    }
-                    if !paths.is_empty() {
-                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
-                    }
-                    line.push('\n');
-                    line.push_str(&result_line);
-                    out.push_str(&line);
                 }
+                // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
+                if let Some(note) = dep_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .filter(|n| {
+                        !(has_content && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
+                    })
+                {
+                    line.push_str(&format!(" — {note}"));
+                }
+                let mut paths = Vec::new();
+                for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
+                    let p = local_path(folders, &raw_path?);
+                    if !paths.contains(&p) {
+                        paths.push(p);
+                    }
+                }
+                if !paths.is_empty() {
+                    line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
+                }
+                line.push('\n');
+                line.push_str(&result_line);
+                out.push_str(&line);
             }
         }
     }
@@ -293,11 +290,9 @@ fn append_task_context(
 
 /// Label whose members receive the design kit section in their context pack.
 const DESIGN_LABEL: &str = "Design";
-/// Role template whose members receive the design kit section in their context pack.
-const DESIGNER_TEMPLATE: &str = "designer";
 
 /// The project's current kit classes for design members (#64). The rule itself is in their
-/// label or role instructions.
+/// label instructions.
 fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
     let folder: Option<String> = conn
         .query_row(
@@ -324,13 +319,8 @@ fn briefing(
     let room = briefing_room(conn, m)?;
     let mut out = String::new();
     if m.needs_full {
-        let uses_labels = m.flow == "labels";
-        append_room_header(&room, uses_labels, &mut out);
-        if uses_labels {
-            append_label_context(hub, conn, m, &mut out)?;
-        } else {
-            append_role_context(conn, m, &room, &mut out)?;
-        }
+        append_room_header(&room, &mut out);
+        append_label_context(hub, conn, m, &mut out)?;
     }
 
     let folders = work_folders(conn, m.id)?;
@@ -512,47 +502,25 @@ struct BriefingRoom {
     code: String,
     name: String,
     goal: String,
-    mode: String,
-    writer: Option<String>,
-    is_writer: bool,
 }
 
 fn briefing_room(conn: &Connection, m: &Member) -> Result<BriefingRoom> {
     Ok(conn.query_row(
-        "SELECT r.code, r.name, r.goal, r.mode,
-                CASE WHEN r.writer_member_id = ?2 THEN NULL ELSE w.label END,
-                r.writer_member_id IS ?2
-         FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id WHERE r.id=?1",
-        params![m.room_id, m.id],
+        "SELECT code, name, goal FROM rooms WHERE id = ?1",
+        [m.room_id],
         |r| {
             Ok(BriefingRoom {
                 code: r.get(0)?,
                 name: r.get(1)?,
                 goal: r.get(2)?,
-                mode: r.get(3)?,
-                writer: r.get(4)?,
-                is_writer: r.get(5)?,
             })
         },
     )?)
 }
 
-fn append_room_header(room: &BriefingRoom, uses_labels: bool, out: &mut String) {
-    let BriefingRoom {
-        code,
-        name,
-        goal,
-        mode,
-        ..
-    } = room;
-    if uses_labels {
-        out.push_str(&format!("ROOM {code} \"{name}\"\n"));
-    } else {
-        out.push_str(&format!(
-            "ROOM {code} \"{name}\", {} mode\n",
-            if mode == "auto" { "Auto" } else { "Review" }
-        ));
-    }
+fn append_room_header(room: &BriefingRoom, out: &mut String) {
+    let BriefingRoom { code, name, goal } = room;
+    out.push_str(&format!("ROOM {code} \"{name}\"\n"));
     if !goal.is_empty() {
         out.push_str(&format!("Goal: {goal}\n"));
     }
@@ -661,65 +629,6 @@ fn append_other_members_labels(conn: &Connection, m: &Member, out: &mut String) 
             others.push(format!("{olabel}{tag}: {list}"));
         }
         out.push_str(&format!("Other members: {}\n", others.join("; ")));
-    }
-    Ok(())
-}
-
-fn append_role_context(
-    conn: &Connection,
-    m: &Member,
-    room: &BriefingRoom,
-    out: &mut String,
-) -> Result<()> {
-    out.push_str(&format!(
-        "You: {} ({}), member_key = {}\n",
-        m.role_name.as_deref().unwrap_or("no role assigned"),
-        m.label,
-        m.key
-    ));
-    match room.writer.as_deref() {
-                _ if room.is_writer => out.push_str("Designated writer: you\n"),
-                Some(w) => out.push_str(&format!(
-                    "Designated writer: {w}. Leave project files untouched and send proposed changes to {w}.\n"
-                )),
-                None => out.push_str("Designated writer: none (all members can write)\n"),
-            }
-    let mut stmt = conn.prepare(
-                "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
-                 WHERE mb.room_id=?1 AND mb.status != 'removed' AND mb.id != ?2 ORDER BY mb.id",
-            )?;
-    let others: Vec<String> = stmt
-        .query_map(params![m.room_id, m.id], |r| {
-            let label: String = r.get(0)?;
-            let role: Option<String> = r.get(1)?;
-            let obs: i64 = r.get(2)?;
-            Ok(match (role, obs) {
-                (Some(role), _) => format!("{role} ({label})"),
-                (None, 1) => format!("{label}, observing"),
-                (None, _) => format!("{label}, no role assigned"),
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    if !others.is_empty() {
-        out.push_str(&format!("Other members: {}\n", others.join("; ")));
-    }
-    if let Some(role_id) = m.role_id {
-        let instr: String = conn.query_row(
-            "SELECT instructions FROM roles WHERE id=?1",
-            [role_id],
-            |r| r.get(0),
-        )?;
-        out.push_str(&format!("\n## Your role\n{instr}\n"));
-        let template: Option<String> = conn.query_row(
-            "SELECT template_id FROM roles WHERE id=?1",
-            [role_id],
-            |r| r.get(0),
-        )?;
-        if template.as_deref() == Some(DESIGNER_TEMPLATE) {
-            out.push_str(&design_kit_section(conn, m.room_id)?);
-        }
-    } else if !m.observer {
-        out.push_str("\nYou have no role yet. The Hub will wake you when the user assigns one.\n");
     }
     Ok(())
 }

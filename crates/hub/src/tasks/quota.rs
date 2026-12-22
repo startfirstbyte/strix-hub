@@ -76,7 +76,7 @@ pub(crate) fn clear_after_recovery(
     tracing::debug!(target: super::LOG_TARGET, room = room_id, member = member_id,
         "Cleared provider quota after manual recovery");
     let open_labels_room: bool = conn.query_row(
-        "SELECT status = 'open' AND flow = 'labels' FROM rooms WHERE id = ?1",
+        "SELECT status = 'open' FROM rooms WHERE id = ?1",
         [room_id],
         |row| row.get(0),
     )?;

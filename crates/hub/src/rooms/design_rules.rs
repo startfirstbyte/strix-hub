@@ -2,7 +2,7 @@
 //! extracted from a project's kit, and the lint the Hub runs on changed artboards.
 //!
 //! The rule text is written once here and reused by the MCP server instructions, the built-in
-//! `Design` label, the default `Designer` role, and the context pack for design members.
+//! `Design` label and the context pack for design members.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -28,7 +28,7 @@ const MAX_LISTED_CLASSES: usize = 300;
 const MAX_SAMPLES: usize = 3;
 
 /// The kit section of a design member's context pack: the current class list. The rule itself
-/// already reaches them through their label or role instructions and the MCP instructions.
+/// already reaches them through their label instructions and the MCP instructions.
 pub(crate) fn briefing_section(project: &Path) -> String {
     let canvas = project.join(files::canvas_dir_name(project));
     let mut out = String::from("\n## Design kit\n");

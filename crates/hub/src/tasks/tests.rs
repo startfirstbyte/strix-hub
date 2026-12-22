@@ -512,7 +512,7 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     let (_permit, job, turn) = admit().await.unwrap().unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
     assert!(job.can_write);
-    let policy = || h.write_policy(&h.conn(), rid, worker).unwrap();
+    let policy = || h.write_policy(&h.conn(), worker).unwrap();
     assert_eq!(policy(), crate::permissions::WritePolicy::Full);
     assert!(
         h.members(&room)
@@ -594,7 +594,7 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     assert!(!reader.can_write);
     assert!(!h.agent_job(reviewer).unwrap().unwrap().can_write);
     assert!(matches!(
-        h.write_policy(&h.conn(), writer.room_id, reviewer).unwrap(),
+        h.write_policy(&h.conn(), reviewer).unwrap(),
         crate::permissions::WritePolicy::StrixOnly { .. }
     ));
 }
@@ -1502,7 +1502,6 @@ fn turn_status_table_covers_every_outcome() {
             "event",
             &format!("{prefix}99 complete: ok"),
             None,
-            "labels",
             None,
         )
         .unwrap();
@@ -2776,9 +2775,7 @@ fn settle_task_turn_consumes_marker_on_non_labels_return_and_deduplicates_requeu
     let h = hub();
     // Non-labels room: early return must still consume task_updated_in_turn.
     let roles_room = h.create_room("", "Roles", None, "review").unwrap();
-    let (roles_member, _) = h
-        .add_test_member(&roles_room.code, "claude_code", None)
-        .unwrap();
+    let (roles_member, _) = h.add_test_member(&roles_room.code, "claude_code").unwrap();
     h.task_updated_in_turn
         .lock()
         .unwrap()

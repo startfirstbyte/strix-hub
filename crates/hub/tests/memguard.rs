@@ -68,7 +68,7 @@ async fn agent_turns_wait_for_memory() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let ct = CancellationToken::new();
     tokio::spawn(agent_loop(

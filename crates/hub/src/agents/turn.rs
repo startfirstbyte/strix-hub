@@ -316,7 +316,7 @@ mod tests {
             .create_room("", "Work", folder.path().to_str(), "review")
             .unwrap();
         let id = hub
-            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
         hub.conn()
             .execute(
@@ -352,7 +352,7 @@ mod tests {
             .create_room("", "Work", folder.path().to_str(), "review")
             .unwrap();
         let id = hub
-            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
             .unwrap();
         let eng = AgentEngine {
             claude: None,

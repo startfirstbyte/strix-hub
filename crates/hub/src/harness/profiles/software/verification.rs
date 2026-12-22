@@ -156,7 +156,7 @@ mod tests {
     pub(in crate::harness) fn gate_fixture() -> Connection {
         let conn = crate::db::open_in_memory().unwrap();
         conn.execute_batch(
-            r#"INSERT INTO rooms(id, code, name, flow) VALUES (1, 'room', 'Room', 'labels');
+            r#"INSERT INTO rooms(id, code, name) VALUES (1, 'room', 'Room');
             INSERT INTO members(id, room_id, app, label, session_key) VALUES
                 (1, 1, 'codex', 'Author', 'author'), (2, 1, 'claude_code', 'Reviewer', 'reviewer');
             INSERT INTO plans(id, room_id) VALUES (1, 1);

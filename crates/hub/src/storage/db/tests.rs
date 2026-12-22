@@ -1,5 +1,29 @@
 use super::*;
 
+/// The schema as it was at v40, before the roles flow was removed. Fixtures for every older
+/// version start from it, so the migrations up to v41 run against the shape they were written for.
+const SCHEMA_V40: &str = include_str!("schema_v40.sql");
+
+/// A v40 database file with the built-in labels, ready to be taken back to an older shape.
+fn create_v40(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
+    conn.pragma_update(None, "user_version", 40).unwrap();
+    seed_labels(&conn).unwrap();
+    conn
+}
+
+/// A v40 database with the built-in labels, ready to be taken back to an older shape.
+fn database_v40() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
+    conn.pragma_update(None, "user_version", 40).unwrap();
+    seed_labels(&conn).unwrap();
+    conn
+}
+
 #[test]
 fn upgrades_v30_and_both_v31_schemas() {
     for (version, has_usage, has_linked_file) in
@@ -30,7 +54,8 @@ fn upgrades_v30_and_both_v31_schemas() {
             .unwrap();
         }
 
-        run_migrations(&conn, version, SCHEMA_VERSION).unwrap();
+        // The skeleton lacks the tables and columns the v41 migration changes, so stop at v40.
+        run_migrations(&conn, version, 40).unwrap();
 
         let linked: bool = conn
             .query_row("SELECT linked FROM attachments WHERE id = 1", [], |row| {
@@ -45,13 +70,13 @@ fn upgrades_v30_and_both_v31_schemas() {
             .unwrap();
         assert_eq!(linked, has_linked_file);
         assert_eq!(usage_rows, i64::from(has_usage));
-        assert_eq!(new_version, SCHEMA_VERSION);
+        assert_eq!(new_version, 40);
     }
 }
 
 /// A current database taken back to the shape it had at v35, before the Skills library.
 fn database_at_v35() -> Connection {
-    let conn = open_in_memory().unwrap();
+    let conn = database_v40();
     conn.execute_batch(
         "DROP TABLE message_skill_documents;
          DROP TABLE skill_revision_files;
@@ -90,8 +115,8 @@ fn upgrades_v35_to_the_skills_library() {
     let conn = database_at_v35();
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
-    assert_eq!(user_version(&conn), 40);
-    assert_eq!(SCHEMA_VERSION, 40);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 41);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -219,15 +244,6 @@ fn upgrades_v36_keeping_skills_off_with_an_empty_description() {
 }
 
 #[test]
-fn schema_applies_and_seeds_roles() {
-    let conn = open_in_memory().unwrap();
-    let n: i64 = conn
-        .query_row("SELECT count(*) FROM roles", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(n, ROLES.len() as i64);
-}
-
-#[test]
 fn schema_applies_and_seeds_labels() {
     let conn = open_in_memory().unwrap();
     let rows: Vec<(String, i64, i64, String)> = conn
@@ -283,9 +299,11 @@ fn schema_applies_and_seeds_labels() {
 }
 
 fn v28_schema() -> String {
-    let start = SCHEMA.find("CREATE TABLE plan_harness (").unwrap();
-    let end = SCHEMA.find("CREATE TABLE task_quota_failures (").unwrap();
-    format!("{}{}", &SCHEMA[..start], &SCHEMA[end..]).replace("  step_id TEXT,", "")
+    let start = SCHEMA_V40.find("CREATE TABLE plan_harness (").unwrap();
+    let end = SCHEMA_V40
+        .find("CREATE TABLE task_quota_failures (")
+        .unwrap();
+    format!("{}{}", &SCHEMA_V40[..start], &SCHEMA_V40[end..]).replace("  step_id TEXT,", "")
 }
 
 #[test]
@@ -317,7 +335,7 @@ fn migrates_v28_without_attaching_existing_tasks_to_a_profile() {
 
 #[test]
 fn migrates_v27_recovers_a_delivered_request_without_consuming_an_unread_one() {
-    let conn = open_in_memory().unwrap();
+    let conn = database_v40();
     conn.execute_batch(
         "INSERT INTO rooms(id, code, name) VALUES (1, 'test', 'Test');
          INSERT INTO members(id, room_id, app, session_key, label, status, launched_by_hub)
@@ -347,7 +365,7 @@ fn migrates_v27_recovers_a_delivered_request_without_consuming_an_unread_one() {
 #[test]
 fn migrates_v29_without_enabling_software_checks_for_existing_tasks() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     seed_labels(&conn).unwrap();
     conn.execute_batch(
         "DROP TABLE software_reviews;
@@ -374,7 +392,7 @@ fn migrates_v29_without_enabling_software_checks_for_existing_tasks() {
 #[test]
 fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     seed_labels(&conn).unwrap();
     conn.execute_batch(
         "DROP TABLE task_quota_failures;
@@ -418,7 +436,7 @@ fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
 #[test]
 fn migrates_v24_without_inventing_history_for_existing_tasks() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     seed_labels(&conn).unwrap();
     conn.execute_batch(
         "DROP TABLE task_stage_history;
@@ -447,7 +465,7 @@ fn migrates_v24_without_inventing_history_for_existing_tasks() {
 #[test]
 fn migrates_v22_permission_task() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     conn.execute_batch(
         "ALTER TABLE permission_requests DROP COLUMN task_id; PRAGMA user_version=22;",
     )
@@ -459,7 +477,7 @@ fn migrates_v22_permission_task() {
 #[test]
 fn migrates_v21_permission_delivery() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     conn.execute_batch(
         "ALTER TABLE permission_requests DROP COLUMN delivery; PRAGMA user_version=21;",
     )
@@ -471,7 +489,7 @@ fn migrates_v21_permission_delivery() {
 #[test]
 fn migrates_v19_rooms_without_selecting_a_new_permission_mode() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(SCHEMA_V40).unwrap();
     conn.execute_batch(
         "ALTER TABLE rooms DROP COLUMN plan_follow_up_required;
              ALTER TABLE rooms DROP COLUMN permission_mode;
@@ -501,7 +519,7 @@ fn migrates_v19_rooms_without_selecting_a_new_permission_mode() {
 #[test]
 fn migrates_v20_rooms_with_an_unread_plan_wake() {
     let conn = Connection::open_in_memory().unwrap();
-    let legacy_schema = SCHEMA.replace(
+    let legacy_schema = SCHEMA_V40.replace(
         "CHECK (permission_mode IN ('auto','manual','accept_edits'))",
         "CHECK (permission_mode IN ('auto','manual','accept_edits','plan'))",
     );
@@ -550,7 +568,7 @@ fn migrates_v20_rooms_with_an_unread_plan_wake() {
 #[test]
 fn migrates_v23_removes_plan_mode() {
     let conn = Connection::open_in_memory().unwrap();
-    let legacy_schema = SCHEMA.replace(
+    let legacy_schema = SCHEMA_V40.replace(
         "CHECK (permission_mode IN ('auto','manual','accept_edits'))",
         "CHECK (permission_mode IN ('auto','manual','accept_edits','plan'))",
     );
@@ -611,10 +629,10 @@ fn migrates_v15_database_keeps_data() {
     let path = dir.path().join("v15.db");
     {
         let conn = Connection::open(&path).unwrap();
-        let v15 = SCHEMA
+        let v15 = SCHEMA_V40
             .replace("\r\n", "\n")
             .replace(
-                "  flow        TEXT NOT NULL DEFAULT 'roles' CHECK (flow IN ('roles','labels')),\n",
+                "  flow        TEXT NOT NULL DEFAULT 'labels' CHECK (flow IN ('roles','labels')),\n",
                 "",
             )
             .replace("  master_member_id INTEGER,\n", "")
@@ -646,34 +664,18 @@ fn migrates_v15_database_keeps_data() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
-    assert!(has_column(&conn, "rooms", "flow").unwrap());
+    assert!(!has_column(&conn, "rooms", "flow").unwrap());
     assert!(has_column(&conn, "rooms", "master_member_id").unwrap());
     assert!(has_column(&conn, "messages", "task_id").unwrap());
     assert!(has_column(&conn, "tasks", "result_msg_id").unwrap());
 
-    let (name, flow, master): (String, String, Option<i64>) = conn
-        .query_row(
-            "SELECT name, flow, master_member_id FROM rooms WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(name, "Old room");
-    assert_eq!(flow, "roles");
-    assert_eq!(master, None);
-
-    let member_label: String = conn
-        .query_row("SELECT label FROM members WHERE id = 1", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(member_label, "Claude Code 1");
-
-    let (body, task_id): (String, Option<i64>) = conn
-        .query_row("SELECT body, task_id FROM messages WHERE id = 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
-    assert_eq!(body, "hello");
-    assert_eq!(task_id, None);
+    // Every room that predates the labels flow was a roles room. The upgrade removes it.
+    for table in ["rooms", "members", "messages"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table} rows of a roles room must be removed");
+    }
 
     let label_count: i64 = conn
         .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| {
@@ -703,7 +705,7 @@ fn migrates_v5_database() {
     {
         let conn = Connection::open(&path).unwrap();
         // Derive the v5 fixture from the current schema using SQL declarations.
-        let v5: String = SCHEMA
+        let v5: String = SCHEMA_V40
             .split_inclusive('\n')
             .filter(|line| !line.starts_with("  git_branch ") && !line.starts_with("  effort "))
             .collect();
@@ -726,14 +728,6 @@ fn migrates_v5_database() {
         r.get::<_, i64>(0)
     })
     .unwrap();
-    let n: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM roles WHERE name = 'Designer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(n, 1);
 }
 
 #[test]
@@ -743,9 +737,11 @@ fn migrates_v7_database() {
     {
         let conn = Connection::open(&path).unwrap();
         // The v7 schema predates the permission request and rule tables.
-        let cut = SCHEMA.find("CREATE TABLE permission_requests (").unwrap();
-        let end = SCHEMA.find("CREATE TABLE settings (").unwrap();
-        let v7 = format!("{}{}", &SCHEMA[..cut], &SCHEMA[end..]);
+        let cut = SCHEMA_V40
+            .find("CREATE TABLE permission_requests (")
+            .unwrap();
+        let end = SCHEMA_V40.find("CREATE TABLE settings (").unwrap();
+        let v7 = format!("{}{}", &SCHEMA_V40[..cut], &SCHEMA_V40[end..]);
         conn.execute_batch(&v7).unwrap();
         conn.pragma_update(None, "user_version", 7).unwrap();
         assert!(
@@ -771,7 +767,7 @@ fn migrates_v8_database_revokes_bare_tool_rules() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v8.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.pragma_update(None, "user_version", 8).unwrap();
         conn.execute_batch(
                 "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q'), (3, 'r', 'C:/r');
@@ -822,63 +818,8 @@ fn migrates_v8_database_revokes_bare_tool_rules() {
 }
 
 #[test]
-fn upgrades_stock_designer_instructions_only() {
+fn design_label_instructions_end_with_the_design_kit_rule() {
     let conn = open_in_memory().unwrap();
-    let new: String = conn
-        .query_row(
-            "SELECT instructions FROM roles WHERE name='Designer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(new.contains(".strix/canvas/"));
-    let (_, old) = OLD_INSTRUCTIONS
-        .iter()
-        .find(|(id, text)| *id == "designer" && !text.contains(".strix/canvas/"))
-        .unwrap();
-    conn.execute(
-        "UPDATE roles SET instructions=?1 WHERE name='Designer'",
-        [old],
-    )
-    .unwrap();
-    seed_roles(&conn).unwrap();
-    let after: String = conn
-        .query_row(
-            "SELECT instructions FROM roles WHERE name='Designer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(after, new);
-    // An edited role can intentionally use the previous stock instructions.
-    conn.execute(
-        "UPDATE roles SET instructions=?1, edited=1 WHERE name='Designer'",
-        [old],
-    )
-    .unwrap();
-    seed_roles(&conn).unwrap();
-    let kept: String = conn
-        .query_row(
-            "SELECT instructions FROM roles WHERE name='Designer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(kept, *old);
-}
-
-#[test]
-fn adds_design_kit_rule_to_stock_designer_and_design_label() {
-    let conn = open_in_memory().unwrap();
-    let designer = |conn: &Connection| -> String {
-        conn.query_row(
-            "SELECT instructions FROM roles WHERE template_id='designer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-    };
-    assert!(designer(&conn).ends_with(crate::design_rules::DESIGN_KIT_RULE));
     let label: String = conn
         .query_row(
             "SELECT instructions FROM labels WHERE name='Design'",
@@ -887,52 +828,14 @@ fn adds_design_kit_rule_to_stock_designer_and_design_label() {
         )
         .unwrap();
     assert!(label.ends_with(crate::design_rules::DESIGN_KIT_RULE));
-
-    // The instructions shipped before the kit rule upgrade unless the user edited them.
-    let (_, pre_kit) = OLD_INSTRUCTIONS
-        .iter()
-        .find(|(id, text)| *id == "designer" && text.starts_with("You are the Designer."))
-        .unwrap();
-    let set = |edited: i64| {
-        conn.execute(
-            "UPDATE roles SET instructions=?1, edited=?2 WHERE template_id='designer'",
-            params![pre_kit, edited],
-        )
-        .unwrap();
-        seed_roles(&conn).unwrap();
-    };
-    set(0);
-    assert!(designer(&conn).ends_with(crate::design_rules::DESIGN_KIT_RULE));
-    set(1);
-    assert_eq!(designer(&conn), *pre_kit);
 }
 
 #[test]
-fn reopening_keeps_data() {
+fn reopening_refreshes_stock_label_instructions() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.db");
-    open(&path)
-        .unwrap()
-        .execute("INSERT INTO settings VALUES ('k','v')", [])
-        .unwrap();
-    let conn = open(&path).unwrap();
-    let v: String = conn
-        .query_row("SELECT value FROM settings WHERE key='k'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(v, "v");
-}
-
-#[test]
-fn reopening_refreshes_stock_handoff_instructions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("roles.db");
+    let path = dir.path().join("labels.db");
     {
         let conn = open(&path).unwrap();
-        conn.execute(
-            "UPDATE roles SET instructions = ?1 WHERE template_id = 'architect'",
-            [ARCHITECT_WITH_HANDOFF],
-        )
-        .unwrap();
         conn.execute(
             "UPDATE labels SET instructions = 'previous stock text' WHERE name = 'Code'",
             [],
@@ -941,21 +844,6 @@ fn reopening_refreshes_stock_handoff_instructions() {
     }
 
     let conn = open(&path).unwrap();
-    let instructions: String = conn
-        .query_row(
-            "SELECT instructions FROM roles WHERE template_id = 'architect'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        instructions,
-        ROLES
-            .iter()
-            .find(|r| r.template == "architect")
-            .unwrap()
-            .instructions
-    );
     let instructions: String = conn
         .query_row(
             "SELECT instructions FROM labels WHERE name = 'Code'",
@@ -974,11 +862,26 @@ fn reopening_refreshes_stock_handoff_instructions() {
 }
 
 #[test]
+fn reopening_keeps_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    open(&path)
+        .unwrap()
+        .execute("INSERT INTO settings VALUES ('k','v')", [])
+        .unwrap();
+    let conn = open(&path).unwrap();
+    let v: String = conn
+        .query_row("SELECT value FROM settings WHERE key='k'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, "v");
+}
+
+#[test]
 fn migrates_v11_database_adds_wake_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v11.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
             "ALTER TABLE members DROP COLUMN wake_error;
                  ALTER TABLE members DROP COLUMN wake_error_at;",
@@ -1000,7 +903,7 @@ fn migrates_v12_database_adds_idle_columns() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v12.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
             "ALTER TABLE members DROP COLUMN idle_since;
                  ALTER TABLE members DROP COLUMN slept_at;",
@@ -1021,19 +924,20 @@ fn migrates_v12_database_adds_idle_columns() {
 fn migrates_v13_database_removes_secretary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v13.db");
-    let old_researcher = "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.";
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
-                "INSERT INTO roles(id, name, icon, color, template_id, instructions)
-                   VALUES (50, 'Secretary', 'notes', 'accent', 'secretary', 'old');
+                "INSERT INTO roles(id, name, icon, color, template_id, instructions) VALUES
+                   (49, 'Coder', 'code', 'coder', 'coder', 'code'),
+                   (50, 'Secretary', 'notes', 'accent', 'secretary', 'old');
                  INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p');
-                 INSERT INTO rooms(id, code, project_id, name, summary) VALUES (1, 'aaa', 1, 'Open', 'old summary');
+                 INSERT INTO rooms(id, code, project_id, name, summary, flow)
+                   VALUES (1, 'aaa', 1, 'Open', 'old summary', 'labels');
                  -- 1: Hub secretary, 2: agent assigned the secretary role, 3: Coder.
                  INSERT INTO members(id, room_id, app, label, session_key, role_id, observer, launched_by_hub, status) VALUES
                    (1, 1, 'secretary', 'Secretary', 'mk_s', 50, 1, 1, 'waiting'),
                    (2, 1, 'claude_code', 'Claude Code 1', 'mk_a', 50, 1, 1, 'waiting'),
-                   (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', (SELECT id FROM roles WHERE name = 'Coder'), 0, 1, 'waiting');
+                   (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', 49, 0, 1, 'waiting');
                  UPDATE rooms SET secretary_member_id = 1 WHERE id = 1;
                  INSERT INTO messages(id, room_id, member_id, kind, to_role_id, body) VALUES
                    (1, 1, 3, 'handoff', 50, 'handoff proposal'),
@@ -1041,20 +945,8 @@ fn migrates_v13_database_removes_secretary() {
                  INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 0), (3, 2, 1);
                  INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES
                    (1, 1, 3, 50, 'write the digest'),
-                   (1, 2, 1, (SELECT id FROM roles WHERE name = 'Coder'), 'complete step 1');
-                 INSERT INTO digests(room_id, kind, body) VALUES (1, 'digest', 'old digest');
-                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES (1, 'decision', 'old note', 3);
-                 INSERT INTO project_memory(project_id, kind, text, status) VALUES (1, 'fact', 'old memory', 'active');",
-            )
-            .unwrap();
-        conn.execute(
-            "UPDATE roles SET instructions = ?1 WHERE name = 'Architect'",
-            [OLD_ARCHITECT],
-        )
-        .unwrap();
-        conn.execute(
-                "INSERT INTO roles(name, icon, template_id, instructions) VALUES ('Researcher', 'search', 'researcher', ?1)",
-                [old_researcher],
+                   (1, 2, 1, 49, 'complete step 1');
+                 INSERT INTO digests(room_id, kind, body) VALUES (1, 'digest', 'old digest');",
             )
             .unwrap();
         conn.pragma_update(None, "user_version", 13).unwrap();
@@ -1066,20 +958,12 @@ fn migrates_v13_database_removes_secretary() {
     assert_eq!(v, SCHEMA_VERSION);
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(
-        count("SELECT count(*) FROM roles WHERE template_id = 'secretary'"),
-        0
-    );
-    assert_eq!(
-        count(
-            "SELECT count(*) FROM members WHERE id = 1 AND status = 'removed' AND role_id IS NULL"
-        ),
+        count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed'"),
         1
     );
     // A real agent with the secretary role stays in the room as an observer.
     assert_eq!(
-        count(
-            "SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND role_id IS NULL AND observer = 1"
-        ),
+        count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND observer = 1"),
         1
     );
     assert_eq!(
@@ -1088,142 +972,10 @@ fn migrates_v13_database_removes_secretary() {
     );
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
-    // Remove handoff proposals for the secretary role and preserve other proposals and messages.
-    assert_eq!(count("SELECT count(*) FROM handoffs"), 1);
     assert_eq!(count("SELECT count(*) FROM messages"), 2);
     assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
-    // Preserve user data from the removed feature.
-    for t in ["digests", "room_notes", "project_memory"] {
-        assert_eq!(count(&format!("SELECT count(*) FROM {t}")), 1, "{t}");
-    }
-    assert_eq!(
-        count("SELECT count(*) FROM roles WHERE instructions LIKE '%hub_note%'"),
-        0
-    );
-}
-
-#[test]
-fn keeps_role_instructions_the_user_edited() {
-    let conn = open_in_memory().unwrap();
-    conn.execute(
-        "UPDATE roles SET instructions = 'use hub_note here' WHERE name = 'Architect'",
-        [],
-    )
-    .unwrap();
-    seed_roles(&conn).unwrap();
-    let kept: String = conn
-        .query_row(
-            "SELECT instructions FROM roles WHERE name = 'Architect'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(kept, "use hub_note here");
-}
-
-#[test]
-fn upgrade_adds_master_role_and_refreshes_unedited_instructions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v14.db");
-    {
-        let conn = open(&path).unwrap();
-        conn.execute("DELETE FROM roles WHERE template_id = 'master'", [])
-            .unwrap();
-        for (template, text) in OLD_INSTRUCTIONS {
-            if *template == "coder" || *template == "reviewer" {
-                conn.execute(
-                    "UPDATE roles SET instructions = ?2 WHERE template_id = ?1",
-                    [template, text],
-                )
-                .unwrap();
-            }
-        }
-        conn.pragma_update(None, "user_version", 14).unwrap();
-    }
-    let conn = open(&path).unwrap();
-    let text = |template: &str| -> String {
-        conn.query_row(
-            "SELECT instructions FROM roles WHERE template_id = ?1",
-            [template],
-            |r| r.get(0),
-        )
-        .unwrap()
-    };
-    assert!(text("master").starts_with("You are the Master"));
-    for template in ["coder", "reviewer"] {
-        let want = ROLES.iter().find(|r| r.template == template).unwrap();
-        assert_eq!(text(template), want.instructions);
-    }
-}
-
-#[test]
-fn custom_role_named_master_becomes_the_master_role() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v14.db");
-    {
-        let conn = open(&path).unwrap();
-        conn.execute_batch(
-                "DELETE FROM roles WHERE template_id = 'master';
-                 INSERT INTO roles(name, icon, instructions, edited) VALUES ('master', 'user', 'mine', 1);",
-            )
-            .unwrap();
-        conn.pragma_update(None, "user_version", 14).unwrap();
-    }
-    let conn = open(&path).unwrap();
-    let rows: Vec<(String, Option<String>, String)> = conn
-        .prepare("SELECT name, template_id, instructions FROM roles WHERE lower(name) = 'master'")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(
-        rows,
-        [(
-            "master".to_string(),
-            Some("master".to_string()),
-            "mine".to_string()
-        )]
-    );
-}
-
-#[test]
-fn migrates_v10_database_adds_role_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v10.db");
-    {
-        let conn = open(&path).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE permission_rules DROP COLUMN role_id;
-                 INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p');
-                 INSERT INTO permission_rules(project_id, provider, rule, scope)
-                   VALUES (1, 'claude_code', 'Bash(cargo test:*)', 'always');",
-        )
-        .unwrap();
-        conn.pragma_update(None, "user_version", 10).unwrap();
-    }
-    let conn = open(&path).unwrap();
-    let v: i64 = conn
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(v, SCHEMA_VERSION);
-    // Existing rules remain project-wide.
-    let role: Option<i64> = conn
-        .query_row("SELECT role_id FROM permission_rules", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(role, None);
-    // Deleting the role deletes its rules instead of promoting them to project-wide rules.
-    conn.execute_batch(
-        "INSERT INTO roles(id, name, icon, instructions) VALUES (99, 'Temporary', 'x', '');
-             INSERT INTO permission_rules(project_id, provider, rule, scope, role_id)
-               VALUES (1, 'claude_code', 'Bash(npm test:*)', 'always', 99);
-             DELETE FROM roles WHERE id = 99;",
-    )
-    .unwrap();
-    let n: i64 = conn
-        .query_row("SELECT count(*) FROM permission_rules", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(n, 1);
+    // The legacy tables are gone after v41, so only the room survives.
+    assert_eq!(count("SELECT count(*) FROM rooms WHERE id = 1"), 1);
 }
 
 #[test]
@@ -1231,7 +983,7 @@ fn migrates_v9_database_revokes_risky_prefix_rules() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v9.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.pragma_update(None, "user_version", 9).unwrap();
         conn.execute_batch(
                 "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q');
@@ -1293,7 +1045,7 @@ fn migrates_v18_without_resetting_session_size() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v18.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
                 "ALTER TABLE members DROP COLUMN session_context_window;
                  PRAGMA user_version = 18;
@@ -1319,14 +1071,14 @@ fn migrates_v16_database_drops_window_members() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v16.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
                 "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'aaa', 'Old room', 'labels');
                  INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
                    VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'listen', 0),
                           (2, 1, 'codex', 'Codex', 'sk_2', 'waiting', 'resume', 1),
                           (3, 1, 'antigravity', 'Antigravity', 'sk_3', 'waiting', 'resume', 1);
-                 UPDATE rooms SET writer_member_id = 1, master_member_id = 1 WHERE id = 1;
+                 UPDATE rooms SET master_member_id = 1 WHERE id = 1;
                  UPDATE members SET summary_seen_version = 3 WHERE id IN (2, 3);
                  INSERT INTO plans(id, room_id) VALUES (1, 1);
                  INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
@@ -1336,7 +1088,6 @@ fn migrates_v16_database_drops_window_members() {
                  INSERT INTO rooms(id, code, name, flow) VALUES (2, 'bbb', 'Role room', 'roles');
                  INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
                    VALUES (4, 2, 'claude_code', 'Window', 'sk_4', 'waiting', 'listen', 0);
-                 UPDATE rooms SET writer_member_id = 4 WHERE id = 2;
                  INSERT INTO messages(id, room_id, member_id, body) VALUES (1, 1, 1, 'hello');
                  INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 1);
                  INSERT INTO settings(key, value) VALUES ('replace:rk_abc', '1'), ('khac', 'giu');",
@@ -1357,14 +1108,11 @@ fn migrates_v16_database_drops_window_members() {
     };
     assert_eq!(status(1), "removed");
     assert_eq!(status(2), "waiting");
-    let (writer, master): (Option<i64>, Option<i64>) = conn
-        .query_row(
-            "SELECT writer_member_id, master_member_id FROM rooms WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let master: Option<i64> = conn
+        .query_row("SELECT master_member_id FROM rooms WHERE id = 1", [], |r| {
+            r.get(0)
+        })
         .unwrap();
-    assert_eq!(writer, None);
     assert_eq!(master, Some(2));
     let pending: i64 = conn
         .query_row("SELECT count(*) FROM inbox WHERE member_id = 1", [], |r| {
@@ -1418,27 +1166,23 @@ fn migrates_v16_database_drops_window_members() {
         e1.iter().any(|e| e == "Codex automatically became Master."),
         "{e1:?}"
     );
-    // In a role-based room, clear the writer if it was a terminal-window member and post a notice.
-    let writer2: Option<i64> = conn
-        .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(writer2, None);
-    let e2 = events(2);
-    assert!(
-        e2.iter().any(|e| e == "Window has left the room."),
-        "{e2:?}"
-    );
-    assert!(
-        e2.iter().any(|e| e.contains("The designated writer")),
-        "{e2:?}"
-    );
+    // The roles room that held a terminal-window member is removed by v41 with its members.
+    let rows = |table: &str, room: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE {room} = 2"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(rows("rooms", "id"), 0);
+    assert_eq!(rows("members", "room_id"), 0);
+    assert_eq!(rows("messages", "room_id"), 0);
 }
 
 fn v34_schema() -> String {
-    let start = SCHEMA.find("CREATE INDEX idx_turn_usage_room").unwrap();
-    let before = &SCHEMA[..start];
+    let start = SCHEMA_V40.find("CREATE INDEX idx_turn_usage_room").unwrap();
+    let before = &SCHEMA_V40[..start];
     format!("{before}PRAGMA user_version = 34;")
 }
 
@@ -1482,7 +1226,7 @@ fn migrates_v34_keeping_turn_usage_and_adding_empty_model_usage() {
 }
 
 fn v5_baseline_schema() -> String {
-    let stripped_columns: String = SCHEMA
+    let stripped_columns: String = SCHEMA_V40
         .replace("\r\n", "\n")
         .split_inclusive('\n')
         .filter(|line| {
@@ -1518,6 +1262,49 @@ fn v5_baseline_schema() -> String {
         &without_labels[..digest_start],
         &without_labels[settings_start..]
     )
+}
+
+/// The tables and columns the v41 migration drops, which no current database may have.
+fn assert_roles_flow_removed(conn: &Connection) {
+    for table in [
+        "roles",
+        "handoffs",
+        "room_notes",
+        "digests",
+        "approvals",
+        "project_memory",
+        "project_memory_fts",
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!exists, "table {table} must be gone");
+    }
+    let triggers: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'project_memory%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(triggers, 0);
+    for (table, column) in [
+        ("members", "role_id"),
+        ("messages", "role_name"),
+        ("messages", "to_role_id"),
+        ("permission_rules", "role_id"),
+        ("rooms", "writer_member_id"),
+        ("rooms", "flow"),
+    ] {
+        assert!(
+            !has_column(conn, table, column).unwrap(),
+            "column {table}.{column} must be gone"
+        );
+    }
 }
 
 fn assert_schema_is_current(conn: &Connection) {
@@ -1570,7 +1357,6 @@ fn assert_schema_is_current(conn: &Connection) {
         ("members", "idle_since"),
         ("members", "slept_at"),
         ("members", "session_context_window"),
-        ("rooms", "flow"),
         ("rooms", "master_member_id"),
         ("rooms", "permission_mode"),
         ("rooms", "plan_follow_up_required"),
@@ -1589,7 +1375,6 @@ fn assert_schema_is_current(conn: &Connection) {
         ("turn_model_usage", "cost_usd"),
         ("tasks", "result_msg_id"),
         ("tasks", "step_id"),
-        ("permission_rules", "role_id"),
         ("permission_requests", "delivery"),
         ("permission_requests", "task_id"),
         ("skills", "enabled"),
@@ -1601,16 +1386,74 @@ fn assert_schema_is_current(conn: &Connection) {
             "expected column {table}.{column}"
         );
     }
-    let roles: i64 = conn
-        .query_row("SELECT count(*) FROM roles", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(roles, ROLES.len() as i64);
+    assert_roles_flow_removed(conn);
     let labels: i64 = conn
         .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| {
             r.get(0)
         })
         .unwrap();
     assert_eq!(labels, LABELS.len() as i64);
+}
+
+#[test]
+fn migrates_v40_removes_roles_flow() {
+    let conn = database_v40();
+    conn.execute_batch(
+        "INSERT INTO projects(id, name, folder) VALUES (1, 'shop', '/work/shop');
+         INSERT INTO roles(id, name, icon, instructions) VALUES (1, 'Coder', 'code', 'Write code.');
+
+         -- A labels room: a member, a searchable message and a persistent permission rule.
+         INSERT INTO rooms(id, code, project_id, name, flow) VALUES (1, 'labs', 1, 'Labels', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+           VALUES (1, 1, 'claude_code', 'Claude', 'mk_labels');
+         INSERT INTO messages(id, room_id, member_id, body)
+           VALUES (1, 1, 1, 'rebuild the checkout page');
+         INSERT INTO permission_rules(id, project_id, provider, rule, scope)
+           VALUES (1, 1, 'claude_code', 'Bash(cargo test:*)', 'always');
+
+         -- A roles room: a member holding a role, a message addressed to it, a handoff proposal
+         -- and a rule that only that role may use.
+         INSERT INTO rooms(id, code, project_id, name, flow) VALUES (2, 'roles', 1, 'Roles', 'roles');
+         INSERT INTO members(id, room_id, app, label, session_key, role_id)
+           VALUES (2, 2, 'claude_code', 'Claude Code 1', 'mk_roles', 1);
+         INSERT INTO messages(id, room_id, member_id, role_name, to_role_id, body)
+           VALUES (2, 2, 2, 'Coder', 1, 'rebuild the roles checkout');
+         INSERT INTO handoffs(id, room_id, message_id, from_member_id, to_role_id, brief)
+           VALUES (1, 2, 2, 2, 1, 'start');
+         INSERT INTO permission_rules(id, project_id, provider, rule, scope, role_id)
+           VALUES (2, 1, 'claude_code', 'Bash(rm:*)', 'always', 1);",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 40, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let ids = |sql: &str| -> Vec<i64> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    // The roles room, its member and its message are gone; the labels room is untouched.
+    assert_eq!(ids("SELECT id FROM rooms"), [1]);
+    assert_eq!(ids("SELECT id FROM members"), [1]);
+    assert_eq!(ids("SELECT id FROM messages"), [1]);
+    // The role-scoped rule is removed rather than widened; the project-wide rule stays.
+    assert_eq!(ids("SELECT id FROM permission_rules"), [1]);
+    let fk_errors: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(fk_errors, 0);
+    assert_roles_flow_removed(&conn);
+    // Message search still finds the labels message and no longer the roles one.
+    assert_eq!(
+        ids("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'checkout'"),
+        [1]
+    );
 }
 
 #[test]
@@ -1699,7 +1542,7 @@ fn failed_v17_hook_rolls_back_sql_first_room_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v16_hook_fail.db");
     {
-        let conn = open(&path).unwrap();
+        let conn = create_v40(&path);
         conn.execute_batch(
                 "INSERT INTO rooms(id, code, name, flow) VALUES
                      (1, 'r1', 'Room 1', 'roles'),
@@ -1768,7 +1611,7 @@ fn failed_v17_hook_rolls_back_sql_first_room_and_user_version() {
 
 #[test]
 fn upgrades_v37_leaving_existing_skills_made_by_the_user() {
-    let conn = open_in_memory().unwrap();
+    let conn = database_v40();
     conn.execute_batch("ALTER TABLE skills DROP COLUMN proposed_by;")
         .unwrap();
     conn.pragma_update(None, "user_version", 37).unwrap();
@@ -1810,9 +1653,9 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
         .collect::<Result<_, _>>()
         .unwrap()
     };
-    let conn = open_in_memory().unwrap();
-    let fresh = tables(&conn);
+    let fresh = tables(&open_in_memory().unwrap());
     assert_eq!(fresh.len(), 3);
+    let conn = database_v40();
     conn.execute_batch(
         "DROP TABLE message_skill_documents;
          DROP TABLE skill_revision_files;
@@ -1838,7 +1681,7 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
 
 #[test]
 fn upgrades_v39_keeping_documents_as_documents() {
-    let conn = open_in_memory().unwrap();
+    let conn = database_v40();
     conn.execute_batch(
         "DROP TABLE message_skill_documents;
          DROP TABLE skill_revision_files;

@@ -34,8 +34,8 @@ impl Hub {
 
 impl Member {
     pub(crate) fn check_digest_update_access(&self) -> Result<()> {
-        if self.flow == "labels" && !self.is_master {
-            bail!("Only the Master can update room decisions in a labels room");
+        if !self.is_master {
+            bail!("Only the Master can update room decisions");
         }
         if self.observer {
             bail!("Observers cannot update room decisions");

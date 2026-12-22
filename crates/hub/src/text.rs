@@ -1,4 +1,4 @@
-//! Estimate tokens, parse role mentions, build FTS queries, and format messages for agents.
+//! Estimate tokens, parse mentions, build FTS queries, and format messages for agents.
 
 use crate::hub::MessageView;
 
@@ -72,15 +72,15 @@ pub(crate) fn mentions(s: &str) -> Vec<String> {
     out
 }
 
-/// Compare role names, skip regular flowers and white spaces ("@Test" to "Test").
-pub fn same_name(mention: &str, role: &str) -> bool {
+/// Compare member or label names, ignoring case and white space ("@Test" to "Test").
+pub fn same_name(mention: &str, name: &str) -> bool {
     let norm = |x: &str| {
         x.chars()
             .filter(|c| !c.is_whitespace())
             .flat_map(char::to_lowercase)
             .collect::<String>()
     };
-    norm(mention) == norm(role)
+    norm(mention) == norm(name)
 }
 
 /// Turn the user phrase into a safe FTS5 query: each word into a cluster in a binary.
@@ -99,16 +99,16 @@ pub(crate) fn fts_query(q: &str) -> String {
         .join(" AND ")
 }
 
-/// How agents see the sender of `m`: its role, `Hub` for an event, or `User`.
+/// How agents see the sender of `m`: its label, `Hub` for an event, or `User`.
 pub(crate) fn sender_label(m: &MessageView) -> &str {
-    match (&m.role, m.kind.as_str()) {
-        (Some(role), _) => role,
-        (None, "event") => "Hub",
-        (None, _) => USER_LABEL,
+    match (m.from_agent, m.kind.as_str()) {
+        (true, _) => &m.from,
+        (false, "event") => "Hub",
+        (false, _) => USER_LABEL,
     }
 }
 
-/// A short line for agent: `#12 Coder: DONE 1` or `#13 Hub: ...`.
+/// A short line for agent: `#12 Claude: DONE 1` or `#13 Hub: ...`.
 pub(crate) fn format_message(m: &MessageView) -> String {
     let who = sender_label(m);
     let reply = m
@@ -317,7 +317,7 @@ mod tests {
             id: 7,
             kind: "chat".into(),
             from: "You".into(),
-            role: None,
+            from_agent: false,
             body: "See the image".into(),
             reply_to: None,
             created_at: 0,
@@ -348,7 +348,8 @@ mod tests {
             "#7 User: FILE is broken [Attachments: .strix/files/shot.png]"
         );
         let from_agent = MessageView {
-            role: Some("Coder".into()),
+            from: "Claude".into(),
+            from_agent: true,
             body: "FILE .strix/files/shot.png".into(),
             attachments: vec![crate::files::AttachmentView {
                 from: Some("Claude 1".into()),
@@ -358,7 +359,7 @@ mod tests {
         };
         assert_eq!(
             format_message(&from_agent),
-            "#7 Coder: FILE .strix/files/shot.png"
+            "#7 Claude: FILE .strix/files/shot.png"
         );
     }
 }

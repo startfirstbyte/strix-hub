@@ -147,15 +147,6 @@ impl Hub {
         start: Option<&TurnStart>,
         members: &[RoomMember],
     ) -> Result<TurnRouting> {
-        if m.flow != "labels" {
-            return Ok(TurnRouting {
-                task_id: None,
-                active_task: None,
-                inherited_task_id: None,
-                ask_asker_member_id: None,
-                plans_to_link: Vec::new(),
-            });
-        }
         let ctx = match start {
             Some(s) => TurnContext {
                 plan_mark: Some(s.plan_mark),
@@ -229,9 +220,9 @@ impl Hub {
             task_id = None;
         } else if starts_with_keyword(body, "ASK") || starts_with_keyword(body, "BLOCKED") {
             let mentions = text::mentions(body);
-            let mentions_other_provider = members.iter().any(|rm| {
-                rm.id != m.id && !rm.observer && rm.role.is_some() && mentioned(&mentions, rm)
-            });
+            let mentions_other_provider = members
+                .iter()
+                .any(|rm| rm.id != m.id && !rm.observer && mentioned(&mentions, rm));
             if !mentions_other_provider {
                 task_id = None;
             }
@@ -294,7 +285,6 @@ fn write_routed_message(
         "chat",
         body,
         reply_to,
-        &m.flow,
         routing.task_id,
     )?;
     for pid in &routing.plans_to_link {
@@ -578,7 +568,7 @@ impl Hub {
         let (id, woken, room_id, body) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            if m.status == "removed" || m.observer || m.role_name.is_none() {
+            if m.status == "removed" || m.observer {
                 return Ok(None);
             }
             let posted: Vec<(i64, String)> = conn
@@ -605,10 +595,9 @@ impl Hub {
             let tx = conn.unchecked_transaction()?;
             let members = room_members(&tx, m.room_id)?;
             let routing = self.resolve_turn_routing(&tx, &m, &body, Some(start), &members)?;
-            let is_task_turn = m.flow == "labels"
-                && (routing.task_id.is_some()
-                    || routing.active_task.is_some()
-                    || routing.inherited_task_id.is_some());
+            let is_task_turn = routing.task_id.is_some()
+                || routing.active_task.is_some()
+                || routing.inherited_task_id.is_some();
             let wake_master = !m.is_master && !is_task_turn && woken_by_agent(&tx, m.id, start)?;
             let muted = check_turn_limit(&tx, &m).is_err();
             let mentions = text::mentions(&body);
@@ -644,14 +633,14 @@ fn note_muted_calls(
     let names: Vec<String> = room_members(conn, sender.room_id)?
         .into_iter()
         .filter(|rm| rm.id != sender.id && !rm.observer && calls(rm))
-        .filter_map(|rm| rm.role.map(|r| format!("@{r}")))
+        .map(|rm| format!("@{}", rm.label))
         .collect();
     if !names.is_empty() {
         insert_event(
             conn,
             sender.room_id,
             &format!(
-                "{} reached the hourly room message limit. The reply is visible, but {} could not be woken. Mention the role to continue.",
+                "{} reached the hourly room message limit. The reply is visible, but {} could not be woken. Mention the agent to continue.",
                 sender.label,
                 names.join(", ")
             ),
@@ -672,21 +661,15 @@ pub(super) fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStar
         .query_map(params![member_id, start.inbox_mark], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     ids.extend(mid_turn);
-    // 1: agent or call assignment; 0: user call; NULL: other line of Hub.
-    const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL OR (msg.kind = 'event' AND
-                                 (instr(msg.body, ?2) = 1 OR instr(msg.body, ?3) = 1)) THEN 1
+    // 1: agent call; 0: user call; NULL: other line of Hub.
+    const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL THEN 1
                                WHEN msg.kind = 'chat' THEN 0 END";
     let mut stmt = conn.prepare(&format!(
         "SELECT {CALLER} FROM messages msg WHERE msg.id = ?1"
     ))?;
     let mut by_user = false;
     for id in ids {
-        let caller: Option<Option<bool>> = stmt
-            .query_row(
-                params![id, HANDOFF_EVENT_PREFIX, LEGACY_HANDOFF_EVENT_PREFIX],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let caller: Option<Option<bool>> = stmt.query_row([id], |r| r.get(0)).optional()?;
         match caller.flatten() {
             Some(true) => return Ok(true),
             Some(false) => by_user = true,
@@ -700,10 +683,10 @@ pub(super) fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStar
         .query_row(
             &format!(
                 "SELECT {CALLER} FROM inbox i JOIN messages msg ON msg.id = i.message_id
-                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.message_id <= ?4 AND ({CALLER}) IS NOT NULL
+                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.message_id <= ?2 AND ({CALLER}) IS NOT NULL
                  ORDER BY i.message_id DESC LIMIT 1"
             ),
-            params![member_id, HANDOFF_EVENT_PREFIX, LEGACY_HANDOFF_EVENT_PREFIX, start.inbox_mark],
+            params![member_id, start.inbox_mark],
             |r| r.get(0),
         )
         .optional()?;

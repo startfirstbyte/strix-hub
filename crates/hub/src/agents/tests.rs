@@ -66,7 +66,7 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     assert!(job.can_write);
     assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
     assert_eq!(
-        hub.write_policy(&hub.conn(), room.id, codex).unwrap(),
+        hub.write_policy(&hub.conn(), codex).unwrap(),
         crate::permissions::WritePolicy::Full
     );
     assert!(running.lock().unwrap()[&codex].1);
@@ -181,42 +181,36 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
 }
 
 #[tokio::test]
-async fn changing_mode_or_writer_cancels_full_access_before_another_launch() {
+async fn changing_mode_cancels_full_access_before_another_launch() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
     let room = hub
         .create_room("", "Revoke", dir.path().to_str(), "review")
         .unwrap();
     let writer = hub
-        .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Codex, &["Code"])
         .unwrap();
     let other = hub
-        .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code review"])
         .unwrap();
     hub.set_agent_session(writer, "session").unwrap();
     let sem = Semaphore::new(1);
     let running = std::sync::Mutex::new(HashMap::new());
-    for new_writer in [None, Some(other)] {
-        hub.grant_full_access(&room.code).unwrap();
-        let cancel = CancellationToken::new();
-        let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
-        if let Some(new_writer) = new_writer {
-            hub.set_writer(&room.code, Some(new_writer)).unwrap();
-            // Room grant stays active for the new eligible writer, while the displaced turn is cancelled.
-            assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
-        } else {
-            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
-                .unwrap();
-            assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
-        }
-        assert!(cancel.is_cancelled());
-        assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
-        running.lock().unwrap().remove(&writer);
-    }
+    // A turn the user woke may write, which Full access needs.
+    hub.post_user(&room.code, "@Codex start").unwrap();
+    hub.grant_full_access(&room.code).unwrap();
+    let cancel = CancellationToken::new();
+    let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
+    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+        .unwrap();
+    assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
+    assert!(cancel.is_cancelled());
+    assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
+    running.lock().unwrap().remove(&writer);
     // Restarting one member cancels only its running turn without revoking the room grant.
     hub.grant_full_access(&room.code).unwrap();
     hub.restart_agent(other).unwrap();
@@ -231,7 +225,7 @@ fn restart_leaves_isolated_auto_but_resume_preserves_it() {
         .create_room("", "Recovery", dir.path().to_str(), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let isolated = || {
         RoomPermissionMode::Auto.uses_isolation(
@@ -269,112 +263,88 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         claude_mcp: mcp,
         timeout: Duration::from_secs(10),
     };
-    for labels in [true, false] {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().to_str().unwrap();
-        let (room, member, other) = if labels {
-            let room = hub
-                .create_labels_room(
-                    path,
-                    &[crate::hub::NewRoomProvider {
-                        provider: "claude".into(),
-                        master: true,
-                        label_ids: vec![code_label],
-                        model: None,
-                        effort: None,
-                    }],
-                )
-                .unwrap();
-            let other = hub.members(&room.code).unwrap()[0].id;
-            let member = hub
-                .launch_labels_agent(&room.code, Provider::Codex, &[code_label], None, None)
-                .unwrap();
-            (room, member, other)
-        } else {
-            let room = hub
-                .create_room("", "Writer test", Some(path), "review")
-                .unwrap();
-            let member = hub
-                .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
-                .unwrap();
-            let other = hub
-                .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
-                .unwrap();
-            (room, member, other)
-        };
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
-            .unwrap();
-        let original_job = hub.agent_job(member).unwrap().unwrap();
-        assert!(original_job.can_write);
-        let sem = Semaphore::new(1);
-        let held = sem.acquire().await.unwrap();
-        let cancel = CancellationToken::new();
-        let running = std::sync::Mutex::new(HashMap::from([(member, (room.id, false))]));
-        if labels {
-            running.lock().unwrap().insert(other, (room.id, true));
-        }
-        let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-        tokio::pin!(waiting);
-        tokio::select! {
-            biased;
-            _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-            _ = std::future::ready(()) => {}
-        }
-        if labels {
-            hub.update_member_labels(member, &[], None, None).unwrap();
-            let master = hub.agent_job(other).unwrap().unwrap().key;
-            let tasks = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
-                {"label":"Code review","provider":"codex","title":"Review queued changes"}
-            ]))
-            .unwrap();
-            hub.create_tasks(&master, &tasks).unwrap();
-            hub.dispatch_for_test(&room.code);
-        } else {
-            hub.set_writer(&room.code, Some(other)).unwrap();
-        }
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
-            .unwrap();
-        let mention = original_job.role.replace(' ', "");
-        let follow_up = hub
-            .post_user(
-                &room.code,
-                &format!("@{mention} Proceed with the updated settings"),
-            )
-            .unwrap();
-        drop(held);
-        let (permit, job, turn) = waiting.await.unwrap().unwrap();
-        assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
-        assert_eq!(job.permission_mode, turn.permission_mode);
-        assert_eq!(turn.inbox_mark, follow_up);
-        assert!(turn.woken_by_user);
-        assert_eq!(turn.exec_task_id, labels.then_some(1));
-        assert!(!job.can_write);
-        let command = build_command(&job, &engine, &engine.claude_mcp).unwrap();
-        let args: Vec<_> = command.as_std().get_args().collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--sandbox", "read-only"])
-        );
-        drop(permit);
-
-        if labels {
-            let held = sem.acquire().await.unwrap();
-            let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-            tokio::pin!(waiting);
-            tokio::select! {
-                biased;
-                _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-                _ = std::future::ready(()) => {}
-            }
-            hub.update_member_labels(member, &[code_label], None, None)
-                .unwrap();
-            drop(held);
-            let (_, job, _) = waiting.await.unwrap().unwrap();
-            assert_eq!(job.turn_access, Some(TurnAccess::Read));
-            assert!(!job.can_write);
-            assert!(!running.lock().unwrap()[&member].1);
-        }
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let room = hub
+        .create_labels_room(
+            path,
+            &[crate::hub::NewRoomProvider {
+                provider: "claude".into(),
+                master: true,
+                label_ids: vec![code_label],
+                model: None,
+                effort: None,
+            }],
+        )
+        .unwrap();
+    let other = hub.members(&room.code).unwrap()[0].id;
+    let member = hub
+        .launch_labels_agent(&room.code, Provider::Codex, &[code_label], None, None)
+        .unwrap();
+    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+        .unwrap();
+    let original_job = hub.agent_job(member).unwrap().unwrap();
+    assert!(original_job.can_write);
+    let sem = Semaphore::new(1);
+    let held = sem.acquire().await.unwrap();
+    let cancel = CancellationToken::new();
+    let running = std::sync::Mutex::new(HashMap::from([(member, (room.id, false))]));
+    running.lock().unwrap().insert(other, (room.id, true));
+    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
+        _ = std::future::ready(()) => {}
     }
+    hub.update_member_labels(member, &[], None, None).unwrap();
+    let master = hub.agent_job(other).unwrap().unwrap().key;
+    let tasks = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
+        {"label":"Code review","provider":"codex","title":"Review queued changes"}
+    ]))
+    .unwrap();
+    hub.create_tasks(&master, &tasks).unwrap();
+    hub.dispatch_for_test(&room.code);
+    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+        .unwrap();
+    let mention = original_job.label.replace(' ', "");
+    let follow_up = hub
+        .post_user(
+            &room.code,
+            &format!("@{mention} Proceed with the updated settings"),
+        )
+        .unwrap();
+    drop(held);
+    let (permit, job, turn) = waiting.await.unwrap().unwrap();
+    assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
+    assert_eq!(job.permission_mode, turn.permission_mode);
+    assert_eq!(turn.inbox_mark, follow_up);
+    assert!(turn.woken_by_user);
+    assert_eq!(turn.exec_task_id, Some(1));
+    assert!(!job.can_write);
+    let command = build_command(&job, &engine, &engine.claude_mcp).unwrap();
+    let args: Vec<_> = command.as_std().get_args().collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"])
+    );
+    drop(permit);
+
+    let held = sem.acquire().await.unwrap();
+    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
+        _ = std::future::ready(()) => {}
+    }
+    hub.update_member_labels(member, &[code_label], None, None)
+        .unwrap();
+    drop(held);
+    let (_, job, _) = waiting.await.unwrap().unwrap();
+    assert_eq!(job.turn_access, Some(TurnAccess::Read));
+    assert!(!job.can_write);
+    assert!(!running.lock().unwrap()[&member].1);
 }
 
 #[test]
@@ -388,7 +358,7 @@ fn large_session_rolls_over_with_full_context_pack() {
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(id).unwrap().unwrap();
     let old = job.session.clone().unwrap();
@@ -434,7 +404,7 @@ fn large_session_rolls_over_with_full_context_pack() {
     assert_eq!((stored.as_str(), tokens), (new.as_str(), 0));
     assert_eq!(window, Some(1_000_000));
     let pack = hub.read(&job.key).unwrap();
-    assert!(pack.contains("## Your role"), "{pack}");
+    assert!(pack.contains("member_key = "), "{pack}");
     assert!(pack.contains("Previously read message"), "{pack}");
     assert!(
         pack.contains("started a new session because the previous one grew"),
@@ -463,7 +433,7 @@ fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
         .create_room("", "Session", folder.path().to_str(), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(id).unwrap().unwrap();
     let limit = rollover_limit_from(Some("2000"), Some(1_000_000));
@@ -551,7 +521,7 @@ fn unread_rollover_handoff_survives_the_next_admission() {
         .create_room("", "Session", folder.path().to_str(), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(id).unwrap().unwrap();
     let limit = 2_000;
@@ -627,7 +597,7 @@ fn antigravity_rollover_drops_conversation() {
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     hub.set_agent_session(id, "conv-1").unwrap();
     for _ in 0..3 {
@@ -654,11 +624,11 @@ fn restart_sends_full_context_pack() {
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     hub.read(&key).unwrap();
-    assert!(!hub.read(&key).unwrap().contains("## Your role"));
+    assert!(!hub.read(&key).unwrap().contains("member_key = "));
     hub.save_handoff(&key, "State from the previous session.")
         .unwrap();
     hub.restart_agent(id).unwrap();
@@ -672,7 +642,7 @@ fn restart_sends_full_context_pack() {
         .unwrap();
     assert!(!saved_handoff);
     let briefing = hub.read(&key).unwrap();
-    assert!(briefing.contains("## Your role"));
+    assert!(briefing.contains("member_key = "));
     assert!(!briefing.contains("State from the previous session."));
 }
 
@@ -687,17 +657,17 @@ fn agent_messages_are_batched_but_user_messages_wake_now() {
         .create_room("", "gom", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let coder = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let rev = hub
-        .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+        .launch_test_agent(&room.code, Provider::Codex, &["Code review"])
         .unwrap();
     // Leave a message when you open the agent (if any) to review the message below.
     hub.conn()
         .execute("UPDATE inbox SET delivered_at = unixepoch()", [])
         .unwrap();
     let rk = hub.agent_job(rev).unwrap().unwrap().key;
-    hub.post_agent(&rk, "@Coder please check this function", None)
+    hub.post_agent(&rk, "@Claude please check this function", None)
         .unwrap();
     assert!(
         !hub.agents_with_work().unwrap().contains(&coder),
@@ -716,8 +686,7 @@ fn agent_messages_are_batched_but_user_messages_wake_now() {
     hub.conn()
         .execute("UPDATE inbox SET delivered_at = unixepoch()", [])
         .unwrap();
-    hub.post_user(&room.code, "@Reviewer please review")
-        .unwrap();
+    hub.post_user(&room.code, "@Codex please review").unwrap();
     assert_eq!(hub.agents_with_work().unwrap(), vec![rev]);
 }
 
@@ -732,7 +701,7 @@ fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
         .create_room("", "Error", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let view = |h: &Hub| {
         h.members(&room.code)
@@ -780,7 +749,7 @@ fn mcp_turn_setup(
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let base = data.join("claude-mcp.json");
     crate::runner::write_mcp_config(&base, 7777, "tok-bi-mat").unwrap();
@@ -1172,7 +1141,7 @@ async fn turn_streams_activity_while_running() {
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     std::fs::write(
             dir.path().join("tool.jsonl"),
@@ -1231,7 +1200,7 @@ fn stopped_or_resumed_turn_posts_nothing() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Master", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
         .unwrap();
     let turn = hub.turn_start(id).unwrap();
     let started = Instant::now();
@@ -1268,7 +1237,7 @@ fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     hub.conn()
         .execute("UPDATE rooms SET permission_mode='auto'", [])
@@ -1309,7 +1278,7 @@ fn interrupted_turns_are_reset_on_start() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     let request = hub.post_user(&room.code, "status?").unwrap();
@@ -1413,7 +1382,7 @@ fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Master", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     let request = hub.post_user(&room.code, "Status?").unwrap();
@@ -1446,7 +1415,7 @@ fn queued_turn_notice_posts_once_per_wait() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let count = || {
         hub.messages(&room.code, 0)
@@ -1726,10 +1695,8 @@ fn non_writers_cannot_edit_on_their_own() {
         member_id: 1,
         room_id: 1,
         room_code: "abcd".into(),
-        flow: "roles".into(),
         key: "mk_1".into(),
         label: "Claude Code 1".into(),
-        role: "Reviewer".into(),
         labels: Vec::new(),
         is_master: false,
         provider: Provider::Claude,
@@ -1752,7 +1719,7 @@ fn non_writers_cannot_edit_on_their_own() {
         "{a:?}"
     );
     assert!(!a.iter().any(|x| x == "--disallowedTools"));
-    assert!(prompt(&job).contains("not the designated writer"));
+    assert!(prompt(&job).contains("Project writes require a write-enabled task"));
     // The filtered file editing rule does not come with (except .strix/), other rules remain.
     job.claude_rules = vec![
         "Edit(src/main.rs)".into(),
@@ -1785,7 +1752,7 @@ fn non_writers_cannot_edit_on_their_own() {
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"])
     );
-    assert!(!prompt(&job).contains("not the designated writer"));
+    assert!(!prompt(&job).contains("Project writes require a write-enabled task"));
     // Antigravity is not the scorer: the flag as old (plan mode doesn't run commands), just a reminder.
     job.provider = Provider::Antigravity;
     job.can_write = false;
@@ -1796,11 +1763,12 @@ fn non_writers_cannot_edit_on_their_own() {
         "{a:?}"
     );
     assert!(a.iter().any(|x| x == "--dangerously-skip-permissions"));
-    assert!(prompt(&job).contains("You may write only inside .strix/"));
-    // Claude Automatic is not a writer: no promise of .strix.
+    assert!(prompt(&job).contains("You may write inside .strix/"));
+    // A read-only turn of a non-writer promises no `.strix/` writes.
     job.provider = Provider::Claude;
+    job.turn_access = Some(TurnAccess::Read);
     assert!(prompt(&job).contains("including .strix/"));
-    assert!(!prompt(&job).contains("You may write only inside .strix/"));
+    assert!(!prompt(&job).contains("You may write inside .strix/"));
 }
 
 #[test]
@@ -1814,18 +1782,20 @@ fn agent_job_knows_who_may_write() {
         .create_room("", "ghi", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let a = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let b = hub
-        .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+        .launch_test_agent(&room.code, Provider::Codex, &["Code review"])
         .unwrap();
     let can = |id| hub.agent_job(id).unwrap().unwrap().can_write;
+    assert!(can(a) && !can(b));
+    hub.set_test_writer(&room.code, None).unwrap();
     assert!(can(a) && can(b));
-    hub.set_writer(&room.code, Some(a)).unwrap();
+    hub.set_test_writer(&room.code, Some(a)).unwrap();
     assert!(can(a) && !can(b));
     let ms = hub.members(&room.code).unwrap();
     assert!(ms.iter().find(|m| m.id == a).unwrap().writer);
-    hub.set_writer(&room.code, None).unwrap();
+    hub.set_test_writer(&room.code, None).unwrap();
     assert!(can(b));
 }
 
@@ -1845,16 +1815,10 @@ fn supports_legacy_gemini_cli_and_antigravity_rows() {
         )
         .unwrap();
     let agy_id = hub
-        .launch_agent(
-            &room.code,
-            Provider::Antigravity,
-            "Designer",
-            None,
-            Some("max"),
-        )
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Design"])
         .unwrap();
     let legacy_id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     // Suppose the old record saved app = 'gemini_cli' in strix.db.
     hub.conn()
@@ -1863,7 +1827,8 @@ fn supports_legacy_gemini_cli_and_antigravity_rows() {
                 [legacy_id],
             )
             .unwrap();
-    hub.post_user(&room.code, "@Designer @Coder begin").unwrap();
+    hub.post_user(&room.code, "@Antigravity @Claude begin")
+        .unwrap();
 
     let ids = hub.agents_with_work().unwrap();
     assert!(ids.contains(&agy_id));
@@ -1918,10 +1883,8 @@ fn prompt_test_job() -> AgentJob {
         member_id: 1,
         room_id: 1,
         room_code: "abcd".into(),
-        flow: "roles".into(),
         key: "mk_123".into(),
         label: "Claude Code 1".into(),
-        role: "Coder".into(),
         labels: Vec::new(),
         is_master: false,
         provider: Provider::Claude,
@@ -1942,33 +1905,30 @@ fn prompt_test_job() -> AgentJob {
 #[test]
 fn prompts_are_byte_stable_for_unchanged_inputs() {
     for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
-        for flow in ["roles", "labels"] {
-            let mut job = prompt_test_job();
-            job.provider = provider;
-            job.flow = flow.into();
-            job.labels = vec!["Planning".into(), "Code".into()];
-            for is_master in [false, true] {
-                job.is_master = is_master;
-                job.session = None;
-                job.handoff_due = false;
-                let expected = prompt(&job);
-                assert_eq!(
-                    expected.matches("hub_digest_update").count(),
-                    usize::from(flow == "labels" && is_master),
-                    "{provider:?} {flow}"
-                );
-                assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
-                job.session = Some("resumed-session".into());
-                assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
-                job.handoff_due = true;
-                let near_limit = prompt(&job);
-                assert_eq!(near_limit.matches("call hub_session_handoff").count(), 1);
-                assert_eq!(prompt(&job), near_limit);
-                assert_eq!(
-                    near_limit.split_once("\nYour session is close").unwrap().0,
-                    expected
-                );
-            }
+        let mut job = prompt_test_job();
+        job.provider = provider;
+        job.labels = vec!["Planning".into(), "Code".into()];
+        for is_master in [false, true] {
+            job.is_master = is_master;
+            job.session = None;
+            job.handoff_due = false;
+            let expected = prompt(&job);
+            assert_eq!(
+                expected.matches("hub_digest_update").count(),
+                usize::from(is_master),
+                "{provider:?}"
+            );
+            assert_eq!(prompt(&job), expected, "{provider:?}");
+            job.session = Some("resumed-session".into());
+            assert_eq!(prompt(&job), expected, "{provider:?} resumed");
+            job.handoff_due = true;
+            let near_limit = prompt(&job);
+            assert_eq!(near_limit.matches("call hub_session_handoff").count(), 1);
+            assert_eq!(prompt(&job), near_limit);
+            assert_eq!(
+                near_limit.split_once("\nYour session is close").unwrap().0,
+                expected
+            );
         }
     }
 }
@@ -1978,23 +1938,16 @@ fn toggling_write_access_with_default_permissions_changes_only_the_writer_hint()
     use super::providers::writer_hint;
 
     for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
-        for flow in ["roles", "labels"] {
-            let mut job = prompt_test_job();
-            job.provider = provider;
-            job.flow = flow.into();
-            job.is_master = true;
-            let writable = prompt(&job);
-            job.can_write = false;
-            let hint = writer_hint(&job);
-            let read_only = prompt(&job);
-            assert!(!hint.is_empty());
-            assert_eq!(read_only.matches(hint).count(), 1, "{provider:?} {flow}");
-            assert_eq!(
-                read_only.replacen(hint, "", 1),
-                writable,
-                "{provider:?} {flow}"
-            );
-        }
+        let mut job = prompt_test_job();
+        job.provider = provider;
+        job.is_master = true;
+        let writable = prompt(&job);
+        job.can_write = false;
+        let hint = writer_hint(&job);
+        let read_only = prompt(&job);
+        assert!(!hint.is_empty());
+        assert_eq!(read_only.matches(hint).count(), 1, "{provider:?}");
+        assert_eq!(read_only.replacen(hint, "", 1), writable, "{provider:?}");
     }
 }
 
@@ -2003,22 +1956,16 @@ fn only_a_claude_master_with_the_subagent_tool_is_told_to_delegate() {
     let mut job = prompt_test_job();
     for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
         job.provider = provider;
-        for flow in ["roles", "labels"] {
-            job.flow = flow.into();
-            for is_master in [false, true] {
-                job.is_master = is_master;
-                for access in [TurnAccess::Read, TurnAccess::Write] {
-                    job.turn_access = Some(access);
-                    job.can_write = access.can_write();
-                    assert_eq!(
-                        prompt(&job).contains("with the Agent tool"),
-                        provider == Provider::Claude
-                            && flow == "labels"
-                            && is_master
-                            && job.can_write,
-                        "{provider:?} {flow} master={is_master} {access:?}"
-                    );
-                }
+        for is_master in [false, true] {
+            job.is_master = is_master;
+            for access in [TurnAccess::Read, TurnAccess::Write] {
+                job.turn_access = Some(access);
+                job.can_write = access.can_write();
+                assert_eq!(
+                    prompt(&job).contains("with the Agent tool"),
+                    provider == Provider::Claude && is_master && job.can_write,
+                    "{provider:?} master={is_master} {access:?}"
+                );
             }
         }
     }
@@ -2029,46 +1976,32 @@ fn permission_mode_guides_codex_writers_to_native_approvals() {
     use RoomPermissionMode::*;
     let mut job = prompt_test_job();
     job.provider = Provider::Codex;
-    for flow in ["roles", "labels"] {
-        job.flow = flow.into();
-        for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits)] {
-            job.permission_mode = mode;
-            for writer in [true, false] {
-                job.can_write = writer;
-                let text = prompt(&job);
-                let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
-                assert_eq!(text.contains("native approval"), interactive);
-                assert_eq!(text.contains("cannot override"), !interactive);
-                assert!(!text.contains("hub_permission_request"));
-            }
+    for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits)] {
+        job.permission_mode = mode;
+        for writer in [true, false] {
+            job.can_write = writer;
+            let text = prompt(&job);
+            let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
+            assert_eq!(text.contains("native approval"), interactive);
+            assert_eq!(text.contains("cannot override"), !interactive);
+            assert!(!text.contains("hub_permission_request"));
         }
     }
 }
 
 #[test]
-fn prompts_include_shared_guidance_and_flow_specific_tools() {
+fn prompts_include_shared_guidance_and_the_task_tools() {
     let mut job = prompt_test_job();
     for provider in [Provider::Claude, Provider::Antigravity, Provider::Codex] {
         job.provider = provider;
-        for flow in ["roles", "labels"] {
-            job.flow = flow.into();
-            let text = prompt(&job);
-            assert_eq!(
-                text.matches(RESPONSE_GUIDANCE).count(),
-                1,
-                "{provider:?} {flow}"
-            );
-            assert_eq!(
-                text.matches(HISTORY_GUIDANCE).count(),
-                1,
-                "{provider:?} {flow}"
-            );
-            assert_eq!(
-                text.contains("hub_permission_request(member_key, tool, command, reason)"),
-                provider != Provider::Codex,
-            );
-            assert_eq!(text.contains("hub_task_update"), flow == "labels");
-        }
+        let text = prompt(&job);
+        assert_eq!(text.matches(RESPONSE_GUIDANCE).count(), 1, "{provider:?}");
+        assert_eq!(text.matches(HISTORY_GUIDANCE).count(), 1, "{provider:?}");
+        assert_eq!(
+            text.contains("hub_permission_request(member_key, tool, command, reason)"),
+            provider != Provider::Codex,
+        );
+        assert!(text.contains("hub_task_update"));
     }
 }
 
@@ -2091,7 +2024,7 @@ fn agent_job_carries_approved_claude_rules() {
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     assert!(hub.agent_job(id).unwrap().unwrap().claude_rules.is_empty());
     let req = hub
@@ -2128,7 +2061,7 @@ fn once_rule_approved_during_a_turn_survives_it() {
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     // The slider is set up (or running) before the user approves.
     let mut job = hub.agent_job(id).unwrap().unwrap();
@@ -2173,7 +2106,7 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let key: String = hub
         .conn()
@@ -2337,7 +2270,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
         .create_room("", "Restart", Some("/tmp/shop"), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let wake_error = |hub: &Hub| -> Option<String> {
         hub.conn()
@@ -2480,9 +2413,6 @@ fn labels_room_agent_job_and_build_command() {
     let room = hub
         .create_room("", "Labels", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
-    hub.conn()
-        .execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [room.id])
-        .unwrap();
     let label_id = |name: &str| -> i64 {
         hub.conn()
             .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
@@ -2493,13 +2423,6 @@ fn labels_room_agent_job_and_build_command() {
     let planning_id = label_id("Planning");
     let code_id = label_id("Code");
     let design_id = label_id("Design");
-
-    // The room with the launch_agent rejection role type label.
-    let err = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("Label-based rooms"), "{err}");
 
     // Open Claude only with the Planning label (no Code): be the first Master, no code edits.
     let claude_id = hub
@@ -2519,9 +2442,7 @@ fn labels_room_agent_job_and_build_command() {
     // The provider flag assertions exercise the legacy room workflow.
     claude_job.permission_mode = None;
     assert_eq!(claude_job.room_id, room.id);
-    assert_eq!(claude_job.flow, "labels");
     assert_eq!(claude_job.label, "Claude");
-    assert_eq!(claude_job.role, "Claude");
     assert_eq!(claude_job.labels, vec!["Planning"]);
     assert!(claude_job.is_master);
     assert!(!claude_job.can_write);
@@ -2613,9 +2534,7 @@ fn labels_room_agent_job_and_build_command() {
         )
         .unwrap();
     let agy_job = hub.agent_job(agy_id).unwrap().unwrap();
-    assert_eq!(agy_job.flow, "labels");
     assert_eq!(agy_job.label, "Antigravity");
-    assert_eq!(agy_job.role, "Antigravity");
     assert_eq!(agy_job.labels, vec!["Code", "Design"]);
     assert!(!agy_job.is_master);
     assert!(agy_job.can_write);
@@ -2649,9 +2568,6 @@ fn labels_room_agent_job_and_build_command() {
     let room2 = hub
         .create_room("", "Labels 2", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
-    hub.conn()
-        .execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [room2.id])
-        .unwrap();
     let c2_id = hub
         .launch_labels_agent(&room2.code, Provider::Claude, &[code_id], None, None)
         .unwrap();
@@ -2675,14 +2591,12 @@ fn labels_room_agent_job_and_build_command() {
 
 #[test]
 fn should_defer_code_turn_serializes_same_room_only() {
-    let make = |member_id: i64, room_id: i64, flow: &str, can_write: bool| AgentJob {
+    let make = |member_id: i64, room_id: i64, can_write: bool| AgentJob {
         member_id,
         room_id,
         room_code: format!("r{room_id}"),
-        flow: flow.into(),
         key: format!("mk_{member_id}"),
         label: "Claude".into(),
-        role: "Claude".into(),
         labels: if can_write {
             vec!["Code".into()]
         } else {
@@ -2696,7 +2610,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
         folder: PathBuf::from("."),
         mode: "review".into(),
         permission_mode: None,
-        turn_access: (flow == "labels").then_some(if can_write {
+        turn_access: Some(if can_write {
             TurnAccess::Write
         } else {
             TurnAccess::Read
@@ -2706,15 +2620,14 @@ fn should_defer_code_turn_serializes_same_room_only() {
         handoff_due: false,
         claude_rules: Vec::new(),
     };
-    let claude_code_r1 = make(1, 10, "labels", true);
-    let agy_code_r1 = make(2, 10, "labels", true);
-    let claude_read_r1 = make(3, 10, "labels", false);
+    let claude_code_r1 = make(1, 10, true);
+    let agy_code_r1 = make(2, 10, true);
+    let claude_read_r1 = make(3, 10, false);
     let codex_read_r1 = AgentJob {
         provider: Provider::Codex,
         ..claude_read_r1.clone()
     };
-    let agy_code_r2 = make(4, 20, "labels", true);
-    let roles_writer_r1 = make(5, 10, "roles", true);
+    let agy_code_r2 = make(4, 20, true);
 
     let mut running = HashMap::new();
     running.insert(1, (10, true));
@@ -2729,11 +2642,9 @@ fn should_defer_code_turn_serializes_same_room_only() {
     assert!(!should_defer_code_turn(&agy_read_r1, &running));
     assert!(!should_defer_code_turn(&codex_read_r1, &running));
     assert!(!should_defer_code_turn(&agy_code_r2, &running));
-    assert!(!should_defer_code_turn(&roles_writer_r1, &running));
 
     running.clear();
     running.insert(3, (10, false));
-    running.insert(5, (10, false));
     assert!(!should_defer_code_turn(&agy_code_r1, &running));
 }
 
@@ -2838,7 +2749,7 @@ async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
 }
 
 #[test]
-fn agent_job_reads_labels_and_roles_from_the_room_flow() {
+fn agent_job_reads_labels_from_the_room() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
     let label = |name: &str| {
@@ -2868,36 +2779,19 @@ fn agent_job_reads_labels_and_roles_from_the_room_flow() {
     let master = job(id_of("Codex")).unwrap();
     // Labels follow the label table, not the order they were assigned.
     assert_eq!(master.labels, ["Planning", "Code"]);
-    assert_eq!(master.role, "Codex");
     assert!(master.is_master && master.can_write);
     let member = job(id_of("Claude")).unwrap();
     assert_eq!(member.labels, ["Design"]);
     assert!(!member.is_master && !member.can_write);
 
-    let roles = hub
-        .create_room("", "Roles", Some(dir.path().to_str().unwrap()), "review")
-        .unwrap();
-    let architect = hub
-        .launch_agent(&roles.code, Provider::Claude, "Architect", None, None)
-        .unwrap();
-    let architect_job = job(architect).unwrap();
-    assert!(architect_job.labels.is_empty());
-    assert_eq!(architect_job.role, "Architect");
-    assert!(architect_job.can_write);
-    hub.conn()
-        .execute(
-            "UPDATE members SET role_id = NULL WHERE id = ?1",
-            [architect],
-        )
-        .unwrap();
-    assert_eq!(job(architect).unwrap().role, "Observer");
+    let planner = id_of("Claude");
     hub.conn()
         .execute(
             "UPDATE members SET status = 'removed' WHERE id = ?1",
-            [architect],
+            [planner],
         )
         .unwrap();
-    assert!(job(architect).is_none());
+    assert!(job(planner).is_none());
     assert!(job(i64::MAX).is_none());
 }
 
@@ -2952,7 +2846,7 @@ fn agy_turn_rules_child() {
         .create_room("", "Rules", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let grant = |command: &str, scope: &str| {
         let denial = Denial {
@@ -3034,7 +2928,7 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     hub.post_user(&room.code, "status?\nsecond line").unwrap();

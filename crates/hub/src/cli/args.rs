@@ -39,21 +39,7 @@ pub(crate) enum Command {
         code: String,
         id: String,
     },
-    Role {
-        id: String,
-        role: String,
-    },
     Remove {
-        id: String,
-    },
-    Writer {
-        code: String,
-        id: String,
-    },
-    Approve {
-        id: String,
-    },
-    Decline {
         id: String,
     },
     Perms {
@@ -91,7 +77,6 @@ pub(crate) enum Command {
 pub(crate) enum Scope {
     Once,
     Always,
-    Role,
 }
 
 #[derive(Subcommand)]
@@ -102,12 +87,9 @@ pub(crate) enum Room {
 
 #[derive(clap::Args)]
 pub(crate) struct RoomNewArgs {
-    #[arg(long)]
-    pub(crate) team: bool,
-    #[arg(long)]
-    pub(crate) auto: bool,
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) name: Option<Option<String>>,
+    /// Accepted for compatibility. Every room is a team room.
+    #[arg(long = "team", hide = true)]
+    pub(crate) _team: bool,
     #[arg(long, allow_hyphen_values = true)]
     pub(crate) folder: Option<Option<String>>,
     pub(crate) goal: Vec<String>,
@@ -119,9 +101,7 @@ fn compatibility_args(args: &mut Vec<String>) {
     match args[0].as_str() {
         "room" => {
             for word in args.iter_mut().skip(2) {
-                if !matches!(word.as_str(), "--team" | "--auto" | "--folder" | "--name")
-                    && word.starts_with(['-', ' '])
-                {
+                if !matches!(word.as_str(), "--team" | "--folder") && word.starts_with(['-', ' ']) {
                     word.insert(0, ' ');
                 }
             }
@@ -137,7 +117,7 @@ fn compatibility_args(args: &mut Vec<String>) {
             if standard && !args[1].starts_with('-') {
                 return;
             }
-            // Scope is only valid immediately after the ID. A later "role"
+            // Scope is only valid immediately after the ID. A later "always"
             // must never upgrade a one-time grant. The first rule wins.
             let tail = args.split_off(2);
             let id = args.remove(1);
@@ -182,25 +162,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
     let allow = args[0] == "allow" && args.len() > 2;
     let parsed = Command::try_parse_from(std::iter::once("strix".to_owned()).chain(args));
     match parsed {
-        Ok(Command::Room(Room::New(ref r))) if r.name == Some(None) => {
-            bail!("Missing value for --name")
-        }
         Ok(Command::Room(Room::New(ref r))) if r.folder == Some(None) => {
             bail!("Missing value for --folder")
         }
         Ok(Command::Room(Room::New(ref r)))
-            if r.goal.is_empty()
-                && !r.team
-                && !r.auto
-                && r.name.is_none()
-                && r.folder.is_none() => {}
+            if r.goal.is_empty() && !r._team && r.folder.is_none() => {}
         Ok(Command::Room(Room::New(mut r))) => {
-            for word in r
-                .goal
-                .iter_mut()
-                .chain(r.name.iter_mut().flatten())
-                .chain(r.folder.iter_mut().flatten())
-            {
+            for word in r.goal.iter_mut().chain(r.folder.iter_mut().flatten()) {
                 if word.starts_with(' ') {
                     word.remove(0);
                 }
@@ -208,7 +176,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             return Ok(Command::Room(Room::New(r)));
         }
         Ok(cmd) => return Ok(cmd),
-        Err(_) if allow => bail!("Usage: strix allow <id> [once|always|role] [--rule <rule>]"),
+        Err(_) if allow => bail!("Usage: strix allow <id> [once|always] [--rule <rule>]"),
         Err(_) => {}
     }
     println!("{}", super::HELP);

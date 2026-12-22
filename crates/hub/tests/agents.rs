@@ -35,6 +35,16 @@ fn use_legacy_room_mode(database: &Path, room_id: i64) {
         .unwrap();
 }
 
+fn set_model_and_effort(database: &Path, member_id: i64, model: &str, effort: &str) {
+    db::open(database)
+        .unwrap()
+        .execute(
+            "UPDATE members SET model = ?2, effort = ?3 WHERE id = ?1",
+            rusqlite::params![member_id, model, effort],
+        )
+        .unwrap();
+}
+
 async fn wait_for(mut f: impl FnMut() -> bool) {
     for _ in 0..100 {
         if f() {
@@ -82,32 +92,17 @@ async fn launched_agents_run_when_woken() {
         .unwrap();
     use_legacy_room_mode(&database, room.id);
     let coder = hub
-        .launch_agent(
-            &room.code,
-            Provider::Claude,
-            "Coder",
-            Some("sonnet"),
-            Some("high"),
-        )
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let designer = hub
-        .launch_agent(
-            &room.code,
-            Provider::Antigravity,
-            "Designer",
-            Some("pro"),
-            Some("low"),
-        )
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Design"])
         .unwrap();
+    set_model_and_effort(&database, coder, "sonnet", "high");
+    set_model_and_effort(&database, designer, "pro", "low");
+    // Each provider runs one agent per room.
     assert!(
-        hub.launch_agent(
-            &room.code,
-            Provider::Antigravity,
-            "Designer",
-            None,
-            Some("ultra")
-        )
-        .is_err()
+        hub.launch_test_agent(&room.code, Provider::Antigravity, &["Design"])
+            .is_err()
     );
 
     let ct = CancellationToken::new();
@@ -127,7 +122,8 @@ async fn launched_agents_run_when_woken() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
 
-    hub.post_user(&room.code, "@Coder @Designer begin").unwrap();
+    hub.post_user(&room.code, "@Claude @Antigravity begin")
+        .unwrap();
     wait_for(|| log.exists() && alog.exists()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -144,7 +140,10 @@ async fn launched_agents_run_when_woken() {
         seen.contains("--permission-mode acceptEdits --strict-mcp-config"),
         "{seen}"
     );
-    assert!(seen.contains("You are Coder in Strix room"), "{seen}");
+    assert!(
+        seen.contains("You are Claude (Master) in Strix room"),
+        "{seen}"
+    );
 
     let aseen = std::fs::read_to_string(&alog).unwrap();
     for want in [
@@ -153,7 +152,7 @@ async fn launched_agents_run_when_woken() {
         "--print-timeout\n30s",
         "--model\npro",
         "--effort\nlow",
-        "You are Designer in Strix room",
+        "You are Antigravity in Strix room",
     ] {
         assert!(aseen.contains(want), "Missing {want:?} in {aseen}");
     }
@@ -171,13 +170,11 @@ async fn launched_agents_run_when_woken() {
     assert_eq!(job.session.as_deref(), Some("g-123"));
     // The final answer of each turn is self-posted into the room.
     let msgs = hub.messages(&room.code, 0).unwrap();
-    for role in ["Coder", "Designer"] {
-        assert!(
-            msgs.iter()
-                .any(|m| m.kind == "chat" && m.role.as_deref() == Some(role) && m.body == "ok"),
-            "Missing {role}'s reply"
-        );
-    }
+    let replies = msgs
+        .iter()
+        .filter(|m| m.kind == "chat" && m.from_agent && m.body == "ok")
+        .count();
+    assert_eq!(replies, 2, "Missing an agent's reply");
     std::fs::remove_file(&log).unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(
@@ -186,7 +183,7 @@ async fn launched_agents_run_when_woken() {
     );
 
     // Antigravity's follow-up resumes the session.
-    hub.post_user(&room.code, "@Designer add the success screen")
+    hub.post_user(&room.code, "@Antigravity add the success screen")
         .unwrap();
     wait_for(|| {
         std::fs::read_to_string(&alog)
@@ -197,7 +194,7 @@ async fn launched_agents_run_when_woken() {
 
     // Stop the run.
     hub.remove_member(coder).unwrap();
-    hub.post_user(&room.code, "@Coder are you still there?")
+    hub.post_user(&room.code, "@Claude are you still there?")
         .unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
@@ -226,7 +223,7 @@ async fn failed_turn_reports_and_backs_off() {
         .create_room("", "Work", Some(proj.path().to_str().unwrap()), "auto")
         .unwrap();
     use_legacy_room_mode(&database, room.id);
-    hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+    hub.launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let ct = CancellationToken::new();
     tokio::spawn(agent_loop(
@@ -240,12 +237,12 @@ async fn failed_turn_reports_and_backs_off() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Coder start").unwrap();
+    hub.post_user(&room.code, "@Claude start").unwrap();
     wait_for(|| {
         hub.messages(&room.code, 0)
             .unwrap()
             .iter()
-            .any(|m| m.body.starts_with("Coder 1") || m.body.contains("could not run"))
+            .any(|m| m.body.starts_with("Claude 1") || m.body.contains("could not run"))
     })
     .await;
     let msgs = hub.messages(&room.code, 0).unwrap();
@@ -255,7 +252,7 @@ async fn failed_turn_reports_and_backs_off() {
         .unwrap();
     assert!(err.body.contains("Sign in"), "{}", err.body);
     // Failure to post anything to replace an agent.
-    assert!(!msgs.iter().any(|m| m.kind == "chat" && m.role.is_some()));
+    assert!(!msgs.iter().any(|m| m.kind == "chat" && m.from_agent));
     tokio::time::sleep(Duration::from_millis(3000)).await;
     assert_eq!(
         std::fs::read_to_string(&count).unwrap().lines().count(),
@@ -278,8 +275,9 @@ async fn antigravity_agents_run_through_agy() {
             log.display()
         ),
     );
+    let database = dir.path().join("strix.db");
     let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
+        db::open(&database).unwrap(),
         "http://127.0.0.1:7777",
     ));
     let room = hub
@@ -291,12 +289,13 @@ async fn antigravity_agents_run_through_agy() {
         )
         .unwrap();
     let id = hub
-        .launch_agent(
-            &room.code,
-            Provider::Antigravity,
-            "Designer",
-            Some("gemini-3.5-pro"),
-            Some("max"),
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Design"])
+        .unwrap();
+    db::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE members SET model = 'gemini-3.5-pro', effort = 'max' WHERE id = ?1",
+            [id],
         )
         .unwrap();
     let ct = CancellationToken::new();
@@ -311,7 +310,7 @@ async fn antigravity_agents_run_through_agy() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Designer design checkout")
+    hub.post_user(&room.code, "@Antigravity design checkout")
         .unwrap();
     wait_for(|| hub.agent_job(id).unwrap().unwrap().session.as_deref() == Some("conv-7")).await;
     let seen = std::fs::read_to_string(&log).unwrap();
@@ -320,12 +319,12 @@ async fn antigravity_agents_run_through_agy() {
         "--mode\nauto",
         "--model\ngemini-3.5-pro",
         "--effort\nmax",
-        "You are Designer in Strix room",
+        "You are Antigravity (Master) in Strix room",
     ] {
         assert!(seen.contains(want), "Missing {want:?} in {seen}");
     }
     assert!(!seen.contains("--dangerously-skip-permissions"), "{seen}");
-    hub.post_user(&room.code, "@Designer add the success screen")
+    hub.post_user(&room.code, "@Antigravity add the success screen")
         .unwrap();
     wait_for(|| {
         std::fs::read_to_string(&log)

@@ -2,6 +2,13 @@ use super::*;
 use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionMode};
 use std::time::Duration;
 
+/// Begin a chat turn the user woke: it may write.
+fn begin_user_turn(hub: &Hub, member: i64) {
+    let mut turn = hub.turn_start(member).unwrap();
+    turn.woken_by_user = true;
+    hub.begin_task_turn(member, &turn).unwrap();
+}
+
 #[tokio::test]
 async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
     let hub = Hub::new(
@@ -48,12 +55,11 @@ async fn provider_exit_expires_a_pending_approval() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Codex, &["Code"])
         .unwrap();
     hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
         .unwrap();
-    hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&hub, member);
 
     #[cfg(windows)]
     let mut command = crate::agents::command(Path::new("cmd.exe"));
@@ -124,7 +130,7 @@ async fn isolated_requests_are_bound_to_the_active_session() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     std::fs::write(project.path().join("context.txt"), "Project context").unwrap();
     for (method, mode, change, refusal, file_exists, tool) in [
@@ -167,8 +173,7 @@ async fn isolated_requests_are_bound_to_the_active_session() {
                 rusqlite::params![mode.as_str(), room.id],
             )
             .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let _activity = hub.begin_activity(member);
         let job = hub.agent_job(member).unwrap().unwrap();
         let (client, fixture) = tokio::io::duplex(32 * 1024);
@@ -275,7 +280,7 @@ async fn restart_during_isolated_session_setup_preserves_the_reset() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     for empty_session in [true, false] {
         let cancel = CancellationToken::new();
@@ -329,7 +334,7 @@ async fn a_disconnected_isolated_worker_leaves_its_first_briefing_pending() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     hub.set_agent_session(member, "native-session").unwrap();
     let key = hub.agent_job(member).unwrap().unwrap().key;
@@ -355,8 +360,7 @@ async fn a_disconnected_isolated_worker_leaves_its_first_briefing_pending() {
             )
             .unwrap();
         }
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let mut job = hub.agent_job(member).unwrap().unwrap();
         if rollover {
             assert!(!hub.roll_large_session(&mut job, 1).unwrap());

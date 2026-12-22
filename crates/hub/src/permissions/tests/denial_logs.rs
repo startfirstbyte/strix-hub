@@ -123,7 +123,7 @@ fn expired_sweep_logs_once_and_sanitizes_stored_tool() {
 #[tokio::test]
 async fn write_policy_hides_path_without_creating_card() {
     let (h, code, writer, member) = setup();
-    h.set_writer(&code, Some(writer)).unwrap();
+    h.set_test_writer(&code, Some(writer)).unwrap();
     let capture = Capture::start();
     let result = h
         .claude_permission(
@@ -195,8 +195,7 @@ async fn error_keeps_known_ids_without_echoing_the_error() {
     let (h, code, member, _) = setup();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let capture = Capture::start();
     let result = h
         .claude_permission(Some(&key_of(&h, member)), "", &json!({"command":PRIVATE}))
@@ -223,11 +222,10 @@ async fn error_keeps_known_ids_without_echoing_the_error() {
 #[tokio::test]
 async fn live_timeout_and_provider_cleanup_log_once() {
     let (h, code, member, _) = setup();
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let capture = Capture::start();
     let result = h
         .ask_permission_in_turn(
@@ -280,11 +278,10 @@ async fn timeout_with_a_retryable_card_logs_without_closing_it() {
 #[test]
 fn final_only_provider_denial_does_not_create_a_card() {
     let (h, code, member, _) = setup();
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let capture = Capture::start();
     assert!(
         h.add_turn_denials(member, &[bash(PRIVATE)], 0)
@@ -309,7 +306,7 @@ fn user_denial_of_live_provider_card_is_not_repeated_on_cleanup() {
     ] {
         let (h, code, _, _) = setup();
         let member = h
-            .launch_agent(&code, provider, "Reviewer", None, None)
+            .launch_test_agent(&code, provider, &["Code review"])
             .unwrap();
         let room = rid_of(&h, &code);
         let (id, rx) = {
@@ -332,7 +329,7 @@ fn user_denial_of_live_provider_card_is_not_repeated_on_cleanup() {
 #[tokio::test]
 async fn auto_non_writer_bash_and_final_echo_log_once() {
     let (h, code, writer, member) = setup();
-    h.set_writer(&code, Some(writer)).unwrap();
+    h.set_test_writer(&code, Some(writer)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     h.begin_task_turn(member, &h.turn_start(member).unwrap())

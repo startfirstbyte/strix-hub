@@ -24,10 +24,10 @@ fn hub() -> Arc<Hub> {
     ))
 }
 
-/// Add members to the room and take the role; return member_key.
-fn join_as(hub: &Hub, code: &str, role: &str) -> String {
-    let (id, key) = hub.add_test_member(code, "claude_code", None).unwrap();
-    hub.assign_role(id, Some(role)).unwrap();
+/// Add a member of `app` to the room holding `label`; return member_key.
+fn join_as(hub: &Hub, code: &str, app: &str, label: &str) -> String {
+    let (id, key) = hub.add_test_member(code, app).unwrap();
+    hub.set_test_labels(id, &[label]).unwrap();
     key
 }
 
@@ -61,7 +61,7 @@ fn attachments_inside_and_outside_project() {
             "review",
         )
         .unwrap();
-    let key = join_as(&hub, &room.code, "Architect");
+    let key = join_as(&hub, &room.code, "claude_code", "Planning");
 
     let r = hub
         .attach(&key, "docs/plan.md", Some("three steps"))
@@ -91,7 +91,7 @@ fn attachments_inside_and_outside_project() {
 }
 
 #[test]
-fn canvas_comment_goes_to_designer() {
+fn canvas_comment_goes_to_the_design_member() {
     let hub = hub();
     let proj = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(proj.path().join(".strix/canvas/checkout")).unwrap();
@@ -108,8 +108,8 @@ fn canvas_comment_goes_to_designer() {
             "review",
         )
         .unwrap();
-    let designer = join_as(&hub, &room.code, "Designer");
-    let coder = join_as(&hub, &room.code, "Coder");
+    let designer = join_as(&hub, &room.code, "claude_code", "Design");
+    let coder = join_as(&hub, &room.code, "antigravity", "Code");
 
     let c = hub.canvas(&room.code).unwrap();
     assert_eq!(c["pages"][0]["name"], "checkout");
@@ -123,16 +123,15 @@ fn canvas_comment_goes_to_designer() {
         "Main.html",
         Some("button.pay"),
         "cao 56px",
-        None,
     )
     .unwrap();
     let msgs = hub.messages(&room.code, 0).unwrap();
     let last = msgs.last().unwrap();
     assert_eq!(
         last.body,
-        "@Designer [.strix/canvas/checkout/Main.html, button.pay] cao 56px"
+        "@Claude [.strix/canvas/checkout/Main.html, button.pay] cao 56px"
     );
-    // Only the Designer is awakened; the Coder reads the next turn.
+    // Only the Design member is awakened; the other member reads the next turn.
     let d = hub.read(&designer).unwrap();
     assert!(d.contains("cao 56px"), "{d}");
     let _ = coder;
@@ -150,7 +149,7 @@ fn pr_changes_become_room_events() {
             "review",
         )
         .unwrap();
-    let key = join_as(&hub, &room.code, "Coder");
+    let key = join_as(&hub, &room.code, "claude_code", "Code");
     hub.save_git(room.id, &Default::default(), Some("a/shop"))
         .unwrap();
 

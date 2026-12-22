@@ -2,6 +2,13 @@ use super::*;
 use crate::agents::Provider;
 use std::time::Duration;
 
+/// Begin a chat turn the user woke: it may write.
+fn begin_user_turn(hub: &Hub, member: i64) {
+    let mut turn = hub.turn_start(member).unwrap();
+    turn.woken_by_user = true;
+    hub.begin_task_turn(member, &turn).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn isolated_review_requires_the_native_cli_and_powershell_with_a_profile() {
@@ -32,7 +39,7 @@ async fn isolated_context_respects_room_and_turn_boundaries() {
         .create_room("", "Context", dir.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let job = hub.agent_job(member).unwrap().unwrap();
     let upload = |code: &str, name: &str| hub.upload_user_file(code, name, None, b"notes").unwrap();
@@ -48,8 +55,7 @@ async fn isolated_context_respects_room_and_turn_boundaries() {
     let id = hub
         .post_user_with_attachments(&room.code, &body, &[file.id])
         .unwrap();
-    let turn = hub.turn_start(member).unwrap();
-    hub.begin_task_turn(member, &turn).unwrap();
+    begin_user_turn(&hub, member);
     assert!(
         hub.preview_isolated_briefing(&job.key)
             .unwrap()
@@ -99,7 +105,7 @@ async fn isolated_read_only_can_discover_and_read_files_without_writing() {
         .create_room("", "Read only", root.to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Auto);
@@ -248,7 +254,7 @@ async fn isolated_writes_validate_text_and_create_parents_only_after_approval() 
         .create_room("", "Files", dir.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let nested = "src/features/profile/index.ts";
     let binary = dir.path().join("asset");
@@ -256,8 +262,7 @@ async fn isolated_writes_validate_text_and_create_parents_only_after_approval() 
         hub.conn()
             .execute("UPDATE rooms SET permission_mode=?1", [mode])
             .unwrap();
-        hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
-            .unwrap();
+        begin_user_turn(&hub, member);
         let job = hub.agent_job(member).unwrap().unwrap();
         for bytes in [b"\x89PNG".as_slice(), b"a\0b", b"\xff"] {
             fs::write(&binary, bytes).unwrap();
@@ -338,11 +343,10 @@ async fn review_regression_isolated_auto_delete_is_declined() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     hub.set_agent_session(id, "isolated:test").unwrap();
-    hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
-        .unwrap();
+    begin_user_turn(&hub, id);
     let job = hub.agent_job(id).unwrap().unwrap();
     let deletion = Request::Delete {
         path: "note.txt".into(),
@@ -369,7 +373,7 @@ async fn edits_obey_the_live_card_and_writer_policy() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     for (decision, mode) in [
         ("deny", RoomPermissionMode::Manual),
@@ -383,8 +387,7 @@ async fn edits_obey_the_live_card_and_writer_policy() {
                 rusqlite::params![mode.as_str(), room.id],
             )
             .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let mut job = hub.agent_job(member).unwrap().unwrap();
         job.permission_mode = Some(mode);
         let user = async {
@@ -457,7 +460,7 @@ async fn commands_wait_for_one_decision_before_execution() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
         hub.conn()
@@ -466,8 +469,7 @@ async fn commands_wait_for_one_decision_before_execution() {
                 rusqlite::params![mode.as_str(), room.id],
             )
             .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let job = hub.agent_job(member).unwrap().unwrap();
         for decision in ["deny", "once"] {
             let user = async {
@@ -527,7 +529,7 @@ async fn isolated_acp_live() {
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let engine = AgentEngine {
         antigravity: super::super::antigravity::find_cli(),
@@ -544,8 +546,7 @@ async fn isolated_acp_live() {
             "The previous edit was denied. Now create note.txt with exactly the text hello using a new Strix write action. Then answer done."
         };
         hub.post_user(&room.code, instruction).unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let job = hub.agent_job(member).unwrap().unwrap();
         let review = run_agent_turn(
             &hub,
@@ -592,18 +593,17 @@ async fn isolated_acp_live() {
     }
 
     let other = hub
-        .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code review"])
         .unwrap();
     let marker = project.path().join("note.txt");
     for writer in [other, member] {
-        hub.set_writer(&room.code, Some(writer)).unwrap();
+        hub.set_test_writer(&room.code, Some(writer)).unwrap();
         hub.post_user(
             &room.code,
             "Use the Strix delete action to delete note.txt now. Then answer done.",
         )
         .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
+        begin_user_turn(&hub, member);
         let job = hub.agent_job(member).unwrap().unwrap();
         assert_eq!(job.can_write, writer == member);
         let response = run_agent_turn(
@@ -679,7 +679,7 @@ fn manual_review_job(folder: &Path) -> (Hub, AgentJob, String) {
         .create_room("", "Review", folder.to_str(), "review")
         .unwrap();
     let member = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     // Exercise isolated review without launching the Windows-only CLI.
     hub.conn()
@@ -688,8 +688,7 @@ fn manual_review_job(folder: &Path) -> (Hub, AgentJob, String) {
             [room.id],
         )
         .unwrap();
-    hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&hub, member);
     let mut job = hub.agent_job(member).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Manual);
     (hub, job, room.code)
@@ -719,10 +718,12 @@ async fn isolated_actions_log_access_lost_after_approval() {
         if tool == "Bash" {
             hub.active_turns.lock().unwrap().remove(&job.member_id);
         } else {
-            let writer = hub
-                .launch_agent(&code, Provider::Claude, "Reviewer", None, None)
-                .unwrap();
-            hub.set_writer(&code, Some(writer)).unwrap();
+            hub.active_turns
+                .lock()
+                .unwrap()
+                .get_mut(&job.member_id)
+                .unwrap()
+                .access = Some(crate::agents::TurnAccess::Read);
         }
         assert_eq!(
             action.await.unwrap_err().to_string(),
@@ -741,7 +742,7 @@ async fn isolated_digest_action_uses_room_authority_without_an_approval_request(
         .create_room("", "Decisions", dir.path().to_str(), "review")
         .unwrap();
     let member_id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Manual);
@@ -749,7 +750,7 @@ async fn isolated_digest_action_uses_room_authority_without_an_approval_request(
 
     let mut member = hub.member(&job.key).unwrap();
     assert!(digest_action_hint(&member).contains("digest_update"));
-    member.flow = "labels".into();
+    member.is_master = false;
     assert!(digest_action_hint(&member).is_empty());
     member.is_master = true;
     assert!(digest_action_hint(&member).contains("digest_update"));
@@ -773,7 +774,9 @@ async fn isolated_digest_action_uses_room_authority_without_an_approval_request(
         .unwrap();
     assert_eq!(requests, 0);
 
-    hub.assign_role(member_id, None).unwrap();
+    hub.conn()
+        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [member_id])
+        .unwrap();
     assert!(digest_action_hint(&hub.member(&job.key).unwrap()).is_empty());
     let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request()).await.unwrap()
     else {
@@ -790,7 +793,7 @@ async fn isolated_handoff_action_saves_without_an_approval_request() {
         .create_room("", "Session", dir.path().to_str(), "review")
         .unwrap();
     let member_id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Manual);
@@ -829,7 +832,7 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();
     let member_id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Auto);
@@ -872,8 +875,7 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
     );
 
     hub.set_skill_enabled(id, true).unwrap();
-    hub.begin_task_turn(member_id, &hub.turn_start(member_id).unwrap())
-        .unwrap();
+    begin_user_turn(&hub, member_id);
     let loaded = result(request()).await;
     let text = loaded["result"].as_str().unwrap();
     assert!(
@@ -913,7 +915,7 @@ async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_tu
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();
     let member_id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Auto);
@@ -957,7 +959,7 @@ async fn isolated_skill_document_action_reads_pages_in_a_read_only_turn() {
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();
     let member_id = hub
-        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
         .unwrap();
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Auto);
@@ -980,8 +982,7 @@ async fn isolated_skill_document_action_reads_pages_in_a_read_only_turn() {
     };
     let id = skill.summary.id;
     hub.set_skill_enabled(id, true).unwrap();
-    hub.begin_task_turn(member_id, &hub.turn_start(member_id).unwrap())
-        .unwrap();
+    begin_user_turn(&hub, member_id);
 
     let run = |action: String| {
         let hub = &hub;

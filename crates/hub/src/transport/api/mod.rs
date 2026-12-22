@@ -47,7 +47,6 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             "/rooms/{code}/messages",
             get(rooms::messages).post(rooms::say),
         )
-        .route("/rooms/{code}/writer", post(rooms::set_writer))
         .route("/rooms/{code}/master", post(rooms::set_master))
         .route("/rooms/{code}/tasks", get(tasks::room_tasks))
         .route("/tasks/{id}", post(tasks::task_action))
@@ -95,19 +94,11 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             get(members::list_labels).post(members::create_label),
         )
         .route("/room-defaults", get(rooms::room_defaults))
-        .route("/roles", get(members::roles).post(members::create_role))
-        .route(
-            "/roles/library",
-            get(members::role_library).post(members::add_library_role),
-        )
-        .route("/roles/{id}", post(members::update_role))
         .merge(skill_routes())
         .route("/members/{id}/restart", post(agents::restart_agent))
         .route("/members/{id}/resume", post(agents::resume_agent))
-        .route("/members/{id}/role", post(members::assign_role))
         .route("/members/{id}/labels", post(members::update_member_labels))
         .route("/members/{id}/remove", post(members::remove_member))
-        .route("/handoffs/{id}", post(members::decide_handoff))
         .route("/rooms/{code}/permissions", get(permissions::permissions))
         .route("/permissions/{id}", post(permissions::decide_permission))
         .route(

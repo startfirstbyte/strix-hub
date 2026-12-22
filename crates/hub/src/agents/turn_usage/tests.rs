@@ -6,16 +6,14 @@ use std::path::PathBuf;
 fn hub_and_job(provider: Provider, session: Option<&str>) -> (Hub, AgentJob) {
     let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
     let code = hub.create_room("", "Work", None, "review").unwrap().code;
-    let (room, key) = hub.add_test_member(&code, "claude_code", None).unwrap();
+    let (room, key) = hub.add_test_member(&code, "claude_code").unwrap();
     let member_id = hub.member(&key).unwrap().id;
     let job = AgentJob {
         member_id,
         room_id: room,
         room_code: code,
-        flow: "roles".into(),
         key,
         label: "Member".into(),
-        role: "Coder".into(),
         labels: Vec::new(),
         is_master: false,
         provider,

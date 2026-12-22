@@ -169,15 +169,28 @@ async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16
     .unwrap()
 }
 
+/// Create a room without agents through the Hub; the API only creates rooms with providers.
+fn plain_room(hub: &Hub, request: Value) -> Value {
+    let text = |key: &str| request[key].as_str().unwrap_or_default();
+    let folder = request["folder"].as_str();
+    json!(
+        hub.create_room(text("name"), text("goal"), folder, "review")
+            .unwrap()
+    )
+}
+
 /// Add a member into the room (not opened by Strix) and return (id, member_key).
 fn member(hub: &Hub, code: &str, app: &str) -> (i64, String) {
-    hub.add_test_member(code, app, None).unwrap()
+    hub.add_test_member(code, app).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_agents_meet_in_a_room() {
     let (base, ct, hub) = start().await;
-    let room = api(&base, "POST", "/rooms", json!({"name": "Redesign checkout", "goal": "Split the service", "folder": "/tmp/api-server"})).await;
+    let room = plain_room(
+        &hub,
+        json!({"name": "Redesign checkout", "goal": "Split the service", "folder": "/tmp/api-server"}),
+    );
     let code = room["code"].as_str().unwrap().to_string();
 
     let a = agent(&base).await;
@@ -207,24 +220,12 @@ async fn two_agents_meet_in_a_room() {
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
-    api(
-        &base,
-        "POST",
-        &format!("/members/{ia}/role"),
-        json!({"role": "Architect"}),
-    )
-    .await;
-    api(
-        &base,
-        "POST",
-        &format!("/members/{ib}/role"),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    hub.set_test_labels(ia, &["Planning"]).unwrap();
+    hub.set_test_labels(ib, &["Code"]).unwrap();
 
-    // Coder read the role instructions.
+    // The second member's briefing names its label.
     let got = call(&b, "hub_read", json!({"member_key": kb})).await;
-    assert!(got.contains("You are the Coder"), "{got}");
+    assert!(got.contains("labels: Code"), "{got}");
     call(&a, "hub_read", json!({"member_key": ka})).await;
 
     // A skill is off until the user turns it on. Then it is listed and an agent can load it.
@@ -268,11 +269,11 @@ async fn two_agents_meet_in_a_room() {
         "{loaded}"
     );
 
-    // Architect sent a plan to call Coder; Coder read it.
+    // The planner sent a plan that mentions the coder; the coder read it.
     let sent = call(
         &a,
         "hub_post",
-        json!({"member_key": ka, "text": "PLAN 1 PaymentService @Coder"}),
+        json!({"member_key": ka, "text": "PLAN 1 PaymentService @Antigravity"}),
     )
     .await;
     assert!(sent.contains("Agents woken: 1"), "{sent}");
@@ -301,7 +302,7 @@ async fn two_agents_meet_in_a_room() {
         log.as_array()
             .unwrap()
             .iter()
-            .any(|m| m["body"] == "PLAN 1 PaymentService @Coder")
+            .any(|m| m["body"] == "PLAN 1 PaymentService @Antigravity")
     );
     ct.cancel();
 }
@@ -309,13 +310,10 @@ async fn two_agents_meet_in_a_room() {
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_requests_flow_through_api() {
     let (base, ct, hub) = start().await;
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
+    let room = plain_room(
+        &hub,
         json!({"name": "Permissions", "goal": "Test permissions", "folder": "/tmp/perm-proj"}),
-    )
-    .await;
+    );
     let code = room["code"].as_str().unwrap().to_string();
     let project_id = room["project_id"]
         .as_i64()
@@ -326,13 +324,7 @@ async fn permission_requests_flow_through_api() {
     assert!(tools.iter().any(|t| t.name == "hub_permission_request"));
     assert!(tools.iter().any(|t| t.name == "hub_run_command"));
     let (member_id, k) = member(&hub, &code, "claude_code");
-    api(
-        &base,
-        "POST",
-        &format!("/members/{member_id}/role"),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    hub.set_test_labels(member_id, &["Code"]).unwrap();
 
     // Agent requesting permission, user sees request waiting
     let said = call(
@@ -447,9 +439,9 @@ async fn permission_requests_flow_through_api() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn user_pins_a_room_through_the_api_only() {
-    let (base, ct, _hub) = start().await;
-    let old = api(&base, "POST", "/rooms", json!({"name": "old"})).await;
-    api(&base, "POST", "/rooms", json!({"name": "new"})).await;
+    let (base, ct, hub) = start().await;
+    let old = plain_room(&hub, json!({"name": "old"}));
+    plain_room(&hub, json!({"name": "new"}));
     let code = old["code"].as_str().unwrap();
     assert_eq!(old["pinned"], false);
 
@@ -473,7 +465,7 @@ async fn user_pins_a_room_through_the_api_only() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn room_permission_mode_is_saved_and_checked_against_providers() {
-    let (base, ct, _hub) = start().await;
+    let (base, ct, hub) = start().await;
     let folder = tempfile::tempdir().unwrap();
     let room = api(
         &base,
@@ -484,7 +476,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         ]}),
     )
     .await;
-    let other = api(&base, "POST", "/rooms", json!({"name": "Other room"})).await;
+    let other = plain_room(&hub, json!({"name": "Other room"}));
     let code = room["code"].as_str().unwrap();
     let path = format!("/rooms/{code}");
     let endpoint = format!("{path}/permission-mode");
@@ -528,62 +520,55 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows() {
+async fn adding_a_provider_checks_the_saved_permission_mode() {
     let database = tempfile::tempdir().unwrap();
     let path = database.path().join("legacy.db");
     let (base, ct, _hub) = start_with_db(db::open(&path).unwrap()).await;
     let legacy = rusqlite::Connection::open(&path).unwrap();
-    for labels in [false, true] {
-        let folder = tempfile::tempdir().unwrap();
-        let payload = if labels {
-            json!({"folder": folder.path(), "providers": [{"provider": "claude", "master": true}]})
-        } else {
-            json!({"folder": folder.path(), "goal": "Review the project"})
-        };
-        let room = api(&base, "POST", "/rooms", payload).await;
-        let code = room["code"].as_str().unwrap();
-        let path = format!("/rooms/{code}");
-        let add = format!("{path}/agents");
-        let agent = |provider| {
-            if labels {
-                json!({"provider":provider,"label_ids":[]})
-            } else {
-                json!({"provider":provider,"role": if provider == "antigravity" { "Reviewer" } else { "Coder" }})
+    let folder = tempfile::tempdir().unwrap();
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"folder": folder.path(), "providers": [{"provider": "claude", "master": true}]}),
+    )
+    .await;
+    let code = room["code"].as_str().unwrap();
+    let path = format!("/rooms/{code}");
+    let add = format!("{path}/agents");
+    let agent = |provider| json!({"provider":provider,"label_ids":[]});
+    for mode in ["manual", "accept_edits"] {
+        legacy
+            .execute(
+                "UPDATE rooms SET permission_mode = ?1 WHERE code = ?2",
+                rusqlite::params![mode, code],
+            )
+            .unwrap();
+        if strix::agents::antigravity_review_configured() {
+            if mode == "manual" {
+                api(&base, "POST", &add, agent("antigravity")).await;
             }
-        };
-        for mode in ["manual", "accept_edits"] {
-            legacy
-                .execute(
-                    "UPDATE rooms SET permission_mode = ?1 WHERE code = ?2",
-                    rusqlite::params![mode, code],
-                )
-                .unwrap();
-            if strix::agents::antigravity_review_configured() {
-                if mode == "manual" {
-                    api(&base, "POST", &add, agent("antigravity")).await;
-                }
-                continue;
-            }
-            let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
-            let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
-            assert_eq!(status, 400, "{error}");
-            assert!(error["error"].as_str().unwrap().contains("Choose Auto"));
-            assert_eq!(
-                api(&base, "GET", &path, json!(null)).await["members"],
-                before
-            );
+            continue;
         }
-        api(&base, "POST", &add, agent("codex")).await;
-        let resulting = api(&base, "GET", &path, json!(null)).await;
-        assert_eq!(resulting["room"]["permission_mode"], "accept_edits");
-        assert!(
-            resulting["members"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|member| member["app"] == "codex")
+        let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
+        let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("Choose Auto"));
+        assert_eq!(
+            api(&base, "GET", &path, json!(null)).await["members"],
+            before
         );
     }
+    api(&base, "POST", &add, agent("codex")).await;
+    let resulting = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(resulting["room"]["permission_mode"], "accept_edits");
+    assert!(
+        resulting["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| member["app"] == "codex")
+    );
     ct.cancel();
 }
 
@@ -596,28 +581,22 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
         .create_room("", "Grant", folder.path().to_str(), "review")
         .unwrap();
     let writer = hub
-        .launch_agent(
-            &room.code,
-            strix::agents::Provider::Codex,
-            "Coder",
-            None,
-            None,
-        )
+        .launch_test_agent(&room.code, strix::agents::Provider::Codex, &["Code"])
         .unwrap();
-    let read_only = hub
-        .launch_agent(
+    let other = hub
+        .launch_test_agent(
             &room.code,
             strix::agents::Provider::Claude,
-            "Reviewer",
-            None,
-            None,
+            &["Code review"],
         )
         .unwrap();
-    hub.set_writer(&room.code, Some(writer)).unwrap();
     let path = format!("/rooms/{}", room.code);
     let endpoint = format!("{path}/permission-mode");
     let initial = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(initial["full_access_eligible_member_ids"], json!([writer]));
+    assert_eq!(
+        initial["full_access_eligible_member_ids"],
+        json!([writer, other])
+    );
     let (status, error) = api_response(
         &base,
         "POST",
@@ -662,10 +641,9 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
     let detail = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(detail["room"]["permission_mode"], "auto");
     assert_eq!(detail["full_access_session"], false);
-    // Keep unused read_only check meaningful: revoking all writers blocks granting Full access.
-    hub.set_writer(&room.code, Some(read_only)).unwrap();
-    hub.assign_role(read_only, None).unwrap();
-    hub.assign_role(writer, None).unwrap();
+    // With no eligible member left, Full access cannot be granted.
+    hub.remove_member(writer).unwrap();
+    hub.remove_member(other).unwrap();
     let (status, error) = api_response(
         &base,
         "POST",
@@ -709,13 +687,10 @@ async fn requests_without_token_or_from_browser_are_refused() {
 async fn permission_prompt_tool_reads_member_header_over_http() {
     let (base, ct, hub) = start().await;
     let dir = tempfile::tempdir().unwrap();
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
+    let room = plain_room(
+        &hub,
         json!({"name": "Permissions", "folder": dir.path().to_str().unwrap()}),
-    )
-    .await;
+    );
     let code = room["code"].as_str().unwrap().to_string();
     let a = agent(&base).await;
     let (_, key) = member(&hub, &code, "claude_code");
@@ -1036,24 +1011,15 @@ async fn project_files_link_through_the_user_api_without_copying() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_proposed_skill_stays_off_until_user_enables_it() {
     let (base, ct, hub) = start().await;
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
+    let room = plain_room(
+        &hub,
         json!({"name": "Skill proposals", "goal": "Verify proposed skills", "folder": "/tmp/skill-propose"}),
-    )
-    .await;
+    );
     let code = room["code"].as_str().unwrap().to_string();
 
     let a = agent(&base).await;
     let (ia, ka) = member(&hub, &code, "claude_code");
-    api(
-        &base,
-        "POST",
-        &format!("/members/{ia}/role"),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    hub.set_test_labels(ia, &["Code"]).unwrap();
     let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
     let label = detail["members"][0]["label"].as_str().unwrap().to_string();
 
@@ -1145,23 +1111,14 @@ async fn agent_proposed_skill_stays_off_until_user_enables_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_documents_reach_an_agent_and_stay_with_their_revision() {
     let (base, ct, hub) = start().await;
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
+    let room = plain_room(
+        &hub,
         json!({"name": "Skill documents", "goal": "Verify documents", "folder": "/tmp/skill-documents"}),
-    )
-    .await;
+    );
     let code = room["code"].as_str().unwrap().to_string();
     let a = agent(&base).await;
     let (ia, ka) = member(&hub, &code, "claude_code");
-    api(
-        &base,
-        "POST",
-        &format!("/members/{ia}/role"),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    hub.set_test_labels(ia, &["Code"]).unwrap();
 
     let created = api(
         &base,
@@ -1235,23 +1192,14 @@ fn estimated_tokens(text: &str) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_reads_document_pages_from_the_revision_it_loaded() {
     let (base, ct, hub) = start().await;
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
+    let room = plain_room(
+        &hub,
         json!({"name": "Paged documents", "goal": "Verify paging", "folder": "/tmp/skill-pages"}),
-    )
-    .await;
+    );
     let code = room["code"].as_str().unwrap().to_string();
     let a = agent(&base).await;
     let (ia, ka) = member(&hub, &code, "claude_code");
-    api(
-        &base,
-        "POST",
-        &format!("/members/{ia}/role"),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    hub.set_test_labels(ia, &["Code"]).unwrap();
 
     let mut history = String::from("Ghi chú phát hành\n");
     for row in 0..2_300 {

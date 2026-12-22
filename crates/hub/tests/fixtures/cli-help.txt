@@ -1,21 +1,18 @@
 strix: a local meeting room for agents
 
   strix serve                       Run the Hub (default)
-  strix room new [<goal>] [--team] [--folder ...] [--name ...] [--auto]
+  strix room new [<goal>] [--folder ...]
   strix rooms                       List open rooms
-  strix show <code>                   Show members, labels or roles, and handoff proposals
+  strix show <code>                   Show members and labels
   strix tasks <code>                  Show plans and tasks in a label-based room
   strix log <code> [--follow]         Read the room transcript
-  strix say <code> <message>         Post to the room. Mention @role to wake only that role
+  strix say <code> <message>         Post to the room. Mention @agent to wake only that agent
   strix labels                      List available labels
   strix label <member ID> <labels>  Assign comma-separated labels or none
   strix master <code> <member ID>   Select the Master in a label-based room
-  strix role <member-id> <role>      Assign a role. Use quan-sat for observer mode
   strix remove <member ID>      Remove a member
-  strix writer <code> <id|none>       Choose the designated writer (none allows everyone to write)
-  strix approve|decline <id>        Decide a handoff proposal
   strix perms <code>                  List pending agent permission requests
-  strix allow <id> [once|always|role] [--rule <rule>]  Allow once by default. Use role to grant persistent access for that role
+  strix allow <id> [once|always] [--rule <rule>]  Allow once by default. Use always to grant persistent access to the project
   strix deny <id> [reason]           Deny a permission request
   strix env <code> [--refresh]        Show the room folder, Git branch, agents, and PRs
   strix pr <code> <PR number or URL>   Track a PR in the room
