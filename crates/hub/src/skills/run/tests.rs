@@ -3,7 +3,9 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::agents::Provider;
 use crate::permissions::RoomPermissionMode;
-use crate::skills::{SaveOutcome, SkillDraft, SkillScript, SkillScriptInput, SkillScriptMeta};
+use crate::skills::{SaveOutcome, SkillDraft, SkillScriptInput};
+#[cfg(unix)]
+use crate::skills::{SkillScript, SkillScriptMeta};
 
 /// A room whose writer has an active turn and has loaded a skill with one script.
 struct Session {
