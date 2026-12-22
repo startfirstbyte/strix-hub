@@ -17,10 +17,36 @@ export const SKILL_DOCUMENT_NAME_MAX_CHARS = 120;
 /** Allowed reference document file extensions (matches Hub). */
 export const SKILL_DOCUMENT_EXTENSIONS = [".md", ".txt", ".csv", ".json"] as const;
 
-export interface SkillDocumentInput {
+/** Largest single bundled script, in UTF-8 bytes (matches Hub). */
+export const SKILL_SCRIPT_MAX_BYTES = 16 * 1024;
+/** Most bundled scripts allowed in one revision (matches Hub). */
+export const SKILL_REVISION_SCRIPTS_MAX = 5;
+/** Longest script name, in Unicode scalar values after trimming (same rule as documents). */
+export const SKILL_SCRIPT_NAME_MAX_CHARS = SKILL_DOCUMENT_NAME_MAX_CHARS;
+/** Allowed script file extensions (matches Hub). */
+export const SKILL_SCRIPT_EXTENSIONS = [".sh", ".ps1", ".py", ".js", ".mjs", ".cjs"] as const;
+
+/** Programs the Hub can run a script with. Mirrors the Rust interpreter enum. */
+export type ScriptInterpreter = "sh" | "pwsh" | "python" | "node";
+
+/** The interpreter the Hub picks for each allowed script extension. */
+export const SKILL_SCRIPT_INTERPRETERS: Record<(typeof SKILL_SCRIPT_EXTENSIONS)[number], ScriptInterpreter> = {
+  ".sh": "sh",
+  ".ps1": "pwsh",
+  ".py": "python",
+  ".js": "node",
+  ".mjs": "node",
+  ".cjs": "node",
+};
+
+/** A file the user attaches to a skill revision: a reference document or a script. */
+export interface SkillFileInput {
   name: string;
   content: string;
 }
+
+export type SkillDocumentInput = SkillFileInput;
+export type SkillScriptInput = SkillFileInput;
 
 export interface SkillDocumentMeta {
   id: number;
@@ -34,6 +60,18 @@ export interface SkillDocument extends SkillDocumentMeta {
   content: string;
 }
 
+export interface SkillScriptMeta {
+  id: number;
+  name: string;
+  interpreter: ScriptInterpreter;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface SkillScript extends SkillScriptMeta {
+  content: string;
+}
+
 export interface SkillDraft {
   name: string;
   /** The "When to use" text agents read to decide whether the skill fits. */
@@ -41,6 +79,8 @@ export interface SkillDraft {
   instructions: string;
   /** Full document set to store on the revision; omitting it removes documents on save. */
   documents?: SkillDocumentInput[];
+  /** Full script set to store on the revision; omitting it removes scripts on save. */
+  scripts?: SkillScriptInput[];
 }
 
 export interface SkillSummary {
@@ -59,11 +99,14 @@ export interface SkillSummary {
   proposed_by: string | null;
   /** Number of reference documents attached to this revision. */
   document_count: number;
+  /** Number of scripts bundled with this revision. */
+  script_count: number;
 }
 
 export interface SkillDetail extends SkillSummary {
   instructions: string;
   documents: SkillDocumentMeta[];
+  scripts: SkillScriptMeta[];
   /** When the skill was first created, in Unix seconds. */
   created_at: number;
 }
@@ -73,6 +116,7 @@ export interface SkillFieldErrors {
   description?: string;
   instructions?: string;
   documents?: string[];
+  scripts?: string[];
 }
 
 export type SaveOutcome =
@@ -88,6 +132,8 @@ export const skillsApi = {
     call<SkillDetail>("GET", `/skills/${id}/revisions/${revision}`),
   skillDocument: (id: number, revision: number, documentId: number) =>
     call<SkillDocument>("GET", `/skills/${id}/revisions/${revision}/documents/${documentId}`),
+  skillScript: (id: number, revision: number, scriptId: number) =>
+    call<SkillScript>("GET", `/skills/${id}/revisions/${revision}/scripts/${scriptId}`),
   createSkill: (draft: SkillDraft) => call<SaveOutcome>("POST", "/skills", draft),
   editSkill: (id: number, draft: SkillDraft, baseRevisionId: number) =>
     call<SaveOutcome>("POST", `/skills/${id}`, {
@@ -95,6 +141,7 @@ export const skillsApi = {
       description: draft.description,
       instructions: draft.instructions,
       ...(draft.documents !== undefined ? { documents: draft.documents } : {}),
+      ...(draft.scripts !== undefined ? { scripts: draft.scripts } : {}),
       base_revision_id: baseRevisionId,
     }),
   archiveSkill: (id: number) => call<SkillSummary>("POST", `/skills/${id}/archive`, {}),

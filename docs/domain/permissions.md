@@ -60,6 +60,10 @@ When Claude reports a Manual edit denial in its final result, a user denies a Cl
 
 After 24 actions, isolated Antigravity receives the last result and one chance to answer. If it requests another action, Strix skips that action and reports the turn as blocked.
 
+## Skill Scripts
+
+A script bundled in a skill revision runs only through `hub_skill_run`, never through the provider's shell. The Hub reads the script from the revision the agent loaded in the turn, checks its SHA-256, and shows a card with the skill, revision, script, interpreter, hash, program, project directory, and the whole script. The card appears in every room permission mode, Full access included, and grants one run without a saved rule. After Allow once, the Hub checks the turn, access, script, and hash again, writes the bytes to a new temporary folder, checks them on disk, and runs the interpreter in the project directory as the desktop user with a two-minute limit. The provider sandbox does not apply. Read-only turns are refused. A room event records each run and its exit status. [Skills library decisions](../design/decisions.md#skills-library).
+
 ## Antigravity Auto and interrupted commands
 
 An Antigravity command error alone cannot establish who denied access. A Strix denial ends the operation. A grant wakes the agent for a later turn and cannot override provider policy. Standard Antigravity rules apply by executable name in machine-wide settings. Never put credentials in a permission request.

@@ -1,17 +1,74 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { hub, type MessageSkill, type SkillDocumentMeta } from "../../../lib/api";
+import type { MessageSkill } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { useStickyError } from "../../../stores/hubQueries";
 import { skillRevisionOptions } from "../../../stores/libraryQueries";
-import DocumentPreviewModal from "./DocumentPreviewModal";
-import { extensionOf, formatDocSize } from "./documents";
+import { DOCUMENT_KIND, formatFileSize, SCRIPT_KIND, type FileKind, type FileMeta } from "./draftFiles";
+import FilePreviewModal from "./FilePreviewModal";
 
-interface RevisionDocPreview {
-  doc: SkillDocumentMeta;
+interface RevisionFilePreview {
+  kind: FileKind;
+  file: FileMeta;
   content: string | null;
   loading: boolean;
   error: string | null;
+}
+
+/** Read-only list of the files one revision kept; a click opens a preview. */
+function RevisionFilesSection({
+  kind,
+  title,
+  ariaLabel,
+  files,
+  delivered,
+  onOpen,
+}: {
+  kind: FileKind;
+  title: string;
+  ariaLabel: string;
+  files: readonly FileMeta[];
+  /** Names of the files the reply received; null when the reply did not track them. */
+  delivered: ReadonlySet<string> | null;
+  onOpen: (kind: FileKind, file: FileMeta) => void;
+}) {
+  return (
+    <section className="doc-section" aria-label={ariaLabel}>
+      <div className="doc-section-head">
+        <div className="doc-section-title">
+          <h3 className="label">{title}</h3>
+          <span className="doc-counter">
+            {files.length} {files.length === 1 ? kind.noun : `${kind.noun}s`}
+          </span>
+        </div>
+        <span className="muted xs">Read-only</span>
+      </div>
+      {files.length === 0 ? (
+        <span className="field-help">This revision has no {title.toLowerCase()}.</span>
+      ) : (
+        <ul className="doc-list">
+          {files.map((file) => (
+            <li key={file.id} className="doc-row is-readonly">
+              <button
+                type="button"
+                className="doc-row-main"
+                aria-label={`Preview ${file.name}`}
+                onClick={() => onOpen(kind, file)}
+              >
+                <span className="doc-icon" aria-hidden="true">
+                  {Icon.file(15)}
+                </span>
+                <span className="doc-name cut grow">{file.name}</span>
+                {delivered?.has(file.name) && <span className="doc-badge is-new">Delivered</span>}
+                <span className="doc-type">{kind.typeLabel(file.name)}</span>
+                <span className="doc-size">{formatFileSize(file.size_bytes)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 /** Read-only viewer for the exact skill revision and documents a reply used. */
@@ -25,10 +82,11 @@ export default function SkillRevisionModal({
   const opts = skillRevisionOptions(skill.skill_id, skill.revision);
   const query = useQuery(opts);
   const loadError = useStickyError(opts.queryKey, query.error, query.data !== undefined);
-  const [preview, setPreview] = useState<RevisionDocPreview | null>(null);
+  const [preview, setPreview] = useState<RevisionFilePreview | null>(null);
   const previewReqRef = useRef(0);
   const aliveRef = useRef(true);
-  const cacheRef = useRef<Map<number, string>>(new Map());
+  /** Loaded contents by kind and file id, since a document and a script can share an id. */
+  const cacheRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     aliveRef.current = true;
@@ -46,28 +104,29 @@ export default function SkillRevisionModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose, preview]);
 
-  function openDocument(doc: SkillDocumentMeta) {
-    const cached = cacheRef.current.get(doc.id);
+  function openFile(kind: FileKind, file: FileMeta) {
+    const cacheKey = `${kind.noun}-${file.id}`;
+    const cached = cacheRef.current.get(cacheKey);
     if (cached !== undefined) {
-      setPreview({ doc, content: cached, loading: false, error: null });
+      setPreview({ kind, file, content: cached, loading: false, error: null });
       return;
     }
     const reqId = ++previewReqRef.current;
-    setPreview({ doc, content: null, loading: true, error: null });
-    void hub
-      .skillDocument(skill.skill_id, skill.revision, doc.id)
+    setPreview({ kind, file, content: null, loading: true, error: null });
+    void kind
+      .load(skill.skill_id, skill.revision, file.id)
       .then((loaded) => {
-        cacheRef.current.set(doc.id, loaded.content);
+        cacheRef.current.set(cacheKey, loaded.content);
         if (!aliveRef.current || previewReqRef.current !== reqId) return;
-        setPreview({ doc, content: loaded.content, loading: false, error: null });
+        setPreview({ kind, file, content: loaded.content, loading: false, error: null });
       })
       .catch((error: unknown) => {
         if (!aliveRef.current || previewReqRef.current !== reqId) return;
-        setPreview({ doc, content: null, loading: false, error: String(error) });
+        setPreview({ kind, file, content: null, loading: false, error: String(error) });
       });
   }
 
-  const deliveredSet = new Set(skill.documents ?? []);
+  const deliveredDocuments = new Set(skill.documents ?? []);
   const detail = query.data;
   const loading = query.isPending && !loadError;
   const failed = loadError !== null && detail === undefined;
@@ -121,46 +180,23 @@ export default function SkillRevisionModal({
                   <pre className="doc-preview-code">{detail.instructions}</pre>
                 </div>
 
-                <section className="doc-section" aria-label="Revision reference documents">
-                  <div className="doc-section-head">
-                    <div className="doc-section-title">
-                      <h3 className="label">Reference documents</h3>
-                      <span className="doc-counter">
-                        {detail.documents.length}{" "}
-                        {detail.documents.length === 1 ? "document" : "documents"}
-                      </span>
-                    </div>
-                    <span className="muted xs">Read-only</span>
-                  </div>
-                  {detail.documents.length === 0 ? (
-                    <span className="field-help">This revision has no reference documents.</span>
-                  ) : (
-                    <ul className="doc-list">
-                      {detail.documents.map((doc) => {
-                        const delivered = deliveredSet.has(doc.name);
-                        const ext = extensionOf(doc.name) || "text";
-                        return (
-                          <li key={doc.id} className="doc-row is-readonly">
-                            <button
-                              type="button"
-                              className="doc-row-main"
-                              aria-label={`Preview ${doc.name}`}
-                              onClick={() => openDocument(doc)}
-                            >
-                              <span className="doc-icon" aria-hidden="true">
-                                {Icon.file(15)}
-                              </span>
-                              <span className="doc-name cut grow">{doc.name}</span>
-                              {delivered && <span className="doc-badge is-new">Delivered</span>}
-                              <span className="doc-type">{ext}</span>
-                              <span className="doc-size">{formatDocSize(doc.size_bytes)}</span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </section>
+                <RevisionFilesSection
+                  kind={DOCUMENT_KIND}
+                  title="Reference documents"
+                  ariaLabel="Revision reference documents"
+                  files={detail.documents}
+                  delivered={deliveredDocuments}
+                  onOpen={openFile}
+                />
+
+                <RevisionFilesSection
+                  kind={SCRIPT_KIND}
+                  title="Scripts"
+                  ariaLabel="Revision scripts"
+                  files={detail.scripts}
+                  delivered={null}
+                  onOpen={openFile}
+                />
               </>
             )}
           </div>
@@ -175,15 +211,17 @@ export default function SkillRevisionModal({
       </div>
 
       {preview && (
-        <DocumentPreviewModal
-          name={preview.doc.name}
+        <FilePreviewModal
+          noun={preview.kind.noun}
+          name={preview.file.name}
+          typeLabel={preview.kind.typeLabel(preview.file.name)}
           revisionLabel={`Revision ${skill.revision}`}
           skillName={displayName}
-          sizeBytes={preview.doc.size_bytes}
+          sizeBytes={preview.file.size_bytes}
           content={preview.content}
           loading={preview.loading}
           error={preview.error}
-          onRetry={() => openDocument(preview.doc)}
+          onRetry={() => openFile(preview.kind, preview.file)}
           onClose={() => {
             previewReqRef.current += 1;
             setPreview(null);

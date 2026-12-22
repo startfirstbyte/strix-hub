@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-22
+
+- Record how a skill revision [carries scripts](design/decisions.md#skills-library) and how [`hub_skill_run`](domain/permissions.md#skill-scripts) asks before every run and checks each script's SHA-256 (#46).
+
 ## 2026-12-21
 
 - Record how a skill revision [carries reference documents](design/decisions.md#skills-library) and how agents read them (#45).
