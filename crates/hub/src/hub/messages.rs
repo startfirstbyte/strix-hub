@@ -76,9 +76,6 @@ impl Hub {
 
     pub fn post_agent(&self, key: &str, body: &str, reply_to: Option<i64>) -> Result<String> {
         let m = self.member(key)?;
-        if m.observer {
-            bail!("Observers cannot post to the room");
-        }
         let tokens = text::estimate_tokens(body);
         if tokens > MAX_MESSAGE_TOKENS {
             bail!(
@@ -371,12 +368,9 @@ fn post_routed(
     };
     let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, None)?;
     let members = room_members(conn, room_id)?;
-    let has_master = members.iter().any(|m| m.master && !m.observer);
+    let has_master = members.iter().any(|m| m.master);
     let fallback_to_master = sender.is_none()
-        && (mentions.is_empty()
-            || !members
-                .iter()
-                .any(|rm| !rm.observer && mentioned(&mentions, rm)));
+        && (mentions.is_empty() || !members.iter().any(|rm| mentioned(&mentions, rm)));
     let woken = deliver(
         conn,
         room_id,
@@ -431,7 +425,7 @@ pub(crate) fn insert_message(
 }
 
 /// Insert the message into each room member's inbox except the sender's. `wake` decides who is
-/// woken. An observer is never woken.
+/// woken.
 pub(crate) fn deliver(
     conn: &Connection,
     room_id: i64,
@@ -444,7 +438,7 @@ pub(crate) fn deliver(
         if Some(rm.id) == sender {
             continue;
         }
-        let wake = !rm.observer && wake(&rm);
+        let wake = wake(&rm);
         conn.execute(
             "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, ?3)",
             params![rm.id, msg_id, wake as i64],

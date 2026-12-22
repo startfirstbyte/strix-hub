@@ -34,7 +34,7 @@ fn isolated_review_requires_the_native_cli_and_powershell_with_a_profile() {
 #[tokio::test]
 async fn isolated_context_respects_room_and_turn_boundaries() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Context", dir.path().to_str(), "review")
         .unwrap();
@@ -97,10 +97,7 @@ async fn isolated_read_only_can_discover_and_read_files_without_writing() {
     fs::create_dir(root.join("src")).unwrap();
     fs::create_dir(root.join(".git")).unwrap();
     fs::write(root.join("src/ui.txt"), "original").unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Read only", root.to_str(), "review")
         .unwrap();
@@ -170,7 +167,7 @@ async fn isolated_read_only_can_discover_and_read_files_without_writing() {
 async fn task_actions_use_the_active_members_authority() {
     use crate::hub::NewRoomProvider;
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let labels = hub.list_labels().unwrap();
     let provider = |name: &str, label: &str, master| NewRoomProvider {
         provider: name.into(),
@@ -249,7 +246,7 @@ async fn task_actions_use_the_active_members_authority() {
 #[tokio::test]
 async fn isolated_writes_validate_text_and_create_parents_only_after_approval() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Files", dir.path().to_str(), "review")
         .unwrap();
@@ -338,7 +335,7 @@ async fn review_regression_isolated_auto_delete_is_declined() {
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("note.txt");
     fs::write(&file, "original").unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -365,10 +362,7 @@ async fn edits_obey_the_live_card_and_writer_policy() {
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("note.txt");
     fs::write(&file, "original").unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -452,10 +446,7 @@ async fn edits_obey_the_live_card_and_writer_policy() {
 async fn commands_wait_for_one_decision_before_execution() {
     let project = tempfile::tempdir().unwrap();
     let marker = project.path().join("marker.txt");
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -521,10 +512,7 @@ async fn commands_wait_for_one_decision_before_execution() {
 async fn isolated_acp_live() {
     use crate::agents::{AgentEngine, run_agent_turn};
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -674,7 +662,7 @@ async fn isolated_commands_reject_control_characters_without_echoing_input() {
 }
 
 fn manual_review_job(folder: &Path) -> (Hub, AgentJob, String) {
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", folder.to_str(), "review")
         .unwrap();
@@ -737,7 +725,7 @@ async fn isolated_actions_log_access_lost_after_approval() {
 #[tokio::test]
 async fn isolated_digest_action_uses_room_authority_without_an_approval_request() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Decisions", dir.path().to_str(), "review")
         .unwrap();
@@ -773,22 +761,12 @@ async fn isolated_digest_action_uses_room_authority_without_an_approval_request(
         })
         .unwrap();
     assert_eq!(requests, 0);
-
-    hub.conn()
-        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [member_id])
-        .unwrap();
-    assert!(digest_action_hint(&hub.member(&job.key).unwrap()).is_empty());
-    let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request()).await.unwrap()
-    else {
-        panic!("Expected a digest update error");
-    };
-    assert!(response.contains("Observers cannot update room decisions"));
 }
 
 #[tokio::test]
 async fn isolated_handoff_action_saves_without_an_approval_request() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", dir.path().to_str(), "review")
         .unwrap();
@@ -827,7 +805,7 @@ async fn isolated_handoff_action_saves_without_an_approval_request() {
 #[tokio::test]
 async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();
@@ -910,7 +888,7 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
 #[tokio::test]
 async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();
@@ -956,7 +934,7 @@ async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_tu
 #[tokio::test]
 async fn isolated_skill_document_action_reads_pages_in_a_read_only_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Skills", dir.path().to_str(), "review")
         .unwrap();

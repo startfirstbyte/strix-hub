@@ -41,11 +41,19 @@ impl Gate for MockGate {
             Some("reject") => GateResult::Reject("Mock check rejected completion".into()),
             Some("user") if context.user_approved => GateResult::Pass,
             Some("user") => GateResult::Wait(WaitFor::User, "Mock check needs a decision".into()),
-            Some("step") if context.step_is_done(params["step"].as_str().unwrap())? => {
-                GateResult::Pass
-            }
             Some("step") => {
-                GateResult::Wait(WaitFor::User, "Mock check needs the other step".into())
+                let done: bool = context.queries().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks peer JOIN tasks current USING(plan_id)
+                      WHERE current.id = ?1 AND peer.step_id = ?2 AND peer.status = 'done'
+                        AND NOT EXISTS (SELECT 1 FROM temp.pending_results r WHERE r.task_id = peer.id))",
+                    params![context.task_id, params["step"].as_str().unwrap()],
+                    |row| row.get(0),
+                )?;
+                if done {
+                    GateResult::Pass
+                } else {
+                    GateResult::Wait(WaitFor::User, "Mock check needs the other step".into())
+                }
             }
             Some("peer") => GateResult::Wait(
                 WaitFor::Provider {
@@ -88,10 +96,7 @@ fn build_profile(id: &str, input: &str, output: &str) -> HarnessProfile {
 }
 
 fn test_room() -> (Hub, String, String) {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let label_ids = hub
         .list_labels()
         .unwrap()

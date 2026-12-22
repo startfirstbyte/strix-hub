@@ -37,9 +37,6 @@ impl Member {
         if !self.is_master {
             bail!("Only the Master can update room decisions");
         }
-        if self.observer {
-            bail!("Observers cannot update room decisions");
-        }
         Ok(())
     }
 }

@@ -197,7 +197,7 @@ impl Hub {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let n = tx.execute(
-            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL
              WHERE id = ?1 AND status != 'removed'",
             [member_id],
         )?;
@@ -242,7 +242,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
         })?;
     let session = Provider::restart_session(&app);
     let n = conn.execute(
-        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL
          WHERE id = ?1 AND launched_by_hub = 1",
         [member_id],
     )?;

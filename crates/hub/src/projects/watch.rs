@@ -359,7 +359,7 @@ impl Hub {
         let members: Vec<Value> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, m.status, m.folder, m.git_branch, m.app, m.slept_at IS NOT NULL FROM members m
+                "SELECT m.id, m.label, m.status, m.folder, m.git_branch, m.app FROM members m
                  WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
             stmt.query_map([rid], |r| {
@@ -370,17 +370,13 @@ impl Hub {
                     "folder": r.get::<_, Option<String>>(3)?,
                     "branch": r.get::<_, Option<String>>(4)?,
                     "app": r.get::<_, String>(5)?,
-                    "asleep": r.get::<_, bool>(6)?,
                 }))
             })?
             .collect::<Result<_, _>>()?
         };
         let connected = members
             .iter()
-            .filter(|m| {
-                // The sleeper window was told to close: not counting as being connected.
-                m["asleep"] != true && matches!(m["status"].as_str(), Some("waiting" | "working"))
-            })
+            .filter(|m| matches!(m["status"].as_str(), Some("waiting" | "working")))
             .count();
         Ok(json!({
             "room": info.code,
@@ -681,10 +677,7 @@ mod tests {
 
     #[test]
     fn kit_lint_reports_only_changed_artboards_once() {
-        let hub = Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        );
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let dir = tempfile::tempdir().unwrap();
         let c = dir.path().join(".strix/canvas");
         std::fs::create_dir_all(c.join("home")).unwrap();
@@ -783,10 +776,7 @@ mod tests {
                 .lines()
                 .count()
         };
-        let hub = Arc::new(Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let room = hub
             .create_room("", "Watch", Some(project.to_str().unwrap()), "review")
             .unwrap();
@@ -843,10 +833,7 @@ mod tests {
 
     #[test]
     fn environment_lists_the_members_still_in_the_room() {
-        let hub = Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        );
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let room = hub.create_room("", "Work", None, "review").unwrap();
         hub.conn()
             .execute(

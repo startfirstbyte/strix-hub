@@ -3,23 +3,11 @@ PRAGMA synchronous  = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
--- AI apps connected to MCP through the Connections screen
-CREATE TABLE app_connections (
-  app           TEXT PRIMARY KEY CHECK (app IN ('claude_code','claude_desktop','antigravity')),
-  config_path   TEXT NOT NULL,              -- MCP configuration file updated by the Hub
-  backup_path   TEXT,                       -- Backup taken before updating the configuration
-  enabled_at    INTEGER,
-  first_seen_at INTEGER                     -- First time the app contacted the Hub
-);
-
 -- Each project corresponds to a local folder
 CREATE TABLE projects (
   id          INTEGER PRIMARY KEY,
   name        TEXT NOT NULL,
   folder      TEXT NOT NULL UNIQUE,         -- C:\Users\...\api-server
-  collapsed   INTEGER NOT NULL DEFAULT 0,   -- Whether the project is collapsed in the sidebar
-  memory_file_hash  TEXT,                   -- Legacy project memory field
-  memory_version INTEGER NOT NULL DEFAULT 0, -- Legacy project memory field
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -29,18 +17,11 @@ CREATE TABLE rooms (
   project_id  INTEGER REFERENCES projects(id) ON DELETE SET NULL,
   name        TEXT NOT NULL,
   goal        TEXT NOT NULL DEFAULT '',
-  max_members INTEGER,                      -- NULL = no member limit
   mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
   permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits')),
-  plan_follow_up_required INTEGER NOT NULL DEFAULT 0 CHECK (plan_follow_up_required IN (0,1)), -- Legacy Plan mode field
   status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
-  closed_at   INTEGER,                      -- Used by the closed-room retention setting
   pinned      INTEGER NOT NULL DEFAULT 0,
   last_opened_at INTEGER,                   -- Used by the Recent section
-  summary     TEXT NOT NULL DEFAULT '',     -- Legacy summary written by the former secretary
-  summary_upto_msg_id INTEGER,              -- Legacy summary field
-  summary_version INTEGER NOT NULL DEFAULT 0,  -- Legacy summary field
-  secretary_member_id INTEGER,              -- Legacy secretary member ID
   turn_limit_per_hour INTEGER NOT NULL DEFAULT 30, -- The Hub pauses and asks the user when this limit is exceeded
   master_member_id INTEGER,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
@@ -57,9 +38,7 @@ CREATE TABLE members (
   model       TEXT,                         -- Model reported by the agent
   folder      TEXT,                         -- Working directory of the session
   session_key TEXT NOT NULL,                -- Identifies a returning member by app, folder, and session
-  observer    INTEGER NOT NULL DEFAULT 0,   -- Read-only observer
   launched_by_hub INTEGER NOT NULL DEFAULT 0,
-  wake_mode   TEXT NOT NULL DEFAULT 'resume' CHECK (wake_mode IN ('resume','listen')),
   cli_session_id TEXT,                      -- CLI session ID for resume, for example claude -p --resume
   pid         INTEGER,                      -- Process run by the Hub for the current turn, if any
   status      TEXT NOT NULL DEFAULT 'waiting_role'
@@ -67,20 +46,13 @@ CREATE TABLE members (
   last_seen_at INTEGER,
   read_upto_msg_id INTEGER,                 -- Last message read by the member
   summary_seen_version INTEGER NOT NULL DEFAULT 0, -- -1 = send the full context bundle on the next read
-  memory_seen_version  INTEGER NOT NULL DEFAULT 0, -- Legacy project memory field
-  turn_window_at INTEGER,                   -- Start of the turn-counting window
-  turns_in_window INTEGER NOT NULL DEFAULT 0,
   session_tokens INTEGER NOT NULL DEFAULT 0, -- Estimated usage. Start a new session when the threshold is exceeded.
   session_context_window INTEGER,            -- Measured context window for the session
   wake_after  INTEGER,                      -- Wait until this time to wake the agent and batch pending messages
   git_branch  TEXT,                         -- Git branch in the session worktree, detected by the Hub
   effort      TEXT,                         -- Effort selected when Strix launched the agent
   wake_error  TEXT,                         -- Most recent turn failure for a Strix-launched agent. NULL if the latest turn succeeded.
-  wake_error_at INTEGER,
   quota_until INTEGER,                      -- Provider-reported reset in Unix seconds
-  idle_since  INTEGER,                      -- Legacy terminal-window session field
-  slept_at    INTEGER,                      -- Legacy terminal-window session field
-  joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (room_id, session_key)
 );
 CREATE INDEX idx_members_room ON members(room_id, status);
@@ -339,8 +311,7 @@ CREATE INDEX idx_permrules_project ON permission_rules(project_id, provider);
 -- The Hub creates a token at install time and writes it to connected apps' MCP configuration
 CREATE TABLE settings (
   key   TEXT PRIMARY KEY,                   -- 'local_token_hash', 'port', 'danger_patterns',
-                                            -- 'context_budget_tokens' (8000), 'closed_room_retention_days' (NULL = off),
-                                            -- 'approval_retention_days' (90), 'log_retention_days' (14), 'last_vacuum_at'
+                                            -- 'context_budget_tokens' (8000), 'approval_retention_days' (90)
   value TEXT NOT NULL
 );
 

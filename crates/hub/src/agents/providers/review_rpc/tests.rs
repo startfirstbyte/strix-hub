@@ -11,10 +11,7 @@ fn begin_user_turn(hub: &Hub, member: i64) {
 
 #[tokio::test]
 async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     #[cfg(windows)]
     let mut command = {
         let mut command = crate::agents::command(Path::new("cmd.exe"));
@@ -47,10 +44,7 @@ async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
 #[tokio::test]
 async fn provider_exit_expires_a_pending_approval() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -122,10 +116,7 @@ async fn provider_exit_expires_a_pending_approval() {
 #[tokio::test]
 async fn isolated_requests_are_bound_to_the_active_session() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -272,10 +263,7 @@ async fn isolated_requests_are_bound_to_the_active_session() {
 #[tokio::test]
 async fn restart_during_isolated_session_setup_preserves_the_reset() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -326,10 +314,7 @@ async fn restart_during_isolated_session_setup_preserves_the_reset() {
 #[tokio::test]
 async fn a_disconnected_isolated_worker_leaves_its_first_briefing_pending() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -455,10 +440,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("note.txt");
     std::fs::write(&file, "original").unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_labels_room(
             project.path().to_str().unwrap(),

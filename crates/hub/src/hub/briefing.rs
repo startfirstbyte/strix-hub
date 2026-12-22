@@ -352,7 +352,7 @@ fn briefing(
     }
 
     let handoff_id = append_session_handoff(conn, m, &mut out, &mut budget)?;
-    let skill_tokens = append_skill_list(conn, m, &mut out)?;
+    let skill_tokens = append_skill_list(conn, &mut out)?;
     budget = budget
         .saturating_sub(skill_tokens)
         .max(message_floor.min(budget));

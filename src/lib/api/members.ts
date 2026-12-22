@@ -12,7 +12,6 @@ export interface Member {
   label: string;
   app: string;
   status: string;
-  observer: boolean;
   launched: boolean;
   model: string | null;
   effort: string | null;
@@ -20,8 +19,6 @@ export interface Member {
   wake_error: string | null;
   /** Holds a label that writes code: the only kind of agent that edits project files. */
   writer: boolean;
-  /** The window has stopped listening because there's been no work for a long time: sleeping, trusted. */
-  asleep: boolean;
   /** Playing the role of the Master: the lead speaking to the user, one person per room. */
   master: boolean;
   /** Labels assigned to this member in a label-based room. */

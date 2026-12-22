@@ -61,10 +61,7 @@ Where should the change apply?
     strix::runner::write_mcp_config(&mcp, 7777, "tok").unwrap();
 
     let database = dir.path().join("strix.db");
-    let hub = Arc::new(Hub::new(
-        db::open(&database).unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open(&database).unwrap()));
     let room = hub
         .create_room("", "Work", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();

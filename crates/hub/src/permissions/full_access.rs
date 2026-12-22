@@ -157,7 +157,7 @@ fn eligible_writers(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
         "SELECT m.id
          FROM members m JOIN rooms r ON r.id = m.room_id
          WHERE r.id = ?1 AND r.status = 'open'
-           AND m.launched_by_hub = 1 AND m.observer = 0 AND m.status <> 'removed'
+           AND m.launched_by_hub = 1 AND m.status <> 'removed'
            AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
          ORDER BY m.id",
     )?;

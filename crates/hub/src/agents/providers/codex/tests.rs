@@ -158,10 +158,7 @@ use crate::{
 use tokio_util::sync::CancellationToken;
 
 fn fixture(dir: &Path) -> (Hub, AgentJob, AgentEngine) {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Codex", Some(dir.to_str().unwrap()), "review")
         .unwrap();

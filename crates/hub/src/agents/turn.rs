@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn first_turn_saves_the_window_when_it_also_sets_a_session_id() {
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let folder = tempfile::tempdir().unwrap();
         let room = hub
             .create_room("", "Work", folder.path().to_str(), "review")
@@ -346,7 +346,7 @@ mod tests {
         use crate::text::estimate_tokens;
         use std::time::Duration;
 
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let folder = tempfile::tempdir().unwrap();
         let room = hub
             .create_room("", "Work", folder.path().to_str(), "review")

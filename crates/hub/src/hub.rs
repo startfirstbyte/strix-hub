@@ -76,7 +76,6 @@ pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
-    _base_url: String,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
@@ -165,7 +164,6 @@ pub(crate) struct Member {
     pub(crate) room_id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
-    pub(crate) observer: bool,
     pub(crate) read_upto: Option<i64>,
     pub(crate) key: String,
     pub(crate) status: String,
@@ -313,7 +311,6 @@ pub struct MemberView {
     pub(crate) label: String,
     pub(crate) app: String,
     pub status: String,
-    pub(crate) observer: bool,
     /// The Strix will open and run this agent on its own.
     pub launched: bool,
     pub(crate) model: Option<String>,
@@ -322,8 +319,6 @@ pub struct MemberView {
     pub wake_error: Option<String>,
     /// The only one who recorded the room.
     pub(crate) writer: bool,
-    /// The window has stopped listening because there's been no work for a long time: sleeping, trusted.
-    pub(crate) asleep: bool,
     /// Playing the Master.
     pub(crate) master: bool,
     /// The tag is attached to the member (in the labeling room).
@@ -336,11 +331,10 @@ pub struct MemberView {
 type MemberRow = (MemberView, Option<i64>);
 
 impl Hub {
-    pub fn new(conn: Connection, base_url: impl Into<String>) -> Self {
+    pub fn new(conn: Connection) -> Self {
         Self {
             db: Mutex::new(conn),
             wakers: Mutex::new(HashMap::new()),
-            _base_url: base_url.into(),
             canvas: Mutex::new(HashMap::new()),
             canvas_files: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),

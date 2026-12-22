@@ -524,10 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn transcript_tools_measure_only_successful_results() {
-        let hub = Arc::new(Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://localhost",
-        ));
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let room = hub.create_room("", "Session", None, "auto").unwrap();
         let (id, key) = hub.add_test_member(&room.code, "antigravity").unwrap();
         let message_id = hub.post_user(&room.code, "Measure this reply.").unwrap();

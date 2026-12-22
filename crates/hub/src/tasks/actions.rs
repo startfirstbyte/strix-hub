@@ -27,7 +27,7 @@ fn find_target_provider(
         for name in &mentions {
             if let Some(rm) = members
                 .iter()
-                .find(|rm| rm.id != owner_id && !rm.observer && text::same_name(name, &rm.label))
+                .find(|rm| rm.id != owner_id && text::same_name(name, &rm.label))
             {
                 return Some(rm.label.clone());
             }

@@ -13,7 +13,7 @@ use crate::{
 };
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 /// Default input: no stops, no errors, no waiting for permissions, no updates to the MCP, no answers.
@@ -3177,11 +3177,15 @@ fn quota_handoff_without_an_available_replacement_dispatches_at_reset() {
     for other_member in ["unavailable", "out of quota"] {
         let h = hub();
         let (room, master, worker, worker_key) = assigned_worker(&h, "Design");
-        h.conn().execute(
-            "UPDATE members SET observer = (?2 = 'unavailable'), quota_until = unixepoch() + 7200
-             WHERE id = ?1",
-            params![master, other_member],
-        ).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE members
+                 SET status = CASE WHEN ?2 = 'unavailable' THEN 'removed' ELSE status END,
+                     quota_until = unixepoch() + 7200
+                 WHERE id = ?1",
+                params![master, other_member],
+            )
+            .unwrap();
         let turn = begin_assigned_task(&h, worker, 1);
         h.read(&worker_key).unwrap();
         h.settle_task_turn(
@@ -3390,8 +3394,22 @@ fn quota_wait_without_a_replacement_is_reported_once() {
         let h = hub();
         let (room, master, worker, _) = assigned_worker(&h, "Design");
         h.conn()
-            .execute("UPDATE members SET observer = 1 WHERE id = ?1", [master])
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [master],
+            )
             .unwrap();
+        let assignment = h
+            .messages(&room, 0)
+            .unwrap()
+            .into_iter()
+            .find(|msg| msg.task_id == Some(1))
+            .unwrap();
+        assert!(
+            assignment.body.starts_with("Task #1 for @Codex (Design):"),
+            "{}",
+            assignment.body
+        );
         exhaust_task_quota(&h, worker, 1, error);
         // Without a known reset the Hub retries once before it gives up.
         if !error.contains("Resets") {
@@ -3409,6 +3427,65 @@ fn quota_wait_without_a_replacement_is_reported_once() {
         assert_eq!(notices.len(), 1, "{error}");
         assert!(notices[0].body.contains(expected), "{}", notices[0].body);
         assert_eq!(task_status(&h, 1), "todo");
+    }
+}
+
+#[test]
+fn quota_wait_deduplicates_for_both_new_and_legacy_assignment_messages() {
+    for legacy_text in [false, true] {
+        let h = hub();
+        let (room, master, worker, _) = assigned_worker(&h, "Design");
+        h.conn()
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [master],
+            )
+            .unwrap();
+        if legacy_text {
+            h.conn()
+                .execute(
+                    "UPDATE messages SET body = 'Task #1 cho @Codex (Design): Work'
+                     WHERE task_id = 1 AND kind = 'event'",
+                    [],
+                )
+                .unwrap();
+        }
+        exhaust_task_quota(&h, worker, 1, "Quota exceeded. Resets in 1 hour");
+        h.dispatch_for_test(&room);
+        h.dispatch_for_test(&room);
+
+        let count_notices = || {
+            h.messages(&room, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|msg| msg.body.starts_with("Task #1 is waiting for quota:"))
+                .count()
+        };
+        assert_eq!(count_notices(), 1, "legacy_text={legacy_text}");
+
+        // A new assignment event resets deduplication so a later quota wait notifies once again.
+        let room_id: i64 = h
+            .conn()
+            .query_row("SELECT id FROM rooms WHERE code = ?1", [&room], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        h.conn()
+            .execute(
+                "INSERT INTO messages(room_id, kind, body, task_id) VALUES (?1, 'event', ?2, 1)",
+                params![
+                    room_id,
+                    if legacy_text {
+                        "Task #1 cho @Codex (Design): Retry"
+                    } else {
+                        "Task #1 for @Codex (Design): Retry"
+                    }
+                ],
+            )
+            .unwrap();
+        h.dispatch_for_test(&room);
+        h.dispatch_for_test(&room);
+        assert_eq!(count_notices(), 2, "legacy_text={legacy_text}");
     }
 }
 
@@ -3679,7 +3756,7 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("harness.db");
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     let (code, _, master, _, worker) = setup_room(&h);
     let profile = harness_profile(json!([
         {"id": "peer", "label": "Planning", "instructions": "Peer work"},
@@ -3695,7 +3772,7 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
 
     drop(h);
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     h.reset_interrupted_tasks().unwrap();
     assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
     h.update_task(&master, 1, "done", None, None).unwrap();

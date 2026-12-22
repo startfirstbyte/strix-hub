@@ -2,7 +2,7 @@ use super::*;
 use crate::db;
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 fn join(h: &Hub, code: &str, app: &str) -> String {
@@ -207,15 +207,8 @@ fn turn_reply_is_skipped_capped_and_muted() {
     h.post_turn_reply(m, &turn, "Waiting.").unwrap().unwrap();
     assert_eq!(last_body(&h, &code), "Waiting.");
 
-    // Just observing, or leaving the room: no post.
+    // Leaving the room: no post.
     let turn = h.turn_start(c).unwrap();
-    h.conn()
-        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [c])
-        .unwrap();
-    assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
-    h.conn()
-        .execute("UPDATE members SET observer = 0 WHERE id = ?1", [c])
-        .unwrap();
     h.remove_member(c).unwrap();
     assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
 }
@@ -460,7 +453,7 @@ fn turn_reply_links_prs() {
 
 #[test]
 fn pin_and_recent_order() {
-    let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://x");
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let a = h.create_room("a", "", None, "review").unwrap().code;
     let b = h.create_room("b", "", None, "review").unwrap().code;
     let c = h.create_room("c", "", None, "review").unwrap().code;
@@ -630,7 +623,7 @@ fn resume_keeps_the_old_session() {
     assert!(session.is_some());
     h.conn()
         .execute(
-            "UPDATE members SET wake_error = 'limit reached', wake_error_at = 1 WHERE id = ?1",
+            "UPDATE members SET wake_error = 'limit reached' WHERE id = ?1",
             [lid],
         )
         .unwrap();
@@ -720,7 +713,7 @@ fn removing_the_last_member_empties_the_room() {
 fn rename_validates_and_persists_the_room_name() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("strix.db");
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     let room = h.create_room("Old", "", None, "review").unwrap();
     for invalid in ["", "  \t\n ", &"x".repeat(101), &"ả".repeat(101)] {
         assert!(h.rename_room(&room.code, invalid).is_err(), "{invalid:?}");
@@ -737,7 +730,7 @@ fn rename_validates_and_persists_the_room_name() {
     let missing = h.rename_room("none", "Name").unwrap_err();
     assert!(missing.is::<RoomNotFound>(), "{missing}");
     drop(h);
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     assert_eq!(h.room_info(&room.code).unwrap().name, "New name");
 }
 
@@ -821,7 +814,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
     let mut tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
-                 AND name NOT IN ('app_connections', 'projects', 'labels', 'settings',
+                 AND name NOT IN ('projects', 'labels', 'settings',
                                   'permission_rules', 'skill_script_trusts', 'skills', 'skill_revisions',
                                   'skill_blobs', 'skill_revision_files', 'sqlite_sequence')",
         )
@@ -2270,21 +2263,6 @@ fn room_decisions_permissions_follow_the_master() {
             .contains("Only the Master")
     );
     h.update_digest(&key(true), "Accepted").unwrap();
-
-    let room = h.create_room("", "Work", None, "review").unwrap();
-    let (observer, observer_id) = seat(&h, &room.code, "Master");
-    h.conn()
-        .execute(
-            "UPDATE members SET observer = 1 WHERE id = ?1",
-            [observer_id],
-        )
-        .unwrap();
-    assert!(
-        h.update_digest(&observer, "Rejected")
-            .unwrap_err()
-            .to_string()
-            .contains("Observers")
-    );
 }
 
 #[tokio::test]
@@ -2737,7 +2715,7 @@ async fn delete_project_removes_open_and_closed_rooms_and_keeps_other_projects()
     let closed = fill_room(&h, folder, "closed");
     h.conn()
         .execute(
-            "UPDATE rooms SET status = 'closed', closed_at = unixepoch() WHERE id = ?1",
+            "UPDATE rooms SET status = 'closed' WHERE id = ?1",
             [closed.id],
         )
         .unwrap();

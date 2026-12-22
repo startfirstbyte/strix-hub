@@ -297,7 +297,7 @@ fn apply_turn_decision(
             let mentions = text::mentions(ctx.reply.unwrap_or_default());
             let mentions_other_provider = room_members(tx, ctx.room_id)?
                 .into_iter()
-                .any(|rm| rm.id != ctx.member_id && !rm.observer && mentioned(&mentions, &rm));
+                .any(|rm| rm.id != ctx.member_id && mentioned(&mentions, &rm));
             apply(Event::Wait(
                 ask_waiting_on(mentions_other_provider),
                 note.as_deref(),

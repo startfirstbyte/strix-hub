@@ -125,10 +125,7 @@ mod tests {
     impl Session {
         fn new() -> Self {
             let directory = tempfile::tempdir().unwrap();
-            let hub = Hub::new(
-                crate::db::open_in_memory().unwrap(),
-                "http://127.0.0.1:7777",
-            );
+            let hub = Hub::new(crate::db::open_in_memory().unwrap());
             let room = hub
                 .create_room("", "Work", directory.path().to_str(), "review")
                 .unwrap()

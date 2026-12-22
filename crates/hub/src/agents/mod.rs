@@ -75,11 +75,7 @@ pub mod runner;
 pub(crate) use providers::antigravity_review::{execute_powershell, powershell_path};
 
 /// The Windows review adapter requires a separately provisioned AppContainer.
-pub fn antigravity_review_configured() -> bool {
-    antigravity_review_unavailable_reason().is_none()
-}
-
-pub(crate) fn antigravity_review_unavailable_reason() -> Option<&'static str> {
+pub fn antigravity_review_unavailable_reason() -> Option<&'static str> {
     #[cfg(windows)]
     {
         let executable = providers::antigravity::find_cli();

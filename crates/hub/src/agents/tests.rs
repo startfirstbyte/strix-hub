@@ -20,7 +20,7 @@ use super::*;
 #[tokio::test]
 async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_labels_room(
             dir.path().to_str().unwrap(),
@@ -81,7 +81,7 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
 #[tokio::test]
 async fn full_access_applies_to_all_eligible_writers_in_the_room() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
         .list_labels()
         .unwrap()
@@ -183,7 +183,7 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
 #[tokio::test]
 async fn changing_mode_cancels_full_access_before_another_launch() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Revoke", dir.path().to_str(), "review")
         .unwrap();
@@ -220,7 +220,7 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
 #[test]
 fn restart_leaves_isolated_auto_but_resume_preserves_it() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Recovery", dir.path().to_str(), "review")
         .unwrap();
@@ -243,10 +243,7 @@ fn restart_leaves_isolated_auto_but_resume_preserves_it() {
 #[tokio::test]
 async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
         .list_labels()
         .unwrap()
@@ -350,10 +347,7 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
 #[test]
 fn large_session_rolls_over_with_full_context_pack() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -424,10 +418,7 @@ fn large_session_rolls_over_with_full_context_pack() {
 
 #[test]
 fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = tempfile::tempdir().unwrap();
     let room = hub
         .create_room("", "Session", folder.path().to_str(), "review")
@@ -512,10 +503,7 @@ fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
 
 #[test]
 fn unread_rollover_handoff_survives_the_next_admission() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = tempfile::tempdir().unwrap();
     let room = hub
         .create_room("", "Session", folder.path().to_str(), "review")
@@ -589,10 +577,7 @@ fn session_handoff_threshold_uses_the_rollover_limit() {
 #[test]
 fn antigravity_rollover_drops_conversation() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -616,10 +601,7 @@ fn antigravity_rollover_drops_conversation() {
 #[test]
 fn restart_sends_full_context_pack() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -649,10 +631,7 @@ fn restart_sends_full_context_pack() {
 #[test]
 fn agent_messages_are_batched_but_user_messages_wake_now() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "gom", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -693,10 +672,7 @@ fn agent_messages_are_batched_but_user_messages_wake_now() {
 #[test]
 fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Error", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -739,10 +715,7 @@ fn mcp_turn_setup(
     claude: Option<PathBuf>,
     timeout: Duration,
 ) -> (Hub, AgentEngine, AgentJob) {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
         .unwrap();
@@ -1131,10 +1104,7 @@ fn temp_mcp_config_is_exclusive_and_removed_on_drop() {
 #[tokio::test]
 async fn turn_streams_activity_while_running() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1192,10 +1162,7 @@ async fn turn_streams_activity_while_running() {
 #[test]
 fn stopped_or_resumed_turn_posts_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1229,10 +1196,7 @@ fn stopped_or_resumed_turn_posts_nothing() {
 #[test]
 fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1270,10 +1234,7 @@ fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
 #[test]
 fn interrupted_turns_are_reset_on_start() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1314,7 +1275,7 @@ fn interrupted_turns_are_reset_on_start() {
 fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("strix.db");
-    let open_hub = || Hub::new(crate::db::open(&db_path).unwrap(), "http://127.0.0.1:7777");
+    let open_hub = || Hub::new(crate::db::open(&db_path).unwrap());
     let hub = open_hub();
     let room = hub
         .create_labels_room(
@@ -1374,10 +1335,7 @@ fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
 #[test]
 fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1407,10 +1365,7 @@ fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
 #[test]
 fn queued_turn_notice_posts_once_per_wait() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1435,10 +1390,7 @@ fn queued_turn_notice_posts_once_per_wait() {
 #[test]
 fn interrupted_turns_also_resets_running_labels_tasks() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let label_id = |name: &str| -> i64 {
         hub.conn()
             .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
@@ -1774,10 +1726,7 @@ fn non_writers_cannot_edit_on_their_own() {
 #[test]
 fn agent_job_knows_who_may_write() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "ghi", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1802,10 +1751,7 @@ fn agent_job_knows_who_may_write() {
 #[test]
 fn supports_legacy_gemini_cli_and_antigravity_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2009,10 +1955,7 @@ fn prompts_include_shared_guidance_and_the_task_tools() {
 fn agent_job_carries_approved_claude_rules() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2046,10 +1989,7 @@ fn agent_job_carries_approved_claude_rules() {
 fn once_rule_approved_during_a_turn_survives_it() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2091,10 +2031,7 @@ fn once_rule_approved_during_a_turn_survives_it() {
 fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2262,10 +2199,7 @@ fn agy_rules_refuse_to_edit_commented_settings() {
 
 #[test]
 fn resume_beats_a_failed_turn_finishing_late() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Restart", Some("/tmp/shop"), "review")
         .unwrap();
@@ -2406,10 +2340,7 @@ async fn probe_cli_at_classifies_not_found_failed_and_ready() {
 #[test]
 fn labels_room_agent_job_and_build_command() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Labels", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -2724,10 +2655,7 @@ exit 1"#,
 #[tokio::test]
 async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = std::sync::Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://localhost",
-    ));
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     hub.wake_now.lock().unwrap().insert(42);
     let cancel = CancellationToken::new();
     cancel.cancel();
@@ -2751,7 +2679,7 @@ async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
 #[test]
 fn agent_job_reads_labels_from_the_room() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let label = |name: &str| {
         let labels = hub.list_labels().unwrap();
         labels.into_iter().find(|l| l.name == name).unwrap().id
@@ -2841,7 +2769,7 @@ fn agy_turn_rules_child() {
         serde_json::from_value(value["permissions"]["allow"].clone()).unwrap()
     };
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Rules", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -2920,10 +2848,7 @@ fn agy_turn_rules_child() {
 #[test]
 fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();

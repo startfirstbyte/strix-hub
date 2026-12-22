@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 42);
+    assert_eq!(SCHEMA_VERSION, 43);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -381,7 +381,7 @@ fn migrates_v29_without_enabling_software_checks_for_existing_tasks() {
     .unwrap();
     let conn = prepare(conn).unwrap();
     assert_schema_is_current(&conn);
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     assert!(
         hub.update_task("old", 1, "done", None, None)
             .unwrap()
@@ -540,21 +540,14 @@ fn migrates_v20_rooms_with_an_unread_plan_wake() {
     )
     .unwrap();
     let conn = prepare(conn).unwrap();
-    let rooms: Vec<(String, i64)> = conn
-        .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+    let rooms: Vec<String> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
         .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(
-        rooms,
-        [
-            ("auto".into(), 0),
-            ("auto".into(), 0),
-            ("accept_edits".into(), 0),
-        ]
-    );
+    assert_eq!(rooms, ["auto", "auto", "accept_edits"]);
     let wakes: Vec<i64> = conn
         .prepare("SELECT wake FROM inbox ORDER BY member_id")
         .unwrap()
@@ -587,14 +580,14 @@ fn migrates_v23_removes_plan_mode() {
     )
     .unwrap();
     let conn = prepare(conn).unwrap();
-    let rooms: Vec<(String, i64)> = conn
-        .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+    let rooms: Vec<String> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
         .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(rooms, [("auto".into(), 0), ("auto".into(), 0)]);
+    assert_eq!(rooms, ["auto", "auto"]);
     let wakes: Vec<i64> = conn
         .prepare("SELECT wake FROM inbox ORDER BY member_id")
         .unwrap()
@@ -895,7 +888,7 @@ fn migrates_v11_database_adds_wake_error() {
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
     assert!(has_column(&conn, "members", "wake_error").unwrap());
-    assert!(has_column(&conn, "members", "wake_error_at").unwrap());
+    assert!(!has_column(&conn, "members", "wake_error_at").unwrap());
 }
 
 #[test]
@@ -916,8 +909,8 @@ fn migrates_v12_database_adds_idle_columns() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
-    assert!(has_column(&conn, "members", "idle_since").unwrap());
-    assert!(has_column(&conn, "members", "slept_at").unwrap());
+    assert!(!has_column(&conn, "members", "idle_since").unwrap());
+    assert!(!has_column(&conn, "members", "slept_at").unwrap());
 }
 
 #[test]
@@ -961,15 +954,12 @@ fn migrates_v13_database_removes_secretary() {
         count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed'"),
         1
     );
-    // A real agent with the secretary role stays in the room as an observer.
+    // Former observer members are marked removed in v43 rather than becoming active.
     assert_eq!(
-        count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND observer = 1"),
+        count("SELECT count(*) FROM members WHERE id = 2 AND status = 'removed'"),
         1
     );
-    assert_eq!(
-        count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"),
-        0
-    );
+    assert!(!has_column(&conn, "rooms", "secretary_member_id").unwrap());
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
     assert_eq!(count("SELECT count(*) FROM messages"), 2);
@@ -1353,13 +1343,9 @@ fn assert_schema_is_current(conn: &Connection) {
         ("members", "git_branch"),
         ("members", "effort"),
         ("members", "wake_error"),
-        ("members", "wake_error_at"),
-        ("members", "idle_since"),
-        ("members", "slept_at"),
         ("members", "session_context_window"),
         ("rooms", "master_member_id"),
         ("rooms", "permission_mode"),
-        ("rooms", "plan_follow_up_required"),
         ("messages", "task_id"),
         ("room_digests", "decisions"),
         ("room_digests", "through_msg_id"),
@@ -1672,7 +1658,7 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert_eq!(tables(&conn), fresh);
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     let skill = hub.skill(1).unwrap();
     assert!(skill.summary.enabled && skill.documents.is_empty());
     assert_eq!(skill.summary.document_count, 0);
@@ -1722,7 +1708,7 @@ fn upgrades_v39_keeping_documents_as_documents() {
         )
         .unwrap();
     assert_eq!(row, ("document".to_string(), None));
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     let skill = hub.skill(1).unwrap();
     assert_eq!(skill.documents.len(), 1);
     assert!(skill.scripts.is_empty());
@@ -1752,7 +1738,7 @@ fn upgrades_v41_adding_skill_script_trusts() {
                  VALUES (1, 1, 'mark.sh', 'abc')";
     conn.execute(trust, []).unwrap();
     assert!(conn.execute(trust, []).is_err(), "one trust per script");
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     assert_eq!(hub.skill(1).unwrap().summary.name, "Release");
     let trusts = hub.skill_script_trusts(1).unwrap();
     assert_eq!(trusts[0].project_name, "shop");
@@ -1775,4 +1761,97 @@ fn a_fresh_database_stores_skill_script_trusts() {
     ] {
         assert!(has_column(&conn, "skill_script_trusts", column).unwrap());
     }
+}
+
+const V43_DROPPED_COLUMNS: &[(&str, &str)] = &[
+    ("members", "slept_at"),
+    ("members", "idle_since"),
+    ("members", "observer"),
+    ("members", "memory_seen_version"),
+    ("members", "turn_window_at"),
+    ("members", "turns_in_window"),
+    ("members", "joined_at"),
+    ("members", "wake_mode"),
+    ("members", "wake_error_at"),
+    ("projects", "collapsed"),
+    ("projects", "memory_file_hash"),
+    ("projects", "memory_version"),
+    ("rooms", "max_members"),
+    ("rooms", "plan_follow_up_required"),
+    ("rooms", "closed_at"),
+    ("rooms", "summary"),
+    ("rooms", "summary_upto_msg_id"),
+    ("rooms", "summary_version"),
+    ("rooms", "secretary_member_id"),
+];
+
+#[test]
+fn upgrades_v42_dropping_unused_columns_and_removing_observers() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 42).unwrap();
+    conn.execute_batch(
+        "INSERT INTO app_connections(app, config_path) VALUES ('claude_code', '/tmp/cfg.json');
+         INSERT INTO projects(id, name, folder, collapsed) VALUES (1, 'shop', '/work/shop', 1);
+         INSERT INTO rooms(id, code, project_id, name, master_member_id)
+           VALUES (1, 'r1', 1, 'Room 1', 2);
+         INSERT INTO members(id, room_id, app, label, session_key, observer, status) VALUES
+           (1, 1, 'claude_code', 'Claude', 'mk_1', 0, 'waiting'),
+           (2, 1, 'codex', 'Codex', 'mk_2', 1, 'waiting');",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 42, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), 43);
+    let statuses: Vec<(i64, String)> = conn
+        .prepare("SELECT id, status FROM members ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        statuses,
+        [(1, "waiting".to_string()), (2, "removed".to_string())]
+    );
+    let master: Option<i64> = conn
+        .query_row("SELECT master_member_id FROM rooms WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(master, None);
+    for &(table, column) in V43_DROPPED_COLUMNS {
+        assert!(
+            !has_column(&conn, table, column).unwrap(),
+            "expected {table}.{column} to be dropped"
+        );
+    }
+    let has_app_connections: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_connections')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!has_app_connections);
+}
+
+#[test]
+fn a_fresh_database_is_at_v43_without_unused_columns() {
+    let conn = open_in_memory().unwrap();
+    assert_eq!(user_version(&conn), 43);
+    for &(table, column) in V43_DROPPED_COLUMNS {
+        assert!(
+            !has_column(&conn, table, column).unwrap(),
+            "unexpected fresh column {table}.{column}"
+        );
+    }
+    let has_app_connections: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_connections')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!has_app_connections);
 }

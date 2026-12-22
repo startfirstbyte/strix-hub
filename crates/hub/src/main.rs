@@ -149,11 +149,7 @@ fn show(code: &str) -> Result<()> {
     let room = r.room.unwrap_or_default();
     println!("{} ({})", room.name, room.mode);
     for m in r.members {
-        let status = if m.asleep {
-            "sleeping (you can close the window)"
-        } else {
-            status_vi(m.status.as_str())
-        };
+        let status = status_vi(m.status.as_str());
         let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
         let master_tag = if m.master { " (Master)" } else { "" };
         let labels_text = if label_names.is_empty() {

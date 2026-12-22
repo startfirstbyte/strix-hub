@@ -21,20 +21,6 @@ impl<'a> GateContext<'a> {
         ReadQueries::new(self.conn)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first consumed by the follow-up gates")
-    )]
-    pub(super) fn step_is_done(&self, step: &str) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks peer JOIN tasks current USING(plan_id)
-              WHERE current.id = ?1 AND peer.step_id = ?2 AND peer.status = 'done'
-                AND NOT EXISTS (SELECT 1 FROM temp.pending_results r WHERE r.task_id = peer.id))",
-            params![self.task_id, step],
-            |row| row.get(0),
-        )?)
-    }
-
     pub(super) fn has_eligible_peer(&self, label: &str, now: i64) -> Result<bool> {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT l.name FROM tasks t JOIN plans p ON p.id = t.plan_id
@@ -42,7 +28,7 @@ impl<'a> GateContext<'a> {
              JOIN member_labels ml ON ml.member_id = m.id
              JOIN labels l ON l.id = ml.label_id
              WHERE t.id = ?1 AND m.id != t.member_id
-               AND m.status != 'removed' AND m.observer = 0
+               AND m.status != 'removed'
                AND COALESCE(m.quota_until, 0) <= ?2",
         )?;
         let labels = stmt.query_map(params![self.task_id, now], |row| row.get::<_, String>(0))?;

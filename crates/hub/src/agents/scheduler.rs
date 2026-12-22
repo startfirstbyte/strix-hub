@@ -47,7 +47,7 @@ impl Hub {
         )?;
         tx.execute(
             "UPDATE members SET status = 'waiting', pid = NULL, last_seen_at = unixepoch(),
-                    wake_error = ?2, wake_error_at = CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
+                    wake_error = ?2
              WHERE id = ?1 AND status != 'removed'",
             params![member_id, error],
         )?;

@@ -5,8 +5,8 @@ impl Hub {
         let mut rows = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, m.app, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error,
-                        r.master_member_id, m.slept_at IS NOT NULL, m.cli_session_id
+                "SELECT m.id, m.label, m.app, m.status, m.launched_by_hub, m.model, m.effort, m.wake_error,
+                        r.master_member_id, m.cli_session_id
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
@@ -16,25 +16,23 @@ impl Hub {
                         MemberView {
                             #[cfg(test)]
                             isolated: r
-                                .get::<_, Option<String>>(11)?
+                                .get::<_, Option<String>>(9)?
                                 .as_deref()
                                 .is_some_and(|session| session.starts_with("isolated:")),
                             id: r.get(0)?,
                             label: r.get(1)?,
                             app: r.get(2)?,
                             status: r.get(3)?,
-                            observer: r.get::<_, i64>(4)? != 0,
-                            launched: r.get::<_, i64>(5)? != 0,
-                            model: r.get(6)?,
-                            effort: r.get(7)?,
-                            wake_error: r.get(8)?,
+                            launched: r.get::<_, i64>(4)? != 0,
+                            model: r.get(5)?,
+                            effort: r.get(6)?,
+                            wake_error: r.get(7)?,
                             writer: false,
-                            asleep: r.get(10)?,
                             master: false,
                             labels: Vec::new(),
                             activity: None,
                         },
-                        r.get::<_, Option<i64>>(9)?,
+                        r.get::<_, Option<i64>>(8)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?;
@@ -68,8 +66,8 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Just for testing: adding members to the room as the new agent (not open by the Strix,
-    /// `wake_mode = 'resume'` so the agent circle never opens its turn. A second member of the
+    /// Just for testing: adding members to the room as a test agent (not launched by Strix,
+    /// so the agent loop never opens a turn for it). A second member of the
     /// same provider is labeled `Claude 2`, and so on.
     /// Get back to the (id, member_key).
     #[cfg(any(test, feature = "test-util"))]
@@ -93,8 +91,8 @@ impl Hub {
         };
         let key = format!("mk_{}", random_code(10));
         conn.execute(
-            "INSERT INTO members(id, room_id, app, label, session_key, wake_mode, status, last_seen_at, summary_seen_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'resume', 'waiting', unixepoch(), -1)",
+            "INSERT INTO members(id, room_id, app, label, session_key, status, last_seen_at, summary_seen_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', unixepoch(), -1)",
             params![next_id(&conn, "members")?, rid, app, label, key],
         )?;
         let mid = conn.last_insert_rowid();
@@ -162,7 +160,7 @@ impl Hub {
 }
 
 const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app,
-    m.observer, m.read_upto_msg_id, m.session_key,
+    m.read_upto_msg_id, m.session_key,
     m.summary_seen_version < 0, m.status,
     (r.master_member_id IS m.id),
     m.session_context_window
@@ -174,13 +172,12 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         room_id: r.get(1)?,
         label: r.get(2)?,
         app: r.get(3)?,
-        observer: r.get::<_, i64>(4)? != 0,
-        read_upto: r.get(5)?,
-        key: r.get(6)?,
-        needs_full: r.get(7)?,
-        status: r.get(8)?,
-        is_master: r.get(9)?,
-        session_context_window: r.get(10)?,
+        read_upto: r.get(4)?,
+        key: r.get(5)?,
+        needs_full: r.get(6)?,
+        status: r.get(7)?,
+        is_master: r.get(8)?,
+        session_context_window: r.get(9)?,
     })
 }
 
@@ -207,13 +204,12 @@ pub(crate) fn member_by_id(conn: &Connection, id: i64) -> Result<Member> {
 pub(crate) struct RoomMember {
     pub(crate) id: i64,
     pub(crate) label: String,
-    pub(crate) observer: bool,
     pub(crate) master: bool,
 }
 
 pub(crate) fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMember>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.label, m.observer, (r.master_member_id IS m.id)
+        "SELECT m.id, m.label, (r.master_member_id IS m.id)
          FROM members m JOIN rooms r ON r.id = m.room_id
          WHERE m.room_id = ?1 AND m.status != 'removed'
          ORDER BY m.id",
@@ -223,8 +219,7 @@ pub(crate) fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMe
             Ok(RoomMember {
                 id: r.get(0)?,
                 label: r.get(1)?,
-                observer: r.get::<_, i64>(2)? != 0,
-                master: r.get(3)?,
+                master: r.get(2)?,
             })
         })?
         .collect::<Result<_, _>>()?;

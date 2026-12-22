@@ -13,10 +13,7 @@ async fn live_room_review_modes() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory()?,
-        format!("http://127.0.0.1:{port}"),
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory()?));
     let cancel = CancellationToken::new();
     let router = crate::app(hub.clone(), &token, cancel.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

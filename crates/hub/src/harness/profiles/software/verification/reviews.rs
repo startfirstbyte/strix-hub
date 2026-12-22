@@ -51,7 +51,7 @@ fn select_reviewer(conn: ReadQueries<'_>, task: i64, previous: Option<i64>) -> R
             "SELECT reviewer.id FROM tasks t
          JOIN members author ON author.id = t.member_id
          JOIN members reviewer ON reviewer.room_id = author.room_id AND reviewer.app <> author.app
-         WHERE t.id = ?1 AND reviewer.status <> 'removed' AND reviewer.observer = 0
+         WHERE t.id = ?1 AND reviewer.status <> 'removed'
          ORDER BY reviewer.id IS ?2 DESC, EXISTS (
              SELECT 1 FROM member_labels ml JOIN labels l ON l.id = ml.label_id
              WHERE ml.member_id = reviewer.id AND l.name = 'Code review'

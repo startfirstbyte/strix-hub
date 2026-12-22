@@ -310,7 +310,7 @@ mod tests {
 
     fn session_fixture() -> (Hub, AgentJob, tempfile::TempDir) {
         let folder = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let room = hub
             .create_room("", "Session", folder.path().to_str(), "auto")
             .unwrap();

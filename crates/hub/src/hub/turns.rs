@@ -222,7 +222,7 @@ impl Hub {
             let mentions = text::mentions(body);
             let mentions_other_provider = members
                 .iter()
-                .any(|rm| rm.id != m.id && !rm.observer && mentioned(&mentions, rm));
+                .any(|rm| rm.id != m.id && mentioned(&mentions, rm));
             if !mentions_other_provider {
                 task_id = None;
             }
@@ -577,7 +577,7 @@ impl Hub {
         let (id, woken, room_id, body) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            if m.status == "removed" || m.observer {
+            if m.status == "removed" {
                 return Ok(None);
             }
             let posted: Vec<(i64, String)> = conn
@@ -641,7 +641,7 @@ fn note_muted_calls(
 ) -> Result<()> {
     let names: Vec<String> = room_members(conn, sender.room_id)?
         .into_iter()
-        .filter(|rm| rm.id != sender.id && !rm.observer && calls(rm))
+        .filter(|rm| rm.id != sender.id && calls(rm))
         .map(|rm| format!("@{}", rm.label))
         .collect();
     if !names.is_empty() {

@@ -57,8 +57,8 @@ impl Hub {
         let session = initial_cli_session(provider);
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+            "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, status, last_seen_at, summary_seen_version, cli_session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'waiting', unixepoch(), -1, ?9)",
             params![next_id(&tx, "members")?, rid, app, label, model, effort, folder, key, session],
         )?;
         let id = tx.last_insert_rowid();

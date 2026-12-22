@@ -33,10 +33,7 @@ fn marker_script() -> Option<(&'static str, &'static str)> {
 impl Session {
     fn new(script: (&'static str, &'static str)) -> Self {
         let directory = Arc::new(tempfile::tempdir().unwrap());
-        let hub = Arc::new(Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let room = hub
             .create_room("", "Work", directory.path().to_str(), "review")
             .unwrap()

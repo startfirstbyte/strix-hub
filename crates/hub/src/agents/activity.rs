@@ -946,10 +946,7 @@ mod tests {
     #[test]
     fn member_activity_follows_the_turn_not_the_status() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        );
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -1009,10 +1006,7 @@ mod tests {
     #[test]
     fn snapshot_activity_counts_all_tools_and_clears_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        );
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();

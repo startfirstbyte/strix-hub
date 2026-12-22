@@ -211,7 +211,7 @@ mod tests {
         let sha = run(&["rev-parse", "HEAD"]);
         std::fs::write(&file, "second version\n").unwrap();
 
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let providers =
             ["codex", "claude", "antigravity"].map(|provider| crate::hub::NewRoomProvider {
                 provider: provider.into(),

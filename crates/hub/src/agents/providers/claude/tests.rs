@@ -404,10 +404,7 @@ fn claude_stream_json_is_read_from_the_result_event() {
     assert_eq!(parse_denials(out).len(), 1);
     // Version without transcript: calculated according to `usage` of the resulting event.
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();

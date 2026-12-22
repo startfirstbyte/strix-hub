@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn rooms_are_told_once_per_pause_without_waking_anyone() {
-        let hub = Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(db::open_in_memory().unwrap());
         let busy = hub.create_room("A", "", None, "review").unwrap();
         let quiet = hub.create_room("B", "", None, "review").unwrap();
         let count = |code: &str, start: &str| {
@@ -489,10 +489,7 @@ mod tests {
     #[tokio::test]
     async fn queued_agent_turns_are_put_back_when_memory_drops() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Arc::new(Hub::new(
-            db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
+        let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
         let free = Arc::new(AtomicU64::new(50));
         hub.guard_memory(guard(Some(15), &free));
         let total = MAX_PARALLEL + 2;
@@ -599,10 +596,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_a_room_stops_its_running_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Arc::new(Hub::new(
-            db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
+        let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
             .unwrap();

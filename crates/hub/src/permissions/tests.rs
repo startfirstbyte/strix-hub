@@ -13,7 +13,7 @@ use super::*;
 use crate::db;
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 fn join(h: &Hub, code: &str, app: &str, label: &str) -> (String, i64) {

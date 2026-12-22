@@ -28,10 +28,7 @@ const OWNER: &str = "desktop_owner_key";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_token_opens_mcp_but_not_the_user_api() {
-    let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -71,7 +68,7 @@ async fn start() -> (String, CancellationToken, Arc<Hub>) {
 }
 
 async fn start_with_db(conn: rusqlite::Connection) -> (String, CancellationToken, Arc<Hub>) {
-    let hub = Arc::new(Hub::new(conn, "http://127.0.0.1:7777"));
+    let hub = Arc::new(Hub::new(conn));
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -485,7 +482,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
 
     let detail = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(detail["permission_mode_limits"]["auto"], json!([]));
-    let available = strix::agents::antigravity_review_configured();
+    let available = strix::agents::antigravity_review_unavailable_reason().is_none();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();
     assert_eq!(limit.is_none(), available);
     if let Some(reason) = limit {
@@ -544,7 +541,7 @@ async fn adding_a_provider_checks_the_saved_permission_mode() {
                 rusqlite::params![mode, code],
             )
             .unwrap();
-        if strix::agents::antigravity_review_configured() {
+        if strix::agents::antigravity_review_unavailable_reason().is_none() {
             if mode == "manual" {
                 api(&base, "POST", &add, agent("antigravity")).await;
             }

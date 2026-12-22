@@ -58,7 +58,7 @@ export default function ProviderMemberItem(props: {
   const name = meta?.title ?? member.label;
   const status = memberStatus(member, props.waitingPermissionIds);
   const wakeError = member.status === "working" ? null : member.wake_error;
-  const showResume = member.status === "offline" || member.asleep || Boolean(wakeError);
+  const showResume = member.status === "offline" || Boolean(wakeError);
 
   return (
     <ProviderItem
@@ -106,7 +106,7 @@ export default function ProviderMemberItem(props: {
 
       <div className="prov-actions">
         {!member.master && (
-          <button type="button" className="btn-sm" disabled={busy || member.observer}
+          <button type="button" className="btn-sm" disabled={busy}
             onClick={(e) => {
               focusRow(e.currentTarget);
               run(() => hub.setMaster(room.code, member.id));

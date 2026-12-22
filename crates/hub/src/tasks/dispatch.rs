@@ -154,7 +154,7 @@ fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTas
         .collect::<Result<_, _>>()?)
 }
 
-/// Say once per wait, since the last assignment, that nobody can take a quota-limited task.
+/// Say once per wait, since the last task assignment or event, that nobody can take a quota-limited task.
 fn note_quota_wait(
     conn: &Connection,
     room_id: i64,
@@ -162,13 +162,18 @@ fn note_quota_wait(
     holder: &assignment::Candidate,
 ) -> Result<()> {
     let prefix = format!("Task #{task_id} is waiting for quota:");
-    let noted: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE task_id = ?1 AND body LIKE ?2 || '%'
-           AND id > COALESCE((SELECT max(id) FROM messages
-                              WHERE task_id = ?1 AND body LIKE 'Task #' || ?1 || ' cho @%'), 0))",
-        params![task_id, prefix],
-        |row| row.get(0),
-    )?;
+    let noted: bool = conn
+        .query_row(
+            "SELECT body LIKE ?2 || '%'
+             FROM messages
+             WHERE task_id = ?1 AND kind = 'event' AND member_id IS NULL
+             ORDER BY id DESC
+             LIMIT 1",
+            params![task_id, prefix],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
     if noted {
         return Ok(());
     }
@@ -305,7 +310,7 @@ fn dispatch_task(
 ) -> Result<Vec<i64>> {
     status::apply(conn, Target::Task(task.id), Actor::Hub, Event::Dispatch)?;
     let mut body = format!(
-        "Task #{} cho @{} ({}): {}",
+        "Task #{} for @{} ({}): {}",
         task.id, member.label, task.label_name, task.title
     );
     if let Some(previous) = previous {
