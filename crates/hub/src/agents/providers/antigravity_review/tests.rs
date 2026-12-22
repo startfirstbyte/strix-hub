@@ -920,8 +920,9 @@ async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_tu
     let mut job = hub.agent_job(member_id).unwrap().unwrap();
     job.permission_mode = Some(RoomPermissionMode::Auto);
     job.can_write = false;
+    std::fs::write(dir.path().join("guide.md"), "Triage guide").unwrap();
     let request = parse_action(
-        r#"{"action":"skill_propose","name":"Triage","description":"When triaging.","instructions":"Ask first."}"#,
+        r#"{"action":"skill_propose","name":"Triage","description":"When triaging.","instructions":"Ask first.","documents":["guide.md"]}"#,
     )
     .unwrap();
     assert_eq!(
@@ -945,6 +946,7 @@ async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_tu
     let skills = hub.list_skills(false).unwrap();
     assert_eq!(skills.len(), 1);
     assert!(!skills[0].enabled);
+    assert_eq!(skills[0].document_count, 1);
     assert_eq!(
         skills[0].proposed_by.as_deref(),
         Some(hub.member(&job.key).unwrap().label.as_str())

@@ -1011,9 +1011,10 @@ async fn project_files_link_through_the_user_api_without_copying() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_proposed_skill_stays_off_until_user_enables_it() {
     let (base, ct, hub) = start().await;
+    let folder = tempfile::tempdir().unwrap();
     let room = plain_room(
         &hub,
-        json!({"name": "Skill proposals", "goal": "Verify proposed skills", "folder": "/tmp/skill-propose"}),
+        json!({"name": "Skill proposals", "goal": "Verify proposed skills", "folder": folder.path().to_str().unwrap()}),
     );
     let code = room["code"].as_str().unwrap().to_string();
 
@@ -1052,14 +1053,52 @@ async fn agent_proposed_skill_stays_off_until_user_enables_it() {
     .await;
     assert!(proposed.contains("saved as a proposal"), "{proposed}");
 
+    // A proposal can attach a project file as a reference document. A path outside the folder
+    // is refused and writes nothing.
+    std::fs::write(folder.path().join("triage.md"), "Severity levels").unwrap();
+    let (is_err, refused) = call_raw(
+        &a,
+        "hub_skill_propose",
+        json!({
+            "member_key": ka, "name": "Escape", "description": "When escaping.",
+            "instructions": "Read it.", "documents": ["../escape.md"]
+        }),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{refused}");
+    let with_document = call(
+        &a,
+        "hub_skill_propose",
+        json!({
+            "member_key": ka, "name": "Triage guide", "description": "When reading the guide.",
+            "instructions": "Read the guide.", "documents": ["triage.md"]
+        }),
+    )
+    .await;
+    assert!(
+        with_document.contains("It has 1 reference document."),
+        "{with_document}"
+    );
+    let listed = api(&base, "GET", "/skills", json!(null)).await;
+    let guide = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "Triage guide")
+        .unwrap();
+    assert_eq!(guide["document_count"], 1, "{listed}");
+    assert_eq!(guide["script_count"], 0, "{listed}");
+    assert_eq!(guide["enabled"], false, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+
     let skills = api(&base, "GET", "/skills", json!(null)).await;
     let list = skills.as_array().unwrap();
-    assert_eq!(list.len(), 1, "{skills}");
-    let skill_id = list[0]["id"].as_i64().unwrap();
-    assert_eq!(list[0]["name"], "Triage");
-    assert_eq!(list[0]["enabled"], false);
-    assert_eq!(list[0]["revision"], 1);
-    assert_eq!(list[0]["proposed_by"], label);
+    assert_eq!(list.len(), 2, "{skills}");
+    let triage = list.iter().find(|s| s["name"] == "Triage").unwrap();
+    let skill_id = triage["id"].as_i64().unwrap();
+    assert_eq!(triage["enabled"], false);
+    assert_eq!(triage["revision"], 1);
+    assert_eq!(triage["proposed_by"], label);
 
     // While Off, hub_read does not list the skill and hub_skill refuses to load it.
     let briefing_off = call(&a, "hub_read", json!({"member_key": ka})).await;

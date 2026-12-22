@@ -46,7 +46,11 @@ fn permitted_relative(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-pub(super) fn resolve(root: &Path, path: &str) -> Result<PathBuf> {
+/// Resolve a project-relative path with forward slashes to its canonical file or folder.
+///
+/// `root` must already be canonical. Fails for an absolute path, `..`, Git metadata, a missing path
+/// and a path, symlink included, that leaves `root`.
+pub(crate) fn resolve(root: &Path, path: &str) -> Result<PathBuf> {
     if !permitted_relative(path) {
         bail!("Choose a relative path inside the project folder");
     }
@@ -63,7 +67,8 @@ pub(super) fn resolve(root: &Path, path: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
-fn sensitive(name: &str) -> bool {
+/// Whether a file name usually holds secrets, such as `.env`, a private key or a credentials file.
+pub(crate) fn sensitive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     if matches!(name.as_str(), ".env.example" | ".env.sample") {
         return false;
