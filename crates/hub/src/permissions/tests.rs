@@ -1663,7 +1663,7 @@ fn requests_expire_after_24_hours() {
             [old],
         )
         .unwrap();
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
     let rid = rid_of(&h, &code);
     assert_eq!(h.pending_permission_count(rid).unwrap(), 1);
     let list = h.permission_requests(&code).unwrap();
@@ -1672,7 +1672,7 @@ fn requests_expire_after_24_hours() {
     assert_eq!(list[1].status, "pending");
     assert_eq!(status_of(&h, old), "expired");
     assert!(h.decide_permission(old, "once", None, None).is_err());
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     h.decide_permission(fresh, "once", None, None).unwrap();
 
     // Deadline but not listed: the decision was also rejected and expired.
@@ -1683,9 +1683,9 @@ fn requests_expire_after_24_hours() {
             [late],
         )
         .unwrap();
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
     assert!(h.decide_permission(late, "once", None, None).is_err());
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     assert_eq!(status_of(&h, late), "expired");
 }
 
@@ -1797,7 +1797,7 @@ async fn in_turn_approval_answers_the_waiting_call_without_a_new_turn() {
     let key = key_of(&h, a);
     let before = h.max_rule_id().unwrap();
     let wakes = wake_count(&h, a);
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
 
     // Once: waiting questions are allowed, rule of thumb, no new calls.
     let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
@@ -1806,7 +1806,7 @@ async fn in_turn_approval_answers_the_waiting_call_without_a_new_turn() {
     assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
     assert_eq!(status_of(&h, id), "approved_once");
     assert_eq!(wake_count(&h, a), wakes);
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     assert!(
         h.turn_rules(a).unwrap().is_empty(),
         "The one-time grant was consumed"
@@ -2279,11 +2279,11 @@ fn commit_failure_preserves_the_waiter_and_defers_wake_until_fallback() {
             h.prompt_waits.subscribe(id, member)
         };
         let wakes = wake_count(&h, member);
-        h.take_wake_for_test(member);
+        h.take_wake_for_test();
         let hub = h.clone();
         AFTER_CLAIM.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                assert!(!hub.take_wake_for_test(member), "wake preceded claim");
+                assert!(!hub.take_wake_for_test(), "wake preceded claim");
                 drop(rx);
             }));
         });
@@ -2296,11 +2296,11 @@ fn commit_failure_preserves_the_waiter_and_defers_wake_until_fallback() {
         assert!(h.prompt_waits.has_live_waiter(id));
         assert!(h.turn_rules(member).unwrap().is_empty());
         assert_eq!(wake_count(&h, member), wakes);
-        assert!(!h.take_wake_for_test(member));
+        assert!(!h.take_wake_for_test());
         h.conn().execute_batch("DROP TRIGGER fail_commit").unwrap();
         h.decide_permission(id, decision, None, None).unwrap();
         assert!(!h.prompt_waits.has_live_waiter(id));
-        assert!(h.take_wake_for_test(member));
+        assert!(h.take_wake_for_test());
         assert_eq!(wake_count(&h, member), wakes + 1);
         assert_eq!(
             status_of(&h, id),
@@ -2357,12 +2357,12 @@ fn provider_edit_decision_expires_when_its_waiter_disconnects() {
         };
         AFTER_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || drop(rx))));
         let wakes = wake_count(&h, member);
-        h.take_wake_for_test(member);
+        h.take_wake_for_test();
         let error = h.decide_permission(id, decision, None, None).unwrap_err();
         assert!(error.to_string().contains("provider turn ended"), "{error}");
         assert_eq!(status_of(&h, id), "expired");
         assert_eq!(wake_count(&h, member), wakes);
-        assert!(!h.take_wake_for_test(member));
+        assert!(!h.take_wake_for_test());
     }
 }
 

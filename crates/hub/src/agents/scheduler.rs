@@ -1,5 +1,5 @@
 use super::session::session_rollover_limit_for;
-use super::{AgentEngine, AgentJob, MAX_PARALLEL, TICK, run_agent_turn};
+use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
 use crate::hub::{Hub, TurnStart};
 use crate::permissions::RoomPermissionMode;
 use crate::tasks::{WaitReason, record_member_wait, record_task_wait};
@@ -8,7 +8,7 @@ use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -322,11 +322,24 @@ pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instan
     }
 }
 
-pub(super) fn should_defer_code_turn(job: &AgentJob, running: &HashMap<i64, (i64, bool)>) -> bool {
+/// Admitted turns by member: the room, and whether the turn writes. Only the agent loop changes
+/// it, so the writer lock and the turn slots are both read from here.
+pub(crate) type RunningTurns = HashMap<i64, (i64, bool)>;
+
+pub(super) fn should_defer_code_turn(job: &AgentJob, running: &RunningTurns) -> bool {
     requires_writer_lock(job)
         && running
             .iter()
             .any(|(&mid, &(rid, locked))| mid != job.member_id && rid == job.room_id && locked)
+}
+
+fn has_free_slot(running: &RunningTurns, writes: bool) -> bool {
+    let limit = if writes {
+        MAX_WRITE_TURNS
+    } else {
+        MAX_READ_TURNS
+    };
+    running.values().filter(|(_, w)| *w == writes).count() < limit
 }
 
 fn requires_writer_lock(job: &AgentJob) -> bool {
@@ -365,24 +378,26 @@ pub(crate) fn label_turn_access(
     }))
 }
 
-pub(crate) async fn acquire_agent_turn<'a>(
+/// Admit the member's next turn, or return `None` and leave its messages in the inbox.
+/// Settings, access, the writer lock and the slot are decided under one database lock, so
+/// nothing can change between the decision and the registration of the turn.
+pub(crate) fn admit_agent_turn(
     hub: &Hub,
-    sem: &'a Semaphore,
-    running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
+    running: &mut RunningTurns,
     member_id: i64,
     cancel: &CancellationToken,
-) -> Result<Option<(SemaphorePermit<'a>, AgentJob, TurnStart)>> {
-    let permit = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Ok(None),
-        permit = sem.acquire() => permit?,
-    };
+) -> Result<Option<(AgentJob, TurnStart)>> {
     if hub.memory_low() {
         record_member_wait(&hub.conn(), member_id, WaitReason::Memory);
+        hub.note_memory_hold_for(member_id);
         return Ok(None);
     }
     // Capture the job and inbox under the same lock as mode changes and user follow-ups.
     let conn = hub.conn();
+    // Restart, Resume and room deletion can stop the turn while it waits for the lock.
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
@@ -402,14 +417,18 @@ pub(crate) async fn acquire_agent_turn<'a>(
         job.can_write = access.can_write();
         job.turn_access = Some(access);
     }
-    let mut guard = crate::lock_or_recover(running, "running");
-    if should_defer_code_turn(&job, &guard) {
+    if should_defer_code_turn(&job, running) {
         if let Some(task) = turn.exec_task_id {
             record_task_wait(&conn, task, WaitReason::WriterLock);
         }
-        drop(guard);
         drop(conn);
         hub.note_queued_turn(member_id, &job.label);
+        return Ok(None);
+    }
+    let writes = requires_writer_lock(&job);
+    if !has_free_slot(running, writes) {
+        tracing::debug!(target: super::LOG_TARGET, room = job.room_id, member = member_id, writes,
+            "Agent turn waits for a free slot");
         return Ok(None);
     }
     if let Err(error) =
@@ -425,133 +444,143 @@ pub(crate) async fn acquire_agent_turn<'a>(
         hub.finish_full_access_turn(&job);
         return Err(error);
     }
-    guard.insert(member_id, (job.room_id, requires_writer_lock(&job)));
-    drop(guard);
+    running.insert(member_id, (job.room_id, writes));
     crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&member_id);
-    Ok(Some((permit, job, turn)))
+    Ok(Some((job, turn)))
+}
+
+struct TurnDone {
+    member_id: i64,
+    ok: bool,
+    started: Instant,
+}
+
+/// Reports the end of a turn to the agent loop. A turn that panics counts as failed, so it
+/// cannot keep its slot and the writer lock of its room.
+struct DoneSignal {
+    tx: UnboundedSender<TurnDone>,
+    member_id: i64,
+    ok: bool,
+    started: Instant,
+}
+
+impl Drop for DoneSignal {
+    fn drop(&mut self) {
+        // rules-check: allow rust-7-discarded-result the scheduler can already have stopped at shutdown
+        let _ = self.tx.send(TurnDone {
+            member_id: self.member_id,
+            ok: self.ok,
+            started: self.started,
+        });
+    }
 }
 
 fn handle_done_turn(
     hub: &Hub,
-    running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
+    running: &mut RunningTurns,
     cooldown: &mut HashMap<i64, (u32, Instant)>,
-    (id, ok, started): (i64, Option<bool>, Instant),
+    done: &TurnDone,
 ) {
-    crate::lock_or_recover(running, "running").remove(&id);
-    if let Some(ok) = ok {
-        note_turn_done(hub, cooldown, id, ok, started);
-    }
+    running.remove(&done.member_id);
+    note_turn_done(hub, cooldown, done.member_id, done.ok, done.started);
 }
 
-type RunningTurns = std::sync::Mutex<HashMap<i64, (i64, bool)>>;
-type TurnDone = (i64, Option<bool>, Instant);
-
-/// Agent run cycle: every two seconds to see which agent has a job, run a maximum of three rounds at a time.
+/// Start the turns that can run now, then wait until something can change that: a wake, a
+/// finished turn, or the next tick. The tick covers quota resets, retry waits and message
+/// batches. A turn that must wait only stays in the inbox, so it never wakes the loop itself.
 pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) {
-    let sem = Arc::new(Semaphore::new(MAX_PARALLEL));
-    let running: Arc<RunningTurns> = Arc::default();
+    let mut running = RunningTurns::new();
     let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
-    // `None`: Turn not running due to lack of RAM, uncalculated or damaged.
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<TurnDone>();
     loop {
         while let Ok(done) = done_rx.try_recv() {
-            handle_done_turn(&hub, &running, &mut cooldown, done);
+            handle_done_turn(&hub, &mut running, &mut cooldown, &done);
         }
         // After reading the turn result: the delayed report failure does not reset the delayed wait.
         apply_wake_now(&hub, &mut cooldown);
         if let Err(error) = hub.dispatch_expired_quotas() {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not dispatch after quota reset");
         }
-        // Lack of RAM (#22): not opening a new turn, the message remains in the inbox until the RAM is restored.
-        let low_memory = hub.memory_low();
-        let ids = hub.agents_with_work().unwrap_or_default();
-        // An agent that stopped waiting (stopped, removed, nothing pending) may be told again later.
-        crate::lock_or_recover(&hub.queued_notice, "queued_notice").retain(|id| ids.contains(id));
-        for id in ids {
-            if reserve_turn(&hub, &running, &cooldown, low_memory, id) {
-                spawn_scheduled_turn(&hub, &eng, &sem, &running, &done_tx, id);
-            }
-        }
-        let has_running = !crate::lock_or_recover(&running, "running").is_empty();
+        // Also reports the recovery when no turn is waiting.
+        hub.memory_low();
+        start_ready_turns(&hub, &eng, &mut running, &mut cooldown, &done_tx);
         tokio::select! {
             biased;
             _ = ct.cancelled() => break,
-            Some(done) = done_rx.recv(), if has_running => {
-                handle_done_turn(&hub, &running, &mut cooldown, done);
+            Some(done) = done_rx.recv() => {
+                handle_done_turn(&hub, &mut running, &mut cooldown, &done);
             }
+            _ = hub.scheduler_wake.notified() => {}
             _ = tokio::time::sleep(TICK) => {}
         }
     }
 }
 
-fn reserve_turn(
-    hub: &Hub,
-    running: &RunningTurns,
-    cooldown: &HashMap<i64, (u32, Instant)>,
-    low_memory: bool,
-    id: i64,
-) -> bool {
-    if crate::lock_or_recover(running, "running").contains_key(&id) {
-        return false;
-    }
-    if cooldown
-        .get(&id)
-        .is_some_and(|(_, until)| *until > Instant::now())
-    {
-        return false;
-    }
-    if low_memory {
-        record_member_wait(&hub.conn(), id, WaitReason::Memory);
-        hub.note_memory_hold_for(id);
-        return false;
-    }
-    let Ok(Some(job)) = hub.snapshot_agent_job(id) else {
-        return false;
-    };
-    // The inbox and access decision are captured after obtaining a permit.
-    crate::lock_or_recover(running, "running").insert(id, (job.room_id, false));
-    true
-}
-
-fn spawn_scheduled_turn(
+fn start_ready_turns(
     hub: &Arc<Hub>,
     eng: &AgentEngine,
-    sem: &Arc<Semaphore>,
-    running: &Arc<RunningTurns>,
-    done_tx: &tokio::sync::mpsc::UnboundedSender<TurnDone>,
+    running: &mut RunningTurns,
+    cooldown: &mut HashMap<i64, (u32, Instant)>,
+    done_tx: &UnboundedSender<TurnDone>,
+) {
+    let ids = match hub.agents_with_work() {
+        Ok(ids) => ids,
+        Err(error) => {
+            // Keep `queued_notice`: an unknown inbox must not repeat the notice later.
+            tracing::warn!(target: super::LOG_TARGET, %error, "Could not read agents with pending messages");
+            return;
+        }
+    };
+    // An agent that stopped waiting (stopped, removed, nothing pending) may be told again later.
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").retain(|id| ids.contains(id));
+    for id in ids {
+        let cooling = cooldown
+            .get(&id)
+            .is_some_and(|(_, until)| *until > Instant::now());
+        if !cooling && !running.contains_key(&id) {
+            start_turn(hub, eng, running, cooldown, done_tx, id);
+        }
+    }
+}
+
+fn start_turn(
+    hub: &Arc<Hub>,
+    eng: &AgentEngine,
+    running: &mut RunningTurns,
+    cooldown: &mut HashMap<i64, (u32, Instant)>,
+    done_tx: &UnboundedSender<TurnDone>,
     id: i64,
 ) {
+    let started = Instant::now();
+    // Registered before admission, so a stop or a room deletion right after it finds the turn.
     let cancel = CancellationToken::new();
     crate::lock_or_recover(&hub.agent_runs, "agent_runs").insert(id, cancel.clone());
     let exited = CancellationToken::new();
     crate::lock_or_recover(&hub.turn_exits, "turn_exits").insert(id, exited.clone());
     let exit_guard = exited.drop_guard();
-    let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
-    let running = running.clone();
+    let (mut job, turn) = match admit_agent_turn(hub, running, id, &cancel) {
+        Ok(Some(admitted)) => admitted,
+        Ok(None) => {
+            crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(target: super::LOG_TARGET, "Agent #{id}: could not read turn settings: {error}");
+            crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
+            note_turn_done(hub, cooldown, id, false, started);
+            return;
+        }
+    };
+    let mut done = DoneSignal {
+        tx: done_tx.clone(),
+        member_id: id,
+        ok: false,
+        started,
+    };
+    let (hub, eng) = (hub.clone(), eng.clone());
     tokio::spawn(async move {
         // Signals the end of this task, however it ends.
         let _exit_guard = exit_guard;
-        let started = Instant::now();
-        let (_permit, mut job, turn) = match super::acquire_agent_turn(
-            &hub, &sem, &running, id, &cancel,
-        )
-        .await
-        {
-            Ok(Some(turn)) => turn,
-            Err(error) => {
-                tracing::warn!(target: super::LOG_TARGET, "Agent #{id}: could not read turn settings: {error}");
-                crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
-                // The scheduler can already have stopped during Hub shutdown.
-                let _ = done.send((id, Some(false), started));
-                return;
-            }
-            Ok(None) => {
-                crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
-                // The scheduler can already have stopped during Hub shutdown.
-                let _ = done.send((id, None, started));
-                return;
-            }
-        };
         // Keep turn fields available when RUST_LOG is set to warn.
         let span = tracing::warn_span!(target: super::LOG_TARGET,
             "agent_turn",
@@ -568,7 +597,7 @@ fn spawn_scheduled_turn(
             hub.load_turn_rules(&mut job);
             let cancelled = cancel.clone();
             let result = run_agent_turn(&hub, &eng, &job, cancel).await;
-            let ok = finish_scheduled_turn(
+            done.ok = finish_scheduled_turn(
                 &hub,
                 &job,
                 &turn,
@@ -577,8 +606,7 @@ fn spawn_scheduled_turn(
                 rules_before,
                 &result,
             );
-            // The scheduler can already have stopped during Hub shutdown.
-            let _ = done.send((id, Some(ok), started));
+            drop(done);
         }
         .instrument(span)
         .await;
@@ -701,3 +729,6 @@ fn notify_new_rules(hub: &Hub, job: &AgentJob, rules_before: i64) {
         tracing::warn!(target: super::LOG_TARGET, %error, "Could not notify agent of permission grants");
     }
 }
+
+#[cfg(test)]
+mod tests;

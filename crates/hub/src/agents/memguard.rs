@@ -215,7 +215,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        agents::{AgentEngine, MAX_PARALLEL, Provider, TICK, agent_loop},
+        agents::{AgentEngine, MAX_WRITE_TURNS, Provider, TICK, agent_loop},
         db,
         runner::write_mcp_config,
     };
@@ -492,7 +492,7 @@ mod tests {
         let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
         let free = Arc::new(AtomicU64::new(50));
         hub.guard_memory(guard(Some(15), &free));
-        let total = MAX_PARALLEL + 2;
+        let total = MAX_WRITE_TURNS + 2;
         let codes: Vec<String> = (0..total)
             .map(|_| {
                 let room = hub
@@ -527,14 +527,14 @@ mod tests {
         ));
         wait_for(
             "all slots to fill",
-            || runs(dir.path()).len() == MAX_PARALLEL,
+            || runs(dir.path()).len() == MAX_WRITE_TURNS,
             || debug_state(&hub, dir.path(), &codes),
         )
         .await;
         assert_eq!(
             hub.agent_runs.lock().unwrap().len(),
-            total,
-            "some turns are waiting for a slot"
+            MAX_WRITE_TURNS,
+            "the other turns wait in the inbox"
         );
 
         free.store(5, Ordering::SeqCst);
@@ -556,13 +556,16 @@ mod tests {
         // Indicates when a missed turn has left the agent's running list.
         wait_for(
             "waiting turns to return to the queue",
-            || held() == total - MAX_PARALLEL && idle(),
+            || held() == total - MAX_WRITE_TURNS && idle(),
             || debug_state(&hub, dir.path(), &codes),
         )
         .await;
         assert!(hub.agent_runs.lock().unwrap().is_empty());
-        assert_eq!(runs(dir.path()).len(), MAX_PARALLEL);
-        assert_eq!(hub.agents_with_work().unwrap().len(), total - MAX_PARALLEL);
+        assert_eq!(runs(dir.path()).len(), MAX_WRITE_TURNS);
+        assert_eq!(
+            hub.agents_with_work().unwrap().len(),
+            total - MAX_WRITE_TURNS
+        );
 
         free.store(50, Ordering::SeqCst);
         wait_for(

@@ -75,7 +75,8 @@ pub(crate) const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
-    wakers: Mutex<HashMap<i64, Arc<Notify>>>,
+    /// Wakes the agent loop to look for work before its next tick.
+    pub(crate) scheduler_wake: Notify,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
@@ -339,7 +340,7 @@ impl Hub {
     pub fn new(conn: Connection) -> Self {
         Self {
             db: Mutex::new(conn),
-            wakers: Mutex::new(HashMap::new()),
+            scheduler_wake: Notify::new(),
             canvas: Mutex::new(HashMap::new()),
             canvas_files: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),
@@ -380,22 +381,15 @@ impl Hub {
             .map_err(anyhow::Error::from)?
     }
 
-    fn waker(&self, member_id: i64) -> Arc<Notify> {
-        crate::lock_or_recover(&self.wakers, "wakers")
-            .entry(member_id)
-            .or_default()
-            .clone()
-    }
-
     #[cfg(test)]
-    pub(crate) fn take_wake_for_test(&self, member_id: i64) -> bool {
-        let waker = self.waker(member_id);
-        std::pin::pin!(waker.notified()).enable()
+    pub(crate) fn take_wake_for_test(&self) -> bool {
+        std::pin::pin!(self.scheduler_wake.notified()).enable()
     }
 
+    /// Tell the agent loop that these members have work. Call it after the commit.
     pub(crate) fn wake(&self, ids: &[i64]) {
-        for id in ids {
-            self.waker(*id).notify_one();
+        if !ids.is_empty() {
+            self.scheduler_wake.notify_one();
         }
     }
 

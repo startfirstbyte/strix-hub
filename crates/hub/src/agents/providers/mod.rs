@@ -89,8 +89,7 @@ pub(crate) fn initial_cli_session(provider: Provider) -> Option<String> {
 }
 
 impl Hub {
-    /// Re-read the rule of thumb for the turn.
-    /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
+    /// Load the permission rules right before the turn starts, so the latest approvals apply.
     pub(crate) fn load_turn_rules(&self, job: &mut AgentJob) {
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex {

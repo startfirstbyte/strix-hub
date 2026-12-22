@@ -36,7 +36,7 @@ flowchart LR
 | --- | --- | --- |
 | Assignment | The first non-Master member with the label. Load is ignored. | `prepare_tasks` |
 | Dispatch | A member with a `queued`, `running`, or `failed` task gets no new task. | `dispatch_ready_tasks_for` (`busy_members`) |
-| Turn reservation | A turn with `can_write` waits while another member's write turn runs in the same room. At most 3 turns run in the Hub, and low memory delays new turns. | `should_defer_code_turn`, `MAX_PARALLEL`, `memguard` |
+| Turn reservation | A turn with `can_write` waits while another member's write turn runs in the same room. At most 3 write turns and 3 read turns run in the Hub, and low memory delays new turns. | `should_defer_code_turn`, `MAX_WRITE_TURNS`, `MAX_READ_TURNS`, `memguard` |
 | Provider command | Full access requires a writer. Read-only profiles differ by provider. | `full_access.rs`, `claude.rs`, `antigravity.rs`, `codex.rs` |
 
 ### The conflated concept

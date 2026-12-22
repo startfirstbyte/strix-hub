@@ -12,13 +12,12 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-#[tokio::test]
-async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
+#[test]
+fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
@@ -53,11 +52,9 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
         .unwrap();
     hub.post_user(&room.code, "@Claude make the second edit")
         .unwrap();
-    let sem = Semaphore::new(2);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = CancellationToken::new();
-    let (_permit, job, turn) = acquire_agent_turn(&hub, &sem, &running, codex, &cancel)
-        .await
+    let (job, turn) = admit_agent_turn(&hub, &mut running, codex, &cancel)
         .unwrap()
         .unwrap();
     assert!(turn.woken_by_user);
@@ -69,17 +66,16 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
         hub.write_policy(&hub.conn(), codex).unwrap(),
         crate::permissions::WritePolicy::Full
     );
-    assert!(running.lock().unwrap()[&codex].1);
+    assert!(running[&codex].1);
     assert!(
-        acquire_agent_turn(&hub, &sem, &running, claude, &CancellationToken::new())
-            .await
+        admit_agent_turn(&hub, &mut running, claude, &CancellationToken::new())
             .unwrap()
             .is_none()
     );
 }
 
-#[tokio::test]
-async fn full_access_applies_to_all_eligible_writers_in_the_room() {
+#[test]
+fn full_access_applies_to_all_eligible_writers_in_the_room() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
@@ -141,26 +137,22 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
     hub.create_tasks(&master, &specs).unwrap();
     hub.dispatch_for_test(&room.code);
 
-    let sem = Semaphore::new(3);
-    let running = std::sync::Mutex::new(HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     // A turn with neither a user chat wake nor a task stays in the base room mode.
     {
-        let (_, job, turn) =
-            acquire_agent_turn(&hub, &sem, &running, codex, &CancellationToken::new())
-                .await
-                .unwrap()
-                .unwrap();
+        let (job, turn) = admit_agent_turn(&hub, &mut running, codex, &CancellationToken::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::Auto));
         assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
         assert_eq!(job.turn_access, Some(TurnAccess::Read));
         assert!(!job.can_write);
-        assert!(!running.lock().unwrap()[&codex].1);
+        assert!(!running[&codex].1);
     }
     // Both eligible writers receive FullAccess in the same room.
     for writer in [agy, claude] {
         let cancel = CancellationToken::new();
-        let (_, job, turn) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
-            .await
+        let (job, turn) = admit_agent_turn(&hub, &mut running, writer, &cancel)
             .unwrap()
             .unwrap();
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
@@ -168,20 +160,19 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
         assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
         if writer == agy {
             assert!(
-                acquire_agent_turn(&hub, &sem, &running, claude, &cancel)
-                    .await
+                admit_agent_turn(&hub, &mut running, claude, &cancel)
                     .unwrap()
                     .is_none()
             );
         }
         hub.finish_full_access_turn(&job);
-        running.lock().unwrap().remove(&writer);
+        running.remove(&writer);
     }
     assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
 }
 
-#[tokio::test]
-async fn changing_mode_cancels_full_access_before_another_launch() {
+#[test]
+fn changing_mode_cancels_full_access_before_another_launch() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
@@ -194,14 +185,12 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
         .launch_test_agent(&room.code, Provider::Claude, &["Code review"])
         .unwrap();
     hub.set_agent_session(writer, "session").unwrap();
-    let sem = Semaphore::new(1);
-    let running = std::sync::Mutex::new(HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     // A turn the user woke may write, which Full access needs.
     hub.post_user(&room.code, "@Codex start").unwrap();
     hub.grant_full_access(&room.code).unwrap();
     let cancel = CancellationToken::new();
-    let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
-        .await
+    let (job, _) = admit_agent_turn(&hub, &mut running, writer, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
@@ -210,15 +199,15 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
     assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
     assert!(cancel.is_cancelled());
     assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
-    running.lock().unwrap().remove(&writer);
+    running.remove(&writer);
     // Restarting one member cancels only its running turn without revoking the room grant.
     hub.grant_full_access(&room.code).unwrap();
     hub.restart_agent(other).unwrap();
     assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
 }
 
-#[tokio::test]
-async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
+#[test]
+fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
@@ -260,18 +249,17 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         .unwrap();
     let original_job = hub.agent_job(member).unwrap().unwrap();
     assert!(original_job.can_write);
-    let sem = Semaphore::new(1);
-    let held = sem.acquire().await.unwrap();
     let cancel = CancellationToken::new();
-    let running = std::sync::Mutex::new(HashMap::from([(member, (room.id, false))]));
-    running.lock().unwrap().insert(other, (room.id, true));
-    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-    tokio::pin!(waiting);
-    tokio::select! {
-        biased;
-        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-        _ = std::future::ready(()) => {}
-    }
+    // Turns of other rooms hold every slot.
+    let busy = (1..=MAX_READ_TURNS as i64).map(|n| (-n, (0, false)));
+    let full = || crate::agents::RunningTurns::from_iter(busy.clone());
+    assert!(
+        admit_agent_turn(&hub, &mut full(), member, &cancel)
+            .unwrap()
+            .is_none(),
+        "The queued worker took an occupied slot"
+    );
+    let mut running = crate::agents::RunningTurns::from([(other, (room.id, true))]);
     hub.update_member_labels(member, &[], None, None).unwrap();
     let master = hub.agent_job(other).unwrap().unwrap().key;
     let tasks = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
@@ -289,8 +277,9 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
             &format!("@{mention} Proceed with the updated settings"),
         )
         .unwrap();
-    drop(held);
-    let (permit, job, turn) = waiting.await.unwrap().unwrap();
+    let (job, turn) = admit_agent_turn(&hub, &mut running, member, &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
     assert_eq!(job.permission_mode, turn.permission_mode);
     assert_eq!(turn.inbox_mark, follow_up);
@@ -303,23 +292,22 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         args.windows(2)
             .any(|pair| pair == ["--sandbox", "read-only"])
     );
-    drop(permit);
 
-    let held = sem.acquire().await.unwrap();
-    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-    tokio::pin!(waiting);
-    tokio::select! {
-        biased;
-        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-        _ = std::future::ready(()) => {}
-    }
+    running.remove(&member);
+    assert!(
+        admit_agent_turn(&hub, &mut full(), member, &cancel)
+            .unwrap()
+            .is_none(),
+        "The queued worker took an occupied slot"
+    );
     hub.update_member_labels(member, &[code_label], None, None)
         .unwrap();
-    drop(held);
-    let (_, job, _) = waiting.await.unwrap().unwrap();
+    let (job, _) = admit_agent_turn(&hub, &mut running, member, &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(job.turn_access, Some(TurnAccess::Read));
     assert!(!job.can_write);
-    assert!(!running.lock().unwrap()[&member].1);
+    assert!(!running[&member].1);
 }
 
 #[test]

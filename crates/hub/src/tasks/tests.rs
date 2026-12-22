@@ -437,8 +437,8 @@ fn a_history_failure_does_not_block_task_dispatch() {
     assert_stages(&h, 1, &[]);
 }
 
-#[tokio::test]
-async fn task_records_memory_wait_and_quota_failure() {
+#[test]
+fn task_records_memory_wait_and_quota_failure() {
     use crate::agents::memguard::{MemoryGuard, MemoryStatus};
     let h = hub();
     let (_, master, worker, _) = assigned_worker(&h, "Code");
@@ -454,14 +454,15 @@ async fn task_records_memory_wait_and_quota_failure() {
             total: 100,
         })
     }));
-    let sem = tokio::sync::Semaphore::new(1);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let token = tokio_util::sync::CancellationToken::new();
-    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
-    assert!(admit().await.unwrap().is_none());
-    assert!(admit().await.unwrap().is_none());
+    let admit = |running: &mut crate::agents::RunningTurns| {
+        crate::agents::admit_agent_turn(&h, running, worker, &token)
+    };
+    assert!(admit(&mut running).unwrap().is_none());
+    assert!(admit(&mut running).unwrap().is_none());
     h.guard_memory(MemoryGuard::off());
-    let (_permit, _, turn) = admit().await.unwrap().unwrap();
+    let (_, turn) = admit(&mut running).unwrap().unwrap();
     h.settle_task_turn(
         worker,
         Instant::now(),
@@ -485,19 +486,20 @@ async fn task_records_memory_wait_and_quota_failure() {
     );
 }
 
-#[tokio::test]
-async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
+#[test]
+fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
     let h = hub();
     let (room, master, worker, _) = assigned_worker(&h, "Code");
-    let sem = tokio::sync::Semaphore::new(2);
-    let running = std::sync::Mutex::new(std::collections::HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     let token = tokio_util::sync::CancellationToken::new();
     let other = tokio_util::sync::CancellationToken::new();
     let rid = h.agent_job(worker).unwrap().unwrap().room_id;
-    running.lock().unwrap().insert(master, (rid, true));
-    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
-    assert!(admit().await.unwrap().is_none());
-    assert!(admit().await.unwrap().is_none());
+    running.insert(master, (rid, true));
+    let admit = |running: &mut crate::agents::RunningTurns| {
+        crate::agents::admit_agent_turn(&h, running, worker, &token)
+    };
+    assert!(admit(&mut running).unwrap().is_none());
+    assert!(admit(&mut running).unwrap().is_none());
     assert_eq!(task_status(&h, 1), "queued");
     assert_stages(
         &h,
@@ -508,8 +510,8 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
             ("wait", Some("writer_lock")),
         ],
     );
-    running.lock().unwrap().clear();
-    let (_permit, job, turn) = admit().await.unwrap().unwrap();
+    running.clear();
+    let (job, turn) = admit(&mut running).unwrap().unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
     assert!(job.can_write);
     let policy = || h.write_policy(&h.conn(), worker).unwrap();
@@ -520,13 +522,11 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
             .iter()
             .any(|m| m.id == worker && m.writer)
     );
-    let reader = crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
-        .await
+    let reader = crate::agents::admit_agent_turn(&h, &mut running, master, &other)
         .unwrap()
         .expect("a read turn does not wait for the writer");
-    assert_eq!(reader.1.turn_access, Some(crate::agents::TurnAccess::Read));
-    drop(reader);
-    running.lock().unwrap().remove(&master);
+    assert_eq!(reader.0.turn_access, Some(crate::agents::TurnAccess::Read));
+    running.remove(&master);
     h.agent_runs
         .lock()
         .unwrap()
@@ -541,8 +541,8 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
 }
 
-#[tokio::test]
-async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
+#[test]
+fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     let h = hub();
     let (room, master, key, reviewer, _) = setup_room_with_worker(&h, "codex");
     h.update_member_labels(
@@ -566,19 +566,14 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     h.dispatch_for_test(&room);
     h.post_user(&room, "@Codex review this change").unwrap();
     h.grant_full_access(&room).unwrap();
-    let sem = tokio::sync::Semaphore::new(2);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (_writer_permit, writer, _) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
-    let (_reader_permit, reader, turn) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, reviewer, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
+    let (writer, _) = crate::agents::admit_agent_turn(&h, &mut running, master, &cancel)
+        .unwrap()
+        .unwrap();
+    let (reader, turn) = crate::agents::admit_agent_turn(&h, &mut running, reviewer, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(writer.can_write);
     assert_eq!(
         writer.permission_mode,
@@ -600,15 +595,15 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
 }
 
 /// Admit the member's next turn after a permission decision woke it, with no task in play.
-async fn turn_after_permission_decision(
+fn turn_after_permission_decision(
     decision: &str,
 ) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
-    permission_decision_turn(decision, false).await
+    permission_decision_turn(decision, false)
 }
 
 /// With `mid_turn`, the running turn reads the decision notice and misses the new rule,
 /// so the Hub wakes the member with the "granted during the previous turn" notice instead.
-async fn permission_decision_turn(
+fn permission_decision_turn(
     decision: &str,
     mid_turn: bool,
 ) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
@@ -630,30 +625,27 @@ async fn permission_decision_turn(
                 .unwrap()
         );
     }
-    let sem = tokio::sync::Semaphore::new(1);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (_permit, job, turn) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
+    let (job, turn) = crate::agents::admit_agent_turn(&h, &mut running, master, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(!turn.woken_by_user, "{decision}");
     assert_eq!(turn.exec_task_id, None, "{decision}");
     (job, turn)
 }
 
-#[tokio::test]
-async fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
-    let (job, turn) = turn_after_permission_decision("once").await;
+#[test]
+fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
+    let (job, turn) = turn_after_permission_decision("once");
     assert!(turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
     assert!(job.can_write);
 }
 
-#[tokio::test]
-async fn mid_turn_grant_wake_opens_a_write_turn() {
-    let (job, turn) = permission_decision_turn("once", true).await;
+#[test]
+fn mid_turn_grant_wake_opens_a_write_turn() {
+    let (job, turn) = permission_decision_turn("once", true);
     assert!(turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
     assert!(job.can_write);
@@ -680,16 +672,16 @@ fn grant_notices_include_the_mid_turn_retry_notice() {
     }
 }
 
-#[tokio::test]
-async fn denial_wake_stays_a_read_turn() {
-    let (job, turn) = turn_after_permission_decision("deny").await;
+#[test]
+fn denial_wake_stays_a_read_turn() {
+    let (job, turn) = turn_after_permission_decision("deny");
     assert!(!turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Read));
     assert!(!job.can_write);
 }
 
-#[tokio::test]
-async fn task_label_controls_write_access_for_member_without_code_label() {
+#[test]
+fn task_label_controls_write_access_for_member_without_code_label() {
     for (label, access) in [
         ("Code", crate::agents::TurnAccess::Write),
         ("Testing", crate::agents::TurnAccess::Write),
@@ -706,19 +698,19 @@ async fn task_label_controls_write_access_for_member_without_code_label() {
         h.create_tasks(&key, &[task]).unwrap();
         h.dispatch_for_test(&room);
         h.grant_full_access(&room).unwrap();
-        let sem = tokio::sync::Semaphore::new(2);
         let room_id = h.room_info(&room).unwrap().id;
-        let running =
-            std::sync::Mutex::new(std::collections::HashMap::from([(master, (room_id, true))]));
+        let mut running = crate::agents::RunningTurns::from([(master, (room_id, true))]);
         let cancel = tokio_util::sync::CancellationToken::new();
-        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
+        let admit = |running: &mut crate::agents::RunningTurns| {
+            crate::agents::admit_agent_turn(&h, running, worker, &cancel)
+        };
         if access.can_write() {
-            assert!(admit().await.unwrap().is_none(), "{label} must wait");
-            running.lock().unwrap().clear();
+            assert!(admit(&mut running).unwrap().is_none(), "{label} must wait");
+            running.clear();
         }
-        let (_permit, job, _) = admit().await.unwrap().unwrap();
+        let (job, _) = admit(&mut running).unwrap().unwrap();
         assert_eq!(job.turn_access, Some(access), "{label}");
-        assert_eq!(running.lock().unwrap()[&worker].1, access.can_write());
+        assert_eq!(running[&worker].1, access.can_write());
         assert_eq!(job.can_write, access.can_write());
         assert_eq!(
             h.agent_job(worker).unwrap().unwrap().can_write,
@@ -2978,8 +2970,8 @@ fn review_prefers_a_different_author_even_for_forward_dependencies() {
     assert_eq!(task_members(&h), vec![master, master, worker]);
 }
 
-#[tokio::test]
-async fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
+#[test]
+fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
     let h = hub();
     let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
     h.update_member_labels(worker, &[label_id(&h, "Code")], None, None)
@@ -3006,14 +2998,12 @@ async fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
     assert_eq!(task_status(&h, 1), "queued");
     assert_eq!(task_status(&h, 2), "queued");
     assert!(
-        crate::agents::acquire_agent_turn(
+        crate::agents::admit_agent_turn(
             &h,
-            &tokio::sync::Semaphore::new(1),
-            &std::sync::Mutex::default(),
+            &mut crate::agents::RunningTurns::new(),
             worker,
             &tokio_util::sync::CancellationToken::new(),
         )
-        .await
         .unwrap()
         .is_none()
     );

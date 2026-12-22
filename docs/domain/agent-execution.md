@@ -17,8 +17,9 @@ The Hub schedules agent turns, resumes saved CLI sessions, and delivers turn res
 
 ## Turn Scheduling, Timeouts, and Retries
 
-- The Hub runs one turn per member and at most three in parallel. In a room, one turn may hold the writer lock at a time. The Hub uses the executing task to decide access when a task exists. A user chat turn with no executing task is a write turn and takes the same lock. Read turns of every provider run alongside it, because their profiles cannot modify the working tree. Low memory delays new turns. [Write Access](permissions.md#write-access).
+- The Hub runs one turn per member, with at most three write turns and three read turns at once across rooms. Read turns have their own slots, so long write turns cannot hold up a review. When slots are full, the member whose message has waited longest goes first. In a room, one turn may hold the writer lock at a time. The Hub uses the executing task to decide access when a task exists. A user chat turn with no executing task is a write turn and takes the same lock. Read turns of every provider run alongside it, because their profiles cannot modify the working tree. Low memory delays new turns. [Write Access](permissions.md#write-access).
 - The default limit is 60 minutes of active time, configurable through `STRIX_TURN_TIMEOUT_MINS`. Waiting for in-turn approval pauses the clock.
+- User and Hub messages, Resume, Restart, and a finished turn wake the scheduler at once. A two-second tick covers quota resets, retry waits, and message batches. A turn that has to wait stays in the inbox and does not start a task.[^runner]
 - A failed turn records an event and retries after 1, 2, or 4 minutes, doubling up to 15 minutes.[^runner]
 
 ## Resume, Restart, and Remove
@@ -33,7 +34,7 @@ On startup, the Hub returns interrupted turns to the waiting state.[^runner]
 
 ## Turn Results and Source Paths
 
-Start at [`agent_loop`](../../crates/hub/src/agents/scheduler.rs). The scheduler reads [job settings](../../crates/hub/src/agents/jobs.rs) and refreshes them when a turn slot opens. [`run_agent_turn`](../../crates/hub/src/agents/turn.rs) calls [provider dispatch](../../crates/hub/src/agents/providers/mod.rs) to select the execution path. On success, the Hub settles the inbox, sends the reply to Rooms and Chat, and delivers the turn outcome to Work Planning. Permissions and Approval supplies write policy and in-turn decisions. [Rooms and Chat](rooms-and-chat.md) · [Work Planning](work-planning.md) · [Permissions and Approval](permissions.md).
+Start at [`agent_loop`](../../crates/hub/src/agents/scheduler.rs). The scheduler reads [job settings](../../crates/hub/src/agents/jobs.rs) when it admits a turn. [`run_agent_turn`](../../crates/hub/src/agents/turn.rs) calls [provider dispatch](../../crates/hub/src/agents/providers/mod.rs) to select the execution path. On success, the Hub settles the inbox, sends the reply to Rooms and Chat, and delivers the turn outcome to Work Planning. Permissions and Approval supplies write policy and in-turn decisions. [Rooms and Chat](rooms-and-chat.md) · [Work Planning](work-planning.md) · [Permissions and Approval](permissions.md).
 
 For provider commands, sign-in, and output formats, see the [CLI adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents).
 

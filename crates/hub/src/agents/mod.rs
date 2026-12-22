@@ -22,10 +22,9 @@ pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
 pub(crate) use prompts::prompt;
 pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
-pub(crate) use scheduler::acquire_agent_turn;
 pub use scheduler::agent_loop;
 #[cfg(test)]
-pub(crate) use scheduler::label_turn_access;
+pub(crate) use scheduler::{RunningTurns, admit_agent_turn, label_turn_access};
 use serde::Serialize;
 use serde_json::Value;
 pub(crate) use session::move_project_agents;
@@ -86,8 +85,12 @@ fn turn_timeout_from(value: Option<&str>) -> Duration {
         .filter(|duration| Instant::now().checked_add(*duration).is_some())
         .unwrap_or(TURN_TIMEOUT)
 }
-/// The number of agents running simultaneously on the machine.
-pub(crate) const MAX_PARALLEL: usize = 3;
+/// Write turns running at once on the machine, across rooms. A room runs one at a time.
+pub(crate) const MAX_WRITE_TURNS: usize = 3;
+/// Read turns running at once on the machine. They have their own slots, so long write turns
+/// cannot hold up a review or a plan. Both limits match the former shared limit of three, and
+/// [`memguard`] still pauses new turns when memory is low.
+pub(crate) const MAX_READ_TURNS: usize = 3;
 /// Claude Code's file-editing tool, blocked by a non-writer agent in Automatic mode.
 pub(crate) const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub(crate) const TICK: Duration = Duration::from_secs(2);

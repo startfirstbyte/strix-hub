@@ -127,8 +127,10 @@ impl Hub {
             let conn = self.conn();
             self.stop_agent(member_id);
             let tx = conn.unchecked_transaction()?;
-            let woken = restart_in(&tx, member_id)?;
+            let mut woken = restart_in(&tx, member_id)?;
             tx.commit()?;
+            // Pending messages can run now that `mark_resumed` ended the retry wait.
+            woken.push(member_id);
             woken
         };
         self.wake(&woken);
@@ -199,9 +201,10 @@ impl Hub {
             "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
             params![member_id, msg],
         )?;
-        let woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
+        let mut woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
         tx.commit()?;
         drop(conn);
+        woken.push(member_id);
         self.wake(&woken);
         Ok(())
     }

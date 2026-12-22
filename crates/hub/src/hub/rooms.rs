@@ -233,7 +233,6 @@ impl Hub {
         drop(conn);
 
         for member in &members {
-            crate::lock_or_recover(&self.wakers, "wakers").remove(member);
             crate::lock_or_recover(&self.wake_now, "wake_now").remove(member);
             crate::lock_or_recover(&self.resumed_at, "resumed_at").remove(member);
             crate::lock_or_recover(&self.codex_rollouts, "codex_rollouts").remove(member);
