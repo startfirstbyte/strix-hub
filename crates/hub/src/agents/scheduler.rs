@@ -146,7 +146,17 @@ impl Hub {
     }
 
     /// User requests still waiting to be delivered, with the current wait reason.
+    #[cfg(test)]
     pub(crate) fn queued_requests(&self, code: &str) -> Result<Vec<QueuedRequest>> {
+        self.queued_requests_in(&self.conn(), code)
+    }
+
+    /// User requests still waiting to be delivered, read under the caller's connection lock.
+    pub(crate) fn queued_requests_in(
+        &self,
+        conn: &rusqlite::Connection,
+        code: &str,
+    ) -> Result<Vec<QueuedRequest>> {
         let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
         let now = unix_now();
         let retry = {
@@ -154,7 +164,6 @@ impl Hub {
             map.retain(|_, until| *until > now);
             map.clone()
         };
-        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT m.id, m.label, msg.id, msg.body,
                     (m.status = 'working' OR m.pid IS NOT NULL),

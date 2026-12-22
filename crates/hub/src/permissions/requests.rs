@@ -565,6 +565,7 @@ impl Hub {
     }
 
     /// The license plate number is pending approval from the room.
+    #[cfg(test)]
     pub(crate) fn pending_permission_count(&self, room_id: i64) -> Result<i64> {
         super::pending_count(&self.conn(), room_id)
     }

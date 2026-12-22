@@ -6,21 +6,23 @@
 //! Bump the canvas version when files change so the UI can refresh.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+use tracing::instrument::WithSubscriber;
 
 use crate::{
     git::{self, GitStatus, PrState},
@@ -34,6 +36,8 @@ pub(crate) const TICK: Duration = Duration::from_secs(10);
 pub(crate) const PR_EVERY: Duration = Duration::from_secs(120);
 /// A room is active if it was opened or received a message within this many seconds.
 pub(crate) const ACTIVE_SECS: i64 = 3600;
+/// Maximum rooms checked concurrently in `watch_loop`.
+const MAX_WATCH_CONCURRENCY: usize = 4;
 
 /// The git and gh commands are on the machine.
 #[derive(Clone, Default)]
@@ -229,7 +233,10 @@ impl Hub {
     }
 
     pub fn room_prs(&self, room: i64) -> Result<Vec<PrView>> {
-        let conn = self.conn();
+        Self::room_prs_in(&self.conn(), room)
+    }
+
+    pub(crate) fn room_prs_in(conn: &Connection, room: i64) -> Result<Vec<PrView>> {
         let mut stmt = conn.prepare(
             "SELECT repo, number, linked_by, title, url, state, checks, failing, review, conflict, additions, deletions, comments, checked_at
              FROM room_prs WHERE room_id = ?1 ORDER BY state IN ('merged','closed'), number DESC",
@@ -334,45 +341,49 @@ impl Hub {
         changed
     }
 
-    /// All the information for popover Environment and changes.
+    /// All the information for popover Environment and changes, read under a single DB lock.
     pub fn environment(&self, code: &str) -> Result<Value> {
-        let info = self.room_info(code)?;
-        let rid = info.id;
-        let git: Option<Value> = self
-            .conn()
-            .query_row(
-                "SELECT branch, upstream, ahead, behind, dirty, repo, checked_at FROM room_git WHERE room_id=?1",
-                [rid],
-                |r| {
-                    Ok(json!({
-                        "branch": r.get::<_, Option<String>>(0)?,
-                        "upstream": r.get::<_, Option<String>>(1)?,
-                        "ahead": r.get::<_, i64>(2)?,
-                        "behind": r.get::<_, i64>(3)?,
-                        "dirty": r.get::<_, i64>(4)?,
-                        "repo": r.get::<_, Option<String>>(5)?,
-                        "checked_at": r.get::<_, i64>(6)?,
-                    }))
-                },
-            )
-            .optional()?;
-        let members: Vec<Value> = {
+        let (info, git, members, prs, pending_permissions) = {
             let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, m.status, m.folder, m.git_branch, m.app FROM members m
-                 WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
-            )?;
-            stmt.query_map([rid], |r| {
-                Ok(json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "label": r.get::<_, String>(1)?,
-                    "status": r.get::<_, String>(2)?,
-                    "folder": r.get::<_, Option<String>>(3)?,
-                    "branch": r.get::<_, Option<String>>(4)?,
-                    "app": r.get::<_, String>(5)?,
-                }))
-            })?
-            .collect::<Result<_, _>>()?
+            let info = Self::room_info_in(&conn, code)?;
+            let rid = info.id;
+            let git: Option<Value> = conn
+                .query_row(
+                    "SELECT branch, upstream, ahead, behind, dirty, repo, checked_at FROM room_git WHERE room_id=?1",
+                    [rid],
+                    |r| {
+                        Ok(json!({
+                            "branch": r.get::<_, Option<String>>(0)?,
+                            "upstream": r.get::<_, Option<String>>(1)?,
+                            "ahead": r.get::<_, i64>(2)?,
+                            "behind": r.get::<_, i64>(3)?,
+                            "dirty": r.get::<_, i64>(4)?,
+                            "repo": r.get::<_, Option<String>>(5)?,
+                            "checked_at": r.get::<_, i64>(6)?,
+                        }))
+                    },
+                )
+                .optional()?;
+            let members: Vec<Value> = {
+                let mut stmt = conn.prepare(
+                    "SELECT m.id, m.label, m.status, m.folder, m.git_branch, m.app FROM members m
+                     WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
+                )?;
+                stmt.query_map([rid], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "label": r.get::<_, String>(1)?,
+                        "status": r.get::<_, String>(2)?,
+                        "folder": r.get::<_, Option<String>>(3)?,
+                        "branch": r.get::<_, Option<String>>(4)?,
+                        "app": r.get::<_, String>(5)?,
+                    }))
+                })?
+                .collect::<Result<_, _>>()?
+            };
+            let prs = Self::room_prs_in(&conn, rid)?;
+            let pending_permissions = crate::permissions::pending_count(&conn, rid)?;
+            (info, git, members, prs, pending_permissions)
         };
         let connected = members
             .iter()
@@ -387,9 +398,9 @@ impl Hub {
             "agents": members.len(),
             "agents_connected": connected,
             "members": members,
-            "prs": self.room_prs(rid)?,
-            "canvas_version": self.canvas_version(rid),
-            "pending_permissions": self.pending_permission_count(rid)?,
+            "prs": prs,
+            "canvas_version": self.canvas_version(info.id),
+            "pending_permissions": pending_permissions,
         }))
     }
 }
@@ -492,21 +503,27 @@ async fn check_canvas(hub: &Hub, room: &ActiveRoom) -> Result<()> {
     Ok(())
 }
 
-/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
-pub async fn check_room(
+/// PR work discovered during the fast local (canvas + git) check of a room.
+struct LocalCheckResult {
+    repo: String,
+    branch: Option<String>,
+    moved: bool,
+}
+
+/// Fast local phase: canvas scan + `git status` for the project and each agent folder.
+async fn check_room_local(
     hub: &Hub,
     tools: &Tools,
     room: &ActiveRoom,
-    force_prs: bool,
-) -> Result<bool> {
+) -> Result<Option<LocalCheckResult>> {
     let folder = &room.folder;
     check_canvas(hub, room).await?;
 
     let Some(gitp) = &tools.git else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(status) = git::status(gitp, folder).await else {
-        return Ok(false);
+        return Ok(None);
     };
     let (known_repo, _) = hub.room_repo(room.id)?;
     let repo = match known_repo {
@@ -519,13 +536,30 @@ pub async fn check_room(
         hub.set_member_branch(member, b.as_deref())?;
     }
 
-    let (Some(gh), Some(repo)) = (&tools.gh, repo) else {
+    Ok(repo.map(|repo| LocalCheckResult {
+        repo,
+        branch: status.branch,
+        moved,
+    }))
+}
+
+/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
+pub async fn check_room(
+    hub: &Hub,
+    tools: &Tools,
+    room: &ActiveRoom,
+    force_prs: bool,
+) -> Result<bool> {
+    let Some(local) = check_room_local(hub, tools, room).await? else {
         return Ok(false);
     };
-    if !(force_prs || moved) {
+    let Some(gh) = &tools.gh else {
+        return Ok(false);
+    };
+    if !(force_prs || local.moved) {
         return Ok(false);
     }
-    check_prs(hub, gh, room, &repo, status.branch.as_deref()).await?;
+    check_prs(hub, gh, room, &local.repo, local.branch.as_deref()).await?;
     Ok(true)
 }
 
@@ -565,8 +599,13 @@ async fn check_prs(
 ///
 /// Git is still saved when reading the PR error (not logged in to `gh`, offline); that error is
 /// return as a warning instead of ruining the whole renovation.
-pub(crate) async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
-    let info = hub.room_info(code)?;
+pub(crate) async fn refresh_room(
+    hub: &Arc<Hub>,
+    tools: &Tools,
+    code: &str,
+) -> Result<Option<String>> {
+    let code = code.to_owned();
+    let info = hub.run_blocking(move |h| h.room_info(&code)).await?;
     let Some(folder) = info.folder else {
         bail!("The room has no project folder");
     };
@@ -580,53 +619,168 @@ pub(crate) async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result
         .map(|e| e.to_string()))
 }
 
-/// What the loop remembers about each room between rounds.
+/// Removes a room from `in_flight` even if the spawned PR task is aborted or panics.
+struct PrFlightGuard {
+    room_id: i64,
+    in_flight: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl Drop for PrFlightGuard {
+    fn drop(&mut self) {
+        crate::lock_or_recover(&self.in_flight, "watch_pr_in_flight").remove(&self.room_id);
+    }
+}
+
+/// Shared state updated by both the local check phase and background PR check tasks.
 #[derive(Default)]
-struct WatchState {
-    last_pr: HashMap<i64, Instant>,
+struct WatchShared {
+    last_pr: Mutex<HashMap<i64, Instant>>,
     /// The last logged error, so a failure that repeats in the next round is not logged again.
-    warned: HashMap<i64, String>,
+    warned: Mutex<HashMap<i64, String>>,
+    /// Rooms with a PR check currently running, so no second PR check starts for the same room.
+    pr_in_flight: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl WatchShared {
+    fn is_pr_due(&self, room_id: i64) -> bool {
+        crate::lock_or_recover(&self.last_pr, "watch_last_pr")
+            .get(&room_id)
+            .is_none_or(|t| t.elapsed() >= PR_EVERY)
+    }
+
+    fn note_ok(&self, room_id: i64, record_pr_time: bool) {
+        if record_pr_time {
+            crate::lock_or_recover(&self.last_pr, "watch_last_pr").insert(room_id, Instant::now());
+        }
+        crate::lock_or_recover(&self.warned, "watch_warned").remove(&room_id);
+    }
+
+    fn note_error(&self, room_id: i64, err: &anyhow::Error, record_pr_time: bool) {
+        let msg = err.to_string();
+        let mut warned = crate::lock_or_recover(&self.warned, "watch_warned");
+        if warned.get(&room_id) != Some(&msg) {
+            tracing::warn!("Could not watch room {room_id}: {msg}");
+            warned.insert(room_id, msg);
+        }
+        drop(warned);
+        if record_pr_time {
+            crate::lock_or_recover(&self.last_pr, "watch_last_pr").insert(room_id, Instant::now());
+        }
+    }
+}
+
+/// What the loop remembers about each room between rounds.
+struct WatchState {
+    shared: Arc<WatchShared>,
+    local_limit: Arc<Semaphore>,
+    pr_limit: Arc<Semaphore>,
+    pr_tasks: JoinSet<()>,
+}
+
+impl Default for WatchState {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(WatchShared::default()),
+            local_limit: Arc::new(Semaphore::new(MAX_WATCH_CONCURRENCY)),
+            pr_limit: Arc::new(Semaphore::new(MAX_WATCH_CONCURRENCY)),
+            pr_tasks: JoinSet::new(),
+        }
+    }
 }
 
 impl WatchState {
-    async fn check_active_rooms(&mut self, hub: &Hub, tools: &Tools) {
-        let rooms = match hub.active_rooms() {
+    async fn check_active_rooms(&mut self, hub: &Arc<Hub>, tools: &Tools) {
+        // Reap finished background PR tasks so the JoinSet does not grow unboundedly.
+        while self.pr_tasks.try_join_next().is_some() {}
+
+        let rooms = match hub.run_blocking(|h| h.active_rooms()).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("Could not read active rooms: {e}");
                 vec![]
             }
         };
-        let kicked: Vec<i64> = crate::lock_or_recover(&hub.git_kicked, "git_kicked")
+        let kicked: HashSet<i64> = crate::lock_or_recover(&hub.git_kicked, "git_kicked")
             .drain()
             .collect();
-        for room in &rooms {
-            self.check(hub, tools, room, kicked.contains(&room.id))
-                .await;
+
+        // Run canvas and git checks concurrently across rooms (bounded to 4), without waiting
+        // for any slow `gh` PR calls.
+        let mut local_tasks = JoinSet::new();
+        for room in rooms {
+            let hub = Arc::clone(hub);
+            let tools = tools.clone();
+            let limit = Arc::clone(&self.local_limit);
+            let room_kicked = kicked.contains(&room.id);
+            local_tasks.spawn(async move {
+                let Ok(_permit) = limit.acquire_owned().await else {
+                    return (room, room_kicked, Ok(None));
+                };
+                let res = check_room_local(&hub, &tools, &room).await;
+                (room, room_kicked, res)
+            });
+        }
+
+        while let Some(joined) = local_tasks.join_next().await {
+            let Ok((room, room_kicked, result)) = joined else {
+                continue;
+            };
+            match result {
+                Ok(Some(local)) => {
+                    let due = self.shared.is_pr_due(room.id);
+                    let run_pr = tools.gh.is_some() && (due || room_kicked || local.moved);
+                    let in_flight =
+                        crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight")
+                            .contains(&room.id);
+                    if let Some(gh) = tools.gh.clone()
+                        && run_pr
+                    {
+                        self.spawn_pr_check(hub, gh, room, local.repo, local.branch);
+                    } else if !in_flight {
+                        self.shared.note_ok(room.id, false);
+                    }
+                }
+                Ok(None) => self.shared.note_ok(room.id, false),
+                Err(e) => self.shared.note_error(room.id, &e, false),
+            }
         }
     }
 
-    async fn check(&mut self, hub: &Hub, tools: &Tools, room: &ActiveRoom, kicked: bool) {
-        let due = self
-            .last_pr
-            .get(&room.id)
-            .is_none_or(|t| t.elapsed() >= PR_EVERY);
-        match check_room(hub, tools, room, due || kicked).await {
-            Ok(checked) => {
-                if checked {
-                    self.last_pr.insert(room.id, Instant::now());
-                }
-                self.warned.remove(&room.id);
-            }
-            Err(e) => {
-                let msg = e.to_string();
-                if self.warned.get(&room.id) != Some(&msg) {
-                    tracing::warn!("Could not watch room {}: {msg}", room.id);
-                    self.warned.insert(room.id, msg);
-                }
-                self.last_pr.insert(room.id, Instant::now());
-            }
+    fn spawn_pr_check(
+        &mut self,
+        hub: &Arc<Hub>,
+        gh: PathBuf,
+        room: ActiveRoom,
+        repo: String,
+        branch: Option<String>,
+    ) {
+        let mut in_flight = crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight");
+        if !in_flight.insert(room.id) {
+            return;
         }
+        drop(in_flight);
+
+        let guard = PrFlightGuard {
+            room_id: room.id,
+            in_flight: Arc::clone(&self.shared.pr_in_flight),
+        };
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let hub = Arc::clone(hub);
+        let shared = Arc::clone(&self.shared);
+        let limit = Arc::clone(&self.pr_limit);
+        self.pr_tasks.spawn(
+            async move {
+                let _guard = guard;
+                let Ok(_permit) = limit.acquire_owned().await else {
+                    return;
+                };
+                match check_prs(&hub, &gh, &room, &repo, branch.as_deref()).await {
+                    Ok(()) => shared.note_ok(room.id, true),
+                    Err(e) => shared.note_error(room.id, &e, true),
+                }
+            }
+            .with_subscriber(dispatch),
+        );
     }
 }
 
@@ -849,5 +1003,118 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0]["label"], "Claude");
         assert!(members[0]["role"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn slow_gh_does_not_block_other_rooms_or_start_duplicate_pr_checks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+
+        std::fs::create_dir_all(dir_a.path().join(".strix/canvas/home")).unwrap();
+        std::fs::write(dir_a.path().join(".strix/canvas/home/A.html"), "<p>a</p>").unwrap();
+        std::fs::create_dir_all(dir_b.path().join(".strix/canvas/home")).unwrap();
+        std::fs::write(dir_b.path().join(".strix/canvas/home/B.html"), "<p>b</p>").unwrap();
+
+        let gh_calls_a = bin.path().join("gh-a.log");
+        let fake_git = bin.path().join("git");
+        std::fs::write(&fake_git, "#!/bin/sh\nprintf '# branch.head feat\\n'\n").unwrap();
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_gh = bin.path().join("gh");
+        std::fs::write(
+            &fake_gh,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *owner/slow*)\n    printf 'x\\n' >> \"{}\"\n    sleep 2\n    printf '[]\\n'\n    ;;\n  *)\n    printf '[]\\n'\n    ;;\nesac\n",
+                gh_calls_a.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+        let room_a = hub
+            .create_room("", "Slow", dir_a.path().to_str(), "review")
+            .unwrap();
+        let room_b = hub
+            .create_room("", "Fast", dir_b.path().to_str(), "review")
+            .unwrap();
+        hub.save_git(
+            room_a.id,
+            &GitStatus {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+            Some("owner/slow"),
+        )
+        .unwrap();
+        hub.save_git(
+            room_b.id,
+            &GitStatus {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+            Some("owner/fast"),
+        )
+        .unwrap();
+
+        let tools = Tools {
+            git: Some(fake_git),
+            gh: Some(fake_gh),
+        };
+        let mut state = WatchState::default();
+
+        // First round must complete canvas + git for both rooms without waiting for slow `gh`.
+        let started = Instant::now();
+        state.check_active_rooms(&hub, &tools).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "check_active_rooms waited for slow gh: {:?}",
+            started.elapsed()
+        );
+        let env_b = hub.environment(&room_b.code).unwrap();
+        assert_eq!(env_b["git"]["branch"], "feat");
+        assert_eq!(env_b["canvas_version"], 0);
+
+        // Wait until room A's slow gh has actually started before running the second round.
+        let count_a = || {
+            std::fs::read_to_string(&gh_calls_a)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while count_a() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("room A's slow gh did not start");
+
+        // Edit room B's canvas and kick room A while room A's slow gh is still running.
+        std::fs::write(
+            dir_b.path().join(".strix/canvas/home/B.html"),
+            "<p>b updated</p>",
+        )
+        .unwrap();
+        hub.kick_git(room_a.id);
+        let second = Instant::now();
+        state.check_active_rooms(&hub, &tools).await;
+        assert!(
+            second.elapsed() < Duration::from_secs(1),
+            "second round waited for slow gh: {:?}",
+            second.elapsed()
+        );
+        assert_eq!(hub.canvas_version(room_b.id), 1);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            count_a(),
+            1,
+            "second PR check must not start while one is running"
+        );
     }
 }

@@ -40,10 +40,25 @@ impl Hub {
             .is_some_and(|hash| *hash == crate::transport::auth::hash(key))
     }
 
+    #[cfg(test)]
     pub(crate) fn room_full_access_state(&self, code: &str) -> Result<(RoomInfo, FullAccessState)> {
-        let conn = self.conn();
-        let room = Self::room_info_in(&conn, code)?;
-        let eligible = eligible_writers(&conn, room.id)?;
+        let (mut room, state) = {
+            let conn = self.conn();
+            self.room_full_access_state_in(&conn, code)?
+        };
+        room.check_folder_missing();
+        Ok((room, state))
+    }
+
+    /// Reads room metadata and full-access eligibility under the caller's connection lock.
+    /// Call `room.check_folder_missing()` after releasing `conn`.
+    pub(crate) fn room_full_access_state_in(
+        &self,
+        conn: &Connection,
+        code: &str,
+    ) -> Result<(RoomInfo, FullAccessState)> {
+        let room = Self::room_info_in(conn, code)?;
+        let eligible = eligible_writers(conn, room.id)?;
         let grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         let active = !eligible.is_empty() && grants.contains_key(&room.id);
         Ok((

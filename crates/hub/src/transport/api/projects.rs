@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::json;
 
-use super::ApiResult;
+use super::{ApiResult, blocking_json};
 use crate::hub::{Hub, ProjectChange};
 
 pub(super) async fn update_project(
@@ -16,7 +16,7 @@ pub(super) async fn update_project(
     Path(id): Path<i64>,
     Json(change): Json<ProjectChange>,
 ) -> ApiResult {
-    Ok(Json(json!(h.update_project(id, &change)?)))
+    blocking_json(h, move |h| h.update_project(id, &change)).await
 }
 
 pub(super) async fn delete_project(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {

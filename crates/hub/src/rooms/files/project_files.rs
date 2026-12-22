@@ -258,6 +258,7 @@ impl Hub {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) async fn project_files(
         &self,
         code: &str,
@@ -266,33 +267,20 @@ impl Hub {
         ignored: bool,
     ) -> Result<ProjectFiles> {
         let (_, root) = self.project_file_root(code)?;
-        let git = if let Some(git) = Tools::find().git {
-            crate::git::run(
-                &git,
-                &[
-                    "ls-files",
-                    "--cached",
-                    "--others",
-                    "--exclude-standard",
-                    "-z",
-                    "--",
-                    ".",
-                ],
-                &root,
-            )
-            .await
-            .ok()
-            .map(|output| {
-                output
-                    .split('\0')
-                    .filter(|path| !path.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-        } else {
-            None
-        };
-        tokio::task::spawn_blocking(move || build_listing(&root, dir, &query, ignored, git)).await?
+        list_project_files_in_root(root, dir, query, ignored).await
+    }
+
+    pub(crate) async fn project_files_blocking(
+        self: &std::sync::Arc<Self>,
+        code: String,
+        dir: String,
+        query: String,
+        ignored: bool,
+    ) -> Result<ProjectFiles> {
+        let (_, root) = self
+            .run_blocking(move |h| h.project_file_root(&code))
+            .await?;
+        list_project_files_in_root(root, dir, query, ignored).await
     }
 
     pub(crate) fn link_project_file(
@@ -344,4 +332,39 @@ impl Hub {
             note: None,
         })
     }
+}
+
+async fn list_project_files_in_root(
+    root: PathBuf,
+    dir: String,
+    query: String,
+    ignored: bool,
+) -> Result<ProjectFiles> {
+    let git = if let Some(git) = Tools::find().git {
+        crate::git::run(
+            &git,
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                ".",
+            ],
+            &root,
+        )
+        .await
+        .ok()
+        .map(|output| {
+            output
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || build_listing(&root, dir, &query, ignored, git)).await?
 }

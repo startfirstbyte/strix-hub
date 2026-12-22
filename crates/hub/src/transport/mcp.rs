@@ -255,8 +255,25 @@ impl HubMcp {
         }
     }
 
-    fn served(&self, member_key: &str, result: anyhow::Result<String>) -> Result<String, String> {
-        out(result.inspect(|text| self.hub.note_served(member_key, text)))
+    async fn blocking<F>(&self, work: F) -> Result<String, String>
+    where
+        F: FnOnce(&Hub) -> anyhow::Result<String> + Send + 'static,
+    {
+        out(self.hub.run_blocking(work).await)
+    }
+
+    async fn blocking_served<F>(&self, member_key: String, work: F) -> Result<String, String>
+    where
+        F: FnOnce(&Hub, &str) -> anyhow::Result<String> + Send + 'static,
+    {
+        out(self
+            .hub
+            .run_blocking(move |h| {
+                let text = work(h, &member_key)?;
+                h.note_served(&member_key, &text);
+                Ok(text)
+            })
+            .await)
     }
 }
 
@@ -302,32 +319,34 @@ impl HubMcp {
         description = "Send a file to the room by path (image, Markdown, PDF, or another format). Files outside the project folder are copied to .strix/files/. Maximum size is 25 MB."
     )]
     async fn hub_attach(&self, Parameters(r): Parameters<AttachReq>) -> Result<String, String> {
-        out(self.hub.attach(&r.member_key, &r.path, r.note.as_deref()))
+        self.blocking(move |h| h.attach(&r.member_key, &r.path, r.note.as_deref()))
+            .await
     }
 
     #[tool(description = "Read unread messages and changed context immediately.")]
     async fn hub_read(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
-        self.served(&r.member_key, self.hub.read(&r.member_key))
+        self.blocking_served(r.member_key, |h, key| h.read(key))
+            .await
     }
 
     #[tool(
         description = "Post a concise room message. Mention a provider (Claude, Antigravity, or Codex) to wake the agent that should act."
     )]
     async fn hub_post(&self, Parameters(r): Parameters<PostReq>) -> Result<String, String> {
-        out(self.hub.post_agent(&r.member_key, &r.text, r.reply_to))
+        self.blocking(move |h| h.post_agent(&r.member_key, &r.text, r.reply_to))
+            .await
     }
 
     #[tool(
         description = "In label-based rooms, only the Master can plan and assign work to providers by label with dependencies (after)."
     )]
     async fn hub_tasks(&self, Parameters(r): Parameters<TasksReq>) -> Result<String, String> {
-        out(match r.profile.as_ref() {
-            Some(profile) if r.tasks.is_empty() => {
-                self.hub.create_profile_tasks(&r.member_key, profile)
-            }
+        self.blocking(move |h| match r.profile.as_ref() {
+            Some(profile) if r.tasks.is_empty() => h.create_profile_tasks(&r.member_key, profile),
             Some(_) => Err(anyhow::anyhow!("Provide either tasks or a harness profile")),
-            None => self.hub.create_software_tasks(&r.member_key, &r.tasks),
+            None => h.create_software_tasks(&r.member_key, &r.tasks),
         })
+        .await
     }
 
     #[tool(
@@ -337,14 +356,17 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<TaskUpdateReq>,
     ) -> Result<String, String> {
-        out(self.hub.update_task_with_evidence(
-            &r.member_key,
-            r.task_id,
-            &r.state,
-            r.waiting_on.as_deref(),
-            r.note.as_deref(),
-            &r.evidence,
-        ))
+        self.blocking(move |h| {
+            h.update_task_with_evidence(
+                &r.member_key,
+                r.task_id,
+                &r.state,
+                r.waiting_on.as_deref(),
+                r.note.as_deref(),
+                &r.evidence,
+            )
+        })
+        .await
     }
 
     #[tool(description = "Submit findings or approval for your assigned independent review round.")]
@@ -352,16 +374,16 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<TaskReviewReq>,
     ) -> Result<String, String> {
-        out(self
-            .hub
-            .review_task(&r.member_key, r.task_id, r.round, &r.findings))
+        self.blocking(move |h| h.review_task(&r.member_key, r.task_id, r.round, &r.findings))
+            .await
     }
 
     #[tool(
         description = "Report working, waiting, or done without posting a message or waking anyone."
     )]
     async fn hub_status(&self, Parameters(r): Parameters<StatusReq>) -> Result<String, String> {
-        out(self.hub.status(&r.member_key, &r.state))
+        self.blocking(move |h| h.status(&r.member_key, &r.state))
+            .await
     }
 
     #[tool(
@@ -370,37 +392,33 @@ impl HubMcp {
     async fn hub_plan(&self, Parameters(r): Parameters<PlanReq>) -> Result<String, String> {
         let steps: Vec<(String, String)> =
             r.steps.into_iter().map(|s| (s.title, s.status)).collect();
-        out(self.hub.plan(&r.member_key, &steps))
+        self.blocking(move |h| h.plan(&r.member_key, &steps)).await
     }
 
     #[tool(description = "Search the room transcript with or without accents.")]
     async fn hub_search(&self, Parameters(r): Parameters<SearchReq>) -> Result<String, String> {
-        self.served(
-            &r.member_key,
-            self.hub
-                .search(&r.member_key, &r.query, r.limit.unwrap_or(8)),
-        )
+        self.blocking_served(r.member_key, move |h, key| {
+            h.search(key, &r.query, r.limit.unwrap_or(8))
+        })
+        .await
     }
 
     #[tool(
         description = "Read a full room message by message_id, or list messages using after_id and optionally through_id."
     )]
     async fn hub_history(&self, Parameters(r): Parameters<HistoryReq>) -> Result<String, String> {
-        self.served(
-            &r.member_key,
-            self.hub
-                .history(&r.member_key, r.message_id, r.after_id, r.through_id),
-        )
+        self.blocking_served(r.member_key, move |h, key| {
+            h.history(key, r.message_id, r.after_id, r.through_id)
+        })
+        .await
     }
 
     #[tool(
         description = "Load the full instructions of a skill that the user turned on, with its reference documents. Large documents are listed for hub_skill_document. Use an ID from the Skills list in hub_read."
     )]
     async fn hub_skill(&self, Parameters(r): Parameters<SkillReq>) -> Result<String, String> {
-        self.served(
-            &r.member_key,
-            self.hub.load_skill(&r.member_key, r.skill_id),
-        )
+        self.blocking_served(r.member_key, move |h, key| h.load_skill(key, r.skill_id))
+            .await
     }
 
     #[tool(
@@ -410,11 +428,10 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<SkillDocumentReq>,
     ) -> Result<String, String> {
-        self.served(
-            &r.member_key,
-            self.hub
-                .read_skill_document(&r.member_key, r.skill_id, &r.name, r.page),
-        )
+        self.blocking_served(r.member_key, move |h, key| {
+            h.read_skill_document(key, r.skill_id, &r.name, r.page)
+        })
+        .await
     }
 
     #[tool(
@@ -426,7 +443,7 @@ impl HubMcp {
     ) -> Result<String, String> {
         out(self
             .hub
-            .run_skill_script(&r.member_key, r.skill_id, &r.script)
+            .run_skill_script_blocking(r.member_key, r.skill_id, r.script)
             .await)
     }
 
@@ -437,15 +454,18 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<SkillProposeReq>,
     ) -> Result<String, String> {
-        out(self.hub.propose_skill(
-            &r.member_key,
-            &crate::skills::SkillProposal {
-                name: r.name,
-                description: r.description,
-                instructions: r.instructions,
-                documents: r.documents,
-            },
-        ))
+        self.blocking(move |h| {
+            h.propose_skill(
+                &r.member_key,
+                &crate::skills::SkillProposal {
+                    name: r.name,
+                    description: r.description,
+                    instructions: r.instructions,
+                    documents: r.documents,
+                },
+            )
+        })
+        .await
     }
 
     #[tool(description = "Replace the room decisions. Only the Master can update them.")]
@@ -453,7 +473,8 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<DigestUpdateReq>,
     ) -> Result<String, String> {
-        out(self.hub.update_digest(&r.member_key, &r.decisions))
+        self.blocking(move |h| h.update_digest(&r.member_key, &r.decisions))
+            .await
     }
 
     #[tool(
@@ -463,7 +484,8 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<HandoffReq>,
     ) -> Result<String, String> {
-        out(self.hub.save_handoff(&r.member_key, &r.text))
+        self.blocking(move |h| h.save_handoff(&r.member_key, &r.text))
+            .await
     }
 
     #[tool(
@@ -473,9 +495,10 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<PermissionReq>,
     ) -> Result<String, String> {
-        out(self
-            .hub
-            .request_permission(&r.member_key, &r.tool, &r.command, r.reason.as_deref()))
+        self.blocking(move |h| {
+            h.request_permission(&r.member_key, &r.tool, &r.command, r.reason.as_deref())
+        })
+        .await
     }
 
     #[tool(
@@ -494,7 +517,7 @@ impl HubMcp {
             .map(str::to_string);
         let outcome = self
             .hub
-            .claude_permission(key.as_deref(), &r.tool_name, &r.input)
+            .claude_permission_blocking(key, r.tool_name, r.input.clone())
             .await;
         Ok(prompt_answer(&outcome, &r.input))
     }
@@ -606,5 +629,40 @@ mod tests {
             + estimate_tokens(&loaded)
             + estimate_tokens(&read);
         assert_eq!(hub.turn_measure(id), Some((expected as i64, 0)));
+    }
+
+    #[tokio::test]
+    async fn cancelling_blocking_permission_wait_expires_card_and_clears_waiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+        let room = hub
+            .create_room("", "Perm", dir.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_test_agent(&room.code, crate::agents::Provider::Claude, &["Code"])
+            .unwrap();
+        let key: String = hub
+            .conn()
+            .query_row(
+                "SELECT session_key FROM members WHERE id = ?1",
+                [member],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut turn = hub.turn_start(member).unwrap();
+        turn.woken_by_user = true;
+        hub.begin_task_turn(member, &turn).unwrap();
+
+        let fut = hub.claude_permission_blocking(
+            Some(key),
+            "Bash".into(),
+            serde_json::json!({"command": "echo hi"}),
+        );
+        let timed = tokio::time::timeout(std::time::Duration::from_millis(100), fut).await;
+        assert!(timed.is_err(), "approval wait should stay pending");
+        assert!(hub.prompt_waits.is_empty());
+        let cards = hub.permission_requests(&room.code).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].status, "expired");
     }
 }

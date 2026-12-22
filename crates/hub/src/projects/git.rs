@@ -252,10 +252,19 @@ pub(crate) async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<Str
 
 /// Git status of the folder. `None` if the folder is not a repo git.
 pub(crate) async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
-    run(git, &["status", "--porcelain=v2", "--branch"], dir)
-        .await
-        .ok()
-        .map(|o| parse_status(&o))
+    run(
+        git,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+        ],
+        dir,
+    )
+    .await
+    .ok()
+    .map(|o| parse_status(&o))
 }
 
 /// `owner/name` of remote origin if it's on GitHub.
@@ -395,6 +404,32 @@ mod tests {
             pr_change(None, &base)
                 .unwrap()
                 .starts_with("Tracking PR #12")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_passes_no_optional_locks_before_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args.txt");
+        let fake_git = dir.path().join("fake-git.sh");
+        std::fs::write(
+            &fake_git,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nprintf '# branch.head main\\n'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let result = status(&fake_git, dir.path()).await.unwrap();
+        assert_eq!(result.branch.as_deref(), Some("main"));
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            args.trim(),
+            "--no-optional-locks status --porcelain=v2 --branch"
         );
     }
 }

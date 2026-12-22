@@ -1,4 +1,4 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use rmcp::schemars;
@@ -24,19 +24,25 @@ enum Target {
     PullRequest { number: u64 },
 }
 
-pub(super) async fn run(hub: &Hub, request: Request) -> Result<String> {
-    let member = hub.member(&request.member_key)?;
-    ensure!(
-        hub.active_turn_access(member.id).is_some(),
-        "Review diffs require an active labels-room turn"
-    );
-    let cancel = crate::lock_or_recover(&hub.agent_runs, "agent_runs")
-        .get(&member.id)
-        .cloned()
-        .context("Turn ended")?;
-    let folder = hub
-        .project_folder(member.room_id)?
-        .context("The room has no project folder")?;
+pub(super) async fn run(hub: &Arc<Hub>, request: Request) -> Result<String> {
+    let key = request.member_key.clone();
+    let (member, cancel, folder) = hub
+        .run_blocking(move |h| {
+            let member = h.member(&key)?;
+            ensure!(
+                h.active_turn_access(member.id).is_some(),
+                "Review diffs require an active labels-room turn"
+            );
+            let cancel = crate::lock_or_recover(&h.agent_runs, "agent_runs")
+                .get(&member.id)
+                .cloned()
+                .context("Turn ended")?;
+            let folder = h
+                .project_folder(member.room_id)?
+                .context("The room has no project folder")?;
+            Ok((member, cancel, folder))
+        })
+        .await?;
     let diff = async {
         match request.target {
             Target::WorkingTree => git_diff(&folder, None).await,
@@ -79,21 +85,26 @@ async fn git_diff(folder: &Path, commit: Option<&str>) -> Result<String> {
     capture("git", folder, &args).await
 }
 
-async fn pr_diff(hub: &Hub, room: i64, folder: &Path, number: u64) -> Result<String> {
+async fn pr_diff(hub: &Arc<Hub>, room: i64, folder: &Path, number: u64) -> Result<String> {
     let number = i64::try_from(number).context("PR number is too large")?;
     ensure!(number > 0, "Supply a positive PR number");
-    let prs = hub.room_prs(room)?;
-    let mut repos = prs
-        .iter()
-        .filter(|pr| pr.number == number)
-        .map(|pr| &pr.repo);
-    let linked = repos.next();
-    ensure!(
-        repos.next().is_none(),
-        "This room tracks that PR number in multiple repositories"
-    );
-    let (room_repo, _) = hub.room_repo(room)?;
-    let origin = match (linked, room_repo.as_ref()) {
+    let (linked, room_repo) = hub
+        .run_blocking(move |h| {
+            let prs = h.room_prs(room)?;
+            let mut repos = prs
+                .iter()
+                .filter(|pr| pr.number == number)
+                .map(|pr| pr.repo.clone());
+            let linked = repos.next();
+            ensure!(
+                repos.next().is_none(),
+                "This room tracks that PR number in multiple repositories"
+            );
+            let (room_repo, _) = h.room_repo(room)?;
+            Ok((linked, room_repo))
+        })
+        .await?;
+    let origin = match (linked.as_ref(), room_repo.as_ref()) {
         (None, None) => match git::find_program("git") {
             Some(git) => git::github_repo(&git, folder).await,
             None => None,
@@ -101,6 +112,7 @@ async fn pr_diff(hub: &Hub, room: i64, folder: &Path, number: u64) -> Result<Str
         _ => None,
     };
     let repo = linked
+        .as_ref()
         .or(room_repo.as_ref())
         .or(origin.as_ref())
         .context("The GitHub repository is unknown. Link the PR to this room first")?;
@@ -211,7 +223,7 @@ mod tests {
         let sha = run(&["rev-parse", "HEAD"]);
         std::fs::write(&file, "second version\n").unwrap();
 
-        let hub = Hub::new(crate::db::open_in_memory().unwrap());
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let providers =
             ["codex", "claude", "antigravity"].map(|provider| crate::hub::NewRoomProvider {
                 provider: provider.into(),

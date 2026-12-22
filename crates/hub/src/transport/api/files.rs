@@ -10,11 +10,11 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{ApiError, ApiResult};
+use super::{ApiError, ApiResult, blocking_json};
 use crate::hub::Hub;
 
 pub(super) async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(json!(h.attachments(&code)?)))
+    blocking_json(h, move |h| h.attachments(&code)).await
 }
 
 #[derive(Deserialize)]
@@ -45,7 +45,8 @@ pub(super) async fn delete_file(
     State(h): State<Arc<Hub>>,
     Path((code, id)): Path<(String, i64)>,
 ) -> ApiResult {
-    h.delete_unsent_file(&code, id)?;
+    h.run_blocking(move |h| h.delete_unsent_file(&code, id))
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -80,7 +81,7 @@ pub(super) async fn file_content(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let (name, mime, bytes) = h.attachment_content(id)?;
+    let (name, mime, bytes) = h.run_blocking(move |h| h.attachment_content(id)).await?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),
@@ -107,7 +108,7 @@ pub(super) async fn project_files(
     Query(query): Query<ProjectQuery>,
 ) -> ApiResult {
     Ok(Json(json!(
-        h.project_files(&code, query.dir, query.q, query.ignored == 1)
+        h.project_files_blocking(code, query.dir, query.q, query.ignored == 1)
             .await?
     )))
 }
@@ -124,10 +125,8 @@ pub(super) async fn link_file(
     Path(code): Path<String>,
     Json(file): Json<LinkProjectFile>,
 ) -> ApiResult {
-    let view = tokio::task::spawn_blocking(move || {
+    blocking_json(h, move |h| {
         h.link_project_file(&code, &file.path, file.confirm_sensitive)
     })
     .await
-    .map_err(anyhow::Error::from)??;
-    Ok(Json(json!(view)))
 }

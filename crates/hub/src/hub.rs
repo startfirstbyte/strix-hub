@@ -255,7 +255,7 @@ impl RoomInfo {
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let folder: Option<String> = row.get(6)?;
         Ok(Self {
-            folder_missing: folder.as_deref().is_some_and(|f| !Path::new(f).is_dir()),
+            folder_missing: false,
             id: row.get(0)?,
             code: row.get(1)?,
             name: row.get(2)?,
@@ -268,6 +268,14 @@ impl RoomInfo {
             pending_permissions: row.get(9)?,
             permission_mode: row.get(10)?,
         })
+    }
+
+    /// Check whether the room's project folder exists on disk. Call after releasing `Hub::conn()`.
+    pub(crate) fn check_folder_missing(&mut self) {
+        self.folder_missing = self
+            .folder
+            .as_deref()
+            .is_some_and(|f| !Path::new(f).is_dir());
     }
 }
 
@@ -358,6 +366,18 @@ impl Hub {
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         crate::lock_or_recover(&self.db, "db")
+    }
+
+    /// Run synchronous database or filesystem work on Tokio's blocking pool.
+    pub(crate) async fn run_blocking<T, F>(self: &Arc<Self>, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Hub) -> Result<T> + Send + 'static,
+    {
+        let hub = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&hub))
+            .await
+            .map_err(anyhow::Error::from)?
     }
 
     fn waker(&self, member_id: i64) -> Arc<Notify> {

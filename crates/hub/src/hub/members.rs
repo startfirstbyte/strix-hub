@@ -4,61 +4,65 @@ impl Hub {
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
         let mut rows = {
             let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, m.app, m.status, m.launched_by_hub, m.model, m.effort, m.wake_error,
-                        r.master_member_id
-                 FROM members m JOIN rooms r ON r.id = m.room_id
-                 WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
-            )?;
-            let raw: Vec<MemberRow> = stmt
-                .query_map([code], |r| {
-                    Ok((
-                        MemberView {
-                            id: r.get(0)?,
-                            label: r.get(1)?,
-                            app: r.get(2)?,
-                            status: r.get(3)?,
-                            launched: r.get::<_, i64>(4)? != 0,
-                            model: r.get(5)?,
-                            effort: r.get(6)?,
-                            wake_error: r.get(7)?,
-                            writer: false,
-                            master: false,
-                            labels: Vec::new(),
-                            activity: None,
-                        },
-                        r.get::<_, Option<i64>>(8)?,
-                    ))
-                })?
-                .collect::<Result<_, _>>()?;
-            let mut label_stmt = conn.prepare(
-                "SELECT l.id, l.name, l.writes_code
-                 FROM member_labels ml JOIN labels l ON l.id = ml.label_id
-                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
-            )?;
-            let mut out = Vec::with_capacity(raw.len());
-            for (mut view, master_member_id) in raw {
-                let labels: Vec<MemberLabelView> = label_stmt
-                    .query_map([view.id], |r| {
-                        Ok(MemberLabelView {
-                            id: r.get(0)?,
-                            name: r.get(1)?,
-                            writes_code: r.get::<_, i64>(2)? != 0,
-                        })
-                    })?
-                    .collect::<Result<_, _>>()?;
-                view.master = master_member_id == Some(view.id);
-                view.writer = self.label_writer(&conn, view.id)?;
-                view.labels = labels;
-                out.push(view);
-            }
-            out
+            self.members_in(&conn, code)?
         };
         // On the run, not on the `status`: the agent can self-declare done/waiting in between turns.
         for m in rows.iter_mut() {
             m.activity = self.activity_view(m.id);
         }
         Ok(rows)
+    }
+
+    pub(crate) fn members_in(&self, conn: &Connection, code: &str) -> Result<Vec<MemberView>> {
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.label, m.app, m.status, m.launched_by_hub, m.model, m.effort, m.wake_error,
+                    r.master_member_id
+             FROM members m JOIN rooms r ON r.id = m.room_id
+             WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
+        )?;
+        let raw: Vec<MemberRow> = stmt
+            .query_map([code], |r| {
+                Ok((
+                    MemberView {
+                        id: r.get(0)?,
+                        label: r.get(1)?,
+                        app: r.get(2)?,
+                        status: r.get(3)?,
+                        launched: r.get::<_, i64>(4)? != 0,
+                        model: r.get(5)?,
+                        effort: r.get(6)?,
+                        wake_error: r.get(7)?,
+                        writer: false,
+                        master: false,
+                        labels: Vec::new(),
+                        activity: None,
+                    },
+                    r.get::<_, Option<i64>>(8)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut label_stmt = conn.prepare(
+            "SELECT l.id, l.name, l.writes_code
+             FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+             WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+        )?;
+        let mut out = Vec::with_capacity(raw.len());
+        for (mut view, master_member_id) in raw {
+            let labels: Vec<MemberLabelView> = label_stmt
+                .query_map([view.id], |r| {
+                    Ok(MemberLabelView {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        writes_code: r.get::<_, i64>(2)? != 0,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            view.master = master_member_id == Some(view.id);
+            view.writer = self.label_writer(conn, view.id)?;
+            view.labels = labels;
+            out.push(view);
+        }
+        Ok(out)
     }
 
     /// Just for testing: adding members to the room as a test agent (not launched by Strix,
