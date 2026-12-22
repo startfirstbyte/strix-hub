@@ -574,7 +574,7 @@ impl Hub {
         // `start` is a snapshot from the turn's start. The skills loaded since then are in the map.
         // Read them before taking the connection lock: `active_turns` is never held across it.
         let loaded_skills = self.loaded_skills(member_id);
-        let (id, woken, room_id, body) = {
+        let (id, woken, pr_scan) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
             if m.status == "removed" {
@@ -592,14 +592,15 @@ impl Hub {
                     Ok((r.get(0)?, r.get(1)?))
                 })?
                 .collect::<Result<_, _>>()?;
-            if let Some((id, _)) = posted.into_iter().find(|(_, body)| body.trim() == reply) {
-                // The reply repeats a message the agent already posted, so that message carries the tag.
-                let tx = conn.unchecked_transaction()?;
-                crate::skills::tag_message(&tx, id, &loaded_skills)?;
-                tx.commit()?;
-                return Ok(Some(id));
-            }
-            let body = cap_reply(reply);
+            let existing_id = posted
+                .into_iter()
+                .find(|(_, body)| body.trim() == reply)
+                .map(|(id, _)| id);
+            let body = if existing_id.is_some() {
+                reply.to_string()
+            } else {
+                cap_reply(reply)
+            };
             // Use one transaction for the message, the plan link, inbox entries, and the notice for blocked recipients.
             let tx = conn.unchecked_transaction()?;
             let members = room_members(&tx, m.room_id)?;
@@ -609,27 +610,101 @@ impl Hub {
                 || routing.inherited_task_id.is_some();
             let wake_master = !m.is_master && !is_task_turn && woken_by_agent(&tx, m.id, start)?;
             let muted = check_turn_limit(&tx, &m).is_err();
-            let mentions = text::mentions(&body);
-            let calls = |rm: &RoomMember| {
-                mentioned(&mentions, rm)
-                    || (wake_master && rm.master)
-                    || routing.ask_asker_member_id == Some(rm.id)
-            };
-            let (id, woken) =
-                write_routed_message(&tx, &m, &body, None, &routing, |rm| !muted && calls(rm))?;
-            crate::skills::tag_message(&tx, id, &loaded_skills)?;
-            if muted {
-                note_muted_calls(&tx, &m, calls)?;
+            if let Some(id) = existing_id {
+                // The reply repeats an earlier post: reuse it, tag skills, and apply turn-end wakes.
+                let woken = wake_existing_reply(
+                    &tx,
+                    &m,
+                    id,
+                    &members,
+                    wake_master,
+                    routing.ask_asker_member_id,
+                    muted,
+                )?;
+                crate::skills::tag_message(&tx, id, &loaded_skills)?;
+                tx.commit()?;
+                (id, woken, None)
+            } else {
+                let mentions = text::mentions(&body);
+                let calls = |rm: &RoomMember| {
+                    mentioned(&mentions, rm)
+                        || (wake_master && rm.master)
+                        || routing.ask_asker_member_id == Some(rm.id)
+                };
+                let (id, woken) =
+                    write_routed_message(&tx, &m, &body, None, &routing, |rm| !muted && calls(rm))?;
+                crate::skills::tag_message(&tx, id, &loaded_skills)?;
+                if muted {
+                    note_muted_calls(&tx, &m, calls)?;
+                }
+                tx.commit()?;
+                (id, woken, Some((m.room_id, body)))
             }
-            tx.commit()?;
-            (id, woken, m.room_id, body)
         };
         self.wake(&woken);
-        if let Err(e) = self.link_prs_from_text(room_id, &body, "agent") {
+        if let Some((room_id, body)) = pr_scan
+            && let Err(e) = self.link_prs_from_text(room_id, &body, "agent")
+        {
             tracing::warn!(target: super::LOG_TARGET, "Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(Some(id))
     }
+}
+
+/// Apply final-reply wake routing (`wake_master` and `ask_asker_member_id`) onto an
+/// existing message posted earlier in the same turn, without creating a duplicate message.
+fn wake_existing_reply(
+    conn: &Connection,
+    sender: &Member,
+    msg_id: i64,
+    members: &[RoomMember],
+    wake_master: bool,
+    ask_asker_member_id: Option<i64>,
+    muted: bool,
+) -> Result<Vec<i64>> {
+    let mut already_woken_stmt = conn.prepare(
+        "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND message_id = ?2 AND wake = 1)",
+    )?;
+    let mut targets = Vec::new();
+    for rm in members {
+        if rm.id == sender.id {
+            continue;
+        }
+        let should_wake = (wake_master && rm.master) || ask_asker_member_id == Some(rm.id);
+        if !should_wake {
+            continue;
+        }
+        let already_woken: bool =
+            already_woken_stmt.query_row(params![rm.id, msg_id], |r| r.get(0))?;
+        if !already_woken {
+            targets.push(rm.id);
+        }
+    }
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    if muted {
+        note_muted_calls(conn, sender, |rm| targets.contains(&rm.id))?;
+        return Ok(Vec::new());
+    }
+    for &target_id in &targets {
+        conn.execute(
+            "INSERT INTO inbox(member_id, message_id, wake, delivered_at, turn_read_mark)
+             VALUES (?1, ?2, 1, NULL, NULL)
+             ON CONFLICT(member_id, message_id) DO UPDATE
+             SET wake = 1, delivered_at = NULL, turn_read_mark = NULL",
+            params![target_id, msg_id],
+        )?;
+    }
+    tracing::debug!(
+        target: super::LOG_TARGET,
+        room = sender.room_id,
+        member = sender.id,
+        message = msg_id,
+        woken = targets.len(),
+        "Woke recipients for repeated final reply"
+    );
+    Ok(targets)
 }
 
 /// Notify the room which agents a blocked reply could not wake, so the user can see

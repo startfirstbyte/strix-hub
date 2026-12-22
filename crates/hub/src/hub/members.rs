@@ -139,16 +139,28 @@ impl Hub {
             bail!("{} has left the room", m.label);
         }
         let tx = conn.unchecked_transaction()?;
-        let new_master = remove_inner(&tx, &m)?;
+        let outcome = remove_inner(&tx, &m)?;
         insert_event(&tx, m.room_id, &format!("{} has left the room.", m.label))?;
-        if let Some(other_label) = new_master {
+        if let Some(other_label) = outcome.new_master_label {
             insert_event(
                 &tx,
                 m.room_id,
                 &format!("{other_label} automatically became Master."),
             )?;
         }
-        let woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
+        for msg_id in &outcome.unreceived_user_msgs {
+            tx.execute(
+                "INSERT INTO messages(room_id, kind, reply_to_id, body)
+                 VALUES (?1, 'event', ?2, ?3)",
+                params![m.room_id, msg_id, NO_RECIPIENT_NOTICE],
+            )?;
+        }
+        let mut woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
+        if let Some(id) = outcome.woken_member
+            && !woken.contains(&id)
+        {
+            woken.push(id);
+        }
         tx.commit()?;
         if let Err(error) = self.end_full_access_without_writers(&conn, m.room_id) {
             tracing::warn!(room = m.room_id, %error, "Could not finish ending Full access");
@@ -228,7 +240,44 @@ pub(crate) fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMe
     Ok(rows)
 }
 
-fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
+#[derive(Default)]
+struct RemovalOutcome {
+    new_master_label: Option<String>,
+    woken_member: Option<i64>,
+    unreceived_user_msgs: Vec<i64>,
+}
+
+/// Collect pending user chat requests that only `member_id` was woken for.
+/// Task assignment events (`kind = 'event'` / `task_id`) are excluded because `on_member_removed`
+/// handles them separately.
+fn pending_user_requests(conn: &Connection, member_id: i64) -> Result<Vec<i64>> {
+    conn.prepare(
+        "SELECT i.message_id
+         FROM inbox i
+         JOIN messages msg ON msg.id = i.message_id
+         WHERE i.member_id = ?1
+           AND i.wake = 1
+           AND i.delivered_at IS NULL
+           AND msg.member_id IS NULL
+           AND msg.kind = 'chat'
+           AND msg.task_id IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM inbox other
+               JOIN members om ON om.id = other.member_id
+               WHERE other.message_id = i.message_id
+                 AND other.member_id != ?1
+                 AND other.wake = 1
+                 AND om.status != 'removed'
+           )
+         ORDER BY i.message_id ASC",
+    )?
+    .query_map([member_id], |r| r.get(0))?
+    .collect::<Result<_, _>>()
+    .map_err(Into::into)
+}
+
+fn remove_inner(conn: &Connection, m: &Member) -> Result<RemovalOutcome> {
+    let pending_user_msgs = pending_user_requests(conn, m.id)?;
     conn.execute(
         "UPDATE members SET status = 'removed' WHERE id = ?1",
         [m.id],
@@ -254,15 +303,59 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
             "UPDATE rooms SET master_member_id = ?2 WHERE id = ?1",
             params![m.room_id, next.as_ref().map(|x| x.0)],
         )?;
-        if let Some((_, other_label)) = next {
+        if let Some((next_id, other_label)) = next {
             conn.execute(
                 "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
                 [m.room_id],
             )?;
-            return Ok(Some(other_label));
+            let woken_member = if pending_user_msgs.is_empty() {
+                None
+            } else {
+                for &msg_id in &pending_user_msgs {
+                    conn.execute(
+                        "INSERT INTO inbox(member_id, message_id, wake, delivered_at, turn_read_mark)
+                         VALUES (?1, ?2, 1, NULL, NULL)
+                         ON CONFLICT(member_id, message_id) DO UPDATE
+                         SET wake = 1, delivered_at = NULL, turn_read_mark = NULL",
+                        params![next_id, msg_id],
+                    )?;
+                }
+                tracing::debug!(
+                    target: super::LOG_TARGET,
+                    room = m.room_id,
+                    member = next_id,
+                    forwarded = pending_user_msgs.len(),
+                    "Forwarded pending user requests to new Master"
+                );
+                Some(next_id)
+            };
+            return Ok(RemovalOutcome {
+                new_master_label: Some(other_label),
+                woken_member,
+                unreceived_user_msgs: Vec::new(),
+            });
         }
     }
-    Ok(None)
+    let has_remaining: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members WHERE room_id = ?1 AND status != 'removed')",
+        [m.room_id],
+        |r| r.get(0),
+    )?;
+    if !has_remaining && !pending_user_msgs.is_empty() {
+        tracing::debug!(
+            target: super::LOG_TARGET,
+            room = m.room_id,
+            member = m.id,
+            unreceived = pending_user_msgs.len(),
+            "No remaining members to receive pending user requests"
+        );
+        return Ok(RemovalOutcome {
+            new_master_label: None,
+            woken_member: None,
+            unreceived_user_msgs: pending_user_msgs,
+        });
+    }
+    Ok(RemovalOutcome::default())
 }
 
 /// Migration v17: for all former window members (`launched_by_hub = 0`) to leave the room, like

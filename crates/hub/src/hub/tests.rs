@@ -1372,8 +1372,9 @@ fn line_ids(s: &str) -> std::collections::BTreeSet<i64> {
 fn dropped_messages_can_be_read_back_with_history() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, _) = seat(&h, &code, "Master");
     let (ck, _) = seat(&h, &code, "Coder");
-    drain(&h, &[&ck]);
+    drain(&h, &[&mk, &ck]);
     let sent: std::collections::BTreeSet<i64> = (0..12)
         .map(|_| h.post_user(&code, &"x".repeat(3000)).unwrap())
         .collect();
@@ -1409,8 +1410,9 @@ fn dropped_messages_can_be_read_back_with_history() {
 fn single_oversized_message_is_reported_and_readable() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, _) = seat(&h, &code, "Master");
     let (ck, _) = seat(&h, &code, "Coder");
-    drain(&h, &[&ck]);
+    drain(&h, &[&mk, &ck]);
     let body = "long ".repeat(CONTEXT_BUDGET_TOKENS);
     let id = h.post_user(&code, &body).unwrap();
     let brief = h.read(&ck).unwrap();
@@ -1429,9 +1431,10 @@ fn single_oversized_message_is_reported_and_readable() {
 fn omission_notice_names_senders_and_tasks() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, _) = seat(&h, &code, "Master");
     let (ck, _) = seat(&h, &code, "Coder");
     let (rk, reviewer) = seat(&h, &code, "Reviewer");
-    drain(&h, &[&ck, &rk]);
+    drain(&h, &[&mk, &ck, &rk]);
     let body = "x".repeat(5000);
     let mut senders = std::collections::BTreeMap::new();
     let mut post = |id: i64, who: &'static str| senders.insert(id, who);
@@ -1493,8 +1496,9 @@ fn omission_notice_names_senders_and_tasks() {
 fn omission_notice_leaves_out_tasks_when_none_apply() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, _) = seat(&h, &code, "Master");
     let (ck, _) = seat(&h, &code, "Coder");
-    drain(&h, &[&ck]);
+    drain(&h, &[&mk, &ck]);
     for _ in 0..12 {
         h.post_user(&code, &"x".repeat(3000)).unwrap();
     }
@@ -2757,4 +2761,141 @@ fn restarting_a_removed_member_changes_nothing() {
     assert_eq!(state(), before);
     assert_eq!(before.0.0, "removed");
     assert!(!h.wake_now.lock().unwrap().contains(&id));
+}
+
+#[test]
+fn removing_master_forwards_pending_user_requests_and_notices_when_empty() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, m) = seat(&h, &code, "Master");
+    let (ck, c) = seat(&h, &code, "Coder");
+    drain(&h, &[&mk, &ck]);
+    let _ = h.take_wake_for_test();
+
+    // Pending user request for the Master before it is removed.
+    let first_req = h.post_user(&code, "build the release report").unwrap();
+    assert_eq!(woken(&h, &[m, c]), [true, false]);
+    let _ = h.take_wake_for_test();
+
+    h.remove_member(m).unwrap();
+    assert_eq!(woken(&h, &[c]), [true]);
+    assert!(
+        h.take_wake_for_test(),
+        "new Master should be woken after commit"
+    );
+    let briefing = h.read(&ck).unwrap();
+    assert!(
+        briefing.contains(&format!("#{first_req} User: build the release report")),
+        "{briefing}"
+    );
+
+    // When the last remaining member leaves with a pending user request, post a notice.
+    let last_req = h.post_user(&code, "anyone still here?").unwrap();
+    assert_eq!(woken(&h, &[c]), [true]);
+    h.remove_member(c).unwrap();
+    let notices: Vec<MessageView> = h
+        .messages(&code, last_req)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.kind == "event" && msg.reply_to == Some(last_req))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].body.contains("No agent received this request."),
+        "{}",
+        notices[0].body
+    );
+}
+
+#[test]
+fn briefing_clips_oversized_wake_message_instead_of_omitting_it() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, _m) = seat(&h, &code, "Master");
+    // Read once so the member is on the resumed budget (RESUMED_CONTEXT_BUDGET_TOKENS = 8,000).
+    h.read(&mk).unwrap();
+
+    let huge = format!(
+        "START_MARKER {}",
+        "日".repeat(RESUMED_CONTEXT_BUDGET_TOKENS + 500)
+    );
+    let msg_id = h.post_user(&code, &huge).unwrap();
+    let briefing = h.read(&mk).unwrap();
+    assert!(
+        briefing.contains(&format!("#{msg_id} User: START_MARKER")),
+        "wake message must be present: {briefing}"
+    );
+    assert!(
+        briefing.contains(&format!("hub_history message_id={msg_id}")),
+        "shortened wake message should point to hub_history: {briefing}"
+    );
+    assert!(
+        !briefing.contains("messages omitted to fit the context budget"),
+        "wake message must not be omitted: {briefing}"
+    );
+    let messages_section = briefing
+        .split("## New messages (1)\n")
+        .nth(1)
+        .expect("New messages section should exist");
+    assert!(
+        text::estimate_tokens(messages_section) <= RESUMED_CONTEXT_BUDGET_TOKENS,
+        "messages section exceeded budget: {} > {}",
+        text::estimate_tokens(messages_section),
+        RESUMED_CONTEXT_BUDGET_TOKENS
+    );
+}
+
+#[test]
+fn repeated_final_reply_wakes_master_without_duplicating_message() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, m) = seat(&h, &code, "Master");
+    let (ck, c) = seat(&h, &code, "Coder");
+    drain(&h, &[&mk, &ck]);
+
+    h.post_agent(&mk, "@Antigravity implement feature", None)
+        .unwrap();
+    let turn = h.turn_start(c).unwrap();
+    h.read(&ck).unwrap();
+    h.post_agent(&ck, "DONE feature ready", None).unwrap();
+    assert_eq!(woken(&h, &[m]), [false]);
+    let _ = h.take_wake_for_test();
+
+    let before_len = h.messages(&code, 0).unwrap().len();
+    let existing_id = h.messages(&code, 0).unwrap().last().unwrap().id;
+    let returned = h.post_turn_reply(c, &turn, "DONE feature ready").unwrap();
+    assert_eq!(returned, Some(existing_id));
+    assert_eq!(h.messages(&code, 0).unwrap().len(), before_len);
+    assert_eq!(woken(&h, &[m]), [true]);
+    assert!(h.take_wake_for_test(), "Master should be woken");
+
+    // Respect the hourly limit on repeated replies too.
+    drain(&h, &[&mk, &ck]);
+    h.post_agent(&mk, "@Antigravity second check", None)
+        .unwrap();
+    let turn2 = h.turn_start(c).unwrap();
+    h.read(&ck).unwrap();
+    h.post_agent(&ck, "DONE second check", None).unwrap();
+    let existing_id2 = h.messages(&code, 0).unwrap().last().unwrap().id;
+    h.conn()
+        .execute("UPDATE rooms SET turn_limit_per_hour = 1", [])
+        .unwrap();
+    let chat_count_before = h
+        .messages(&code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.kind == "chat")
+        .count();
+    let returned2 = h.post_turn_reply(c, &turn2, "DONE second check").unwrap();
+    assert_eq!(returned2, Some(existing_id2));
+    let chat_count_after = h
+        .messages(&code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.kind == "chat")
+        .count();
+    assert_eq!(chat_count_after, chat_count_before);
+    assert_eq!(woken(&h, &[m]), [false]);
+    let note = last_body(&h, &code);
+    assert!(note.contains("limit") && note.contains("@Claude"), "{note}");
 }

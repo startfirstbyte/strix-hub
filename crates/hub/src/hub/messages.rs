@@ -333,6 +333,9 @@ fn without_file_mentions(body: &str, names: &mut [String]) -> String {
     result
 }
 
+pub(super) const NO_RECIPIENT_NOTICE: &str =
+    "No agent received this request. Choose an available agent before retrying.";
+
 fn post_routed(
     conn: &Connection,
     room_id: i64,
@@ -387,8 +390,8 @@ fn post_routed(
     if sender.is_none() && kind == "chat" && woken.is_empty() {
         conn.execute(
             "INSERT INTO messages(room_id, kind, reply_to_id, body)
-             VALUES (?1, 'event', ?2, 'No agent received this request. Choose an available agent before retrying.')",
-            params![room_id, msg_id],
+             VALUES (?1, 'event', ?2, ?3)",
+            params![room_id, msg_id, NO_RECIPIENT_NOTICE],
         )?;
     }
     conn.execute(
