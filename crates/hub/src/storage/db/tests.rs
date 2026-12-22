@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 45);
+    assert_eq!(SCHEMA_VERSION, 46);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1959,4 +1959,89 @@ fn upgrades_v44_keeping_reviews_and_marking_failed_tasks_as_stopped() {
         [],
     )
     .unwrap();
+}
+
+fn explain_plan(conn: &Connection, sql: &str) -> Vec<String> {
+    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn user_indexes(conn: &Connection) -> Vec<(String, String, String)> {
+    conn.prepare(
+        "SELECT name, tbl_name, sql FROM sqlite_master
+         WHERE type = 'index' AND sql IS NOT NULL
+         ORDER BY name",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+#[test]
+fn deleting_a_message_and_turn_limit_query_use_indexes() {
+    let conn = open_in_memory().unwrap();
+    let fk: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1);
+
+    let delete_plan = explain_plan(&conn, "DELETE FROM messages WHERE id = 1");
+    let turn_limit_plan = explain_plan(
+        &conn,
+        "SELECT r.turn_limit_per_hour,
+                (SELECT count(*) FROM messages WHERE member_id = 1 AND created_at > unixepoch() - 3600)
+         FROM rooms r WHERE r.id = 1",
+    );
+
+    for (label, plan) in [
+        ("delete message", &delete_plan),
+        ("check_turn_limit", &turn_limit_plan),
+    ] {
+        for table in [
+            "messages",
+            "inbox",
+            "attachments",
+            "tasks",
+            "harness_completions",
+        ] {
+            let scan = format!("SCAN {table}");
+            assert!(
+                !plan.iter().any(|line| line.contains(&scan)),
+                "{label} unexpectedly scanned {table}: {plan:?}"
+            );
+        }
+    }
+    assert!(
+        turn_limit_plan
+            .iter()
+            .any(|line| line.contains("idx_messages_member_created")),
+        "expected idx_messages_member_created in plan: {turn_limit_plan:?}"
+    );
+}
+
+#[test]
+fn fresh_and_upgraded_databases_have_the_same_indexes() {
+    let fresh = open_in_memory().unwrap();
+    let upgraded = database_v40();
+    run_migrations(&upgraded, 40, SCHEMA_VERSION).unwrap();
+    assert_eq!(user_indexes(&upgraded), user_indexes(&fresh));
+}
+
+#[test]
+fn reopening_an_existing_database_sets_synchronous_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strix.db");
+    drop(open(&path).unwrap());
+
+    let reopened = open(&path).unwrap();
+    let sync: i64 = reopened
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .unwrap();
+    assert_eq!(sync, 1, "PRAGMA synchronous should be NORMAL (1) on reopen");
 }

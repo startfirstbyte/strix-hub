@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 45;
+pub(crate) const SCHEMA_VERSION: i64 = 46;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -311,6 +311,13 @@ const MIGRATIONS: &[Migration] = &[
         skip_if_column: None,
         after: None,
     },
+    // v45 to v46: index message references and hourly turn-limit lookups.
+    Migration {
+        version: 46,
+        sql: include_str!("../../../../db/migrations/046_index_message_references.sql"),
+        skip_if_column: None,
+        after: None,
+    },
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -371,6 +378,8 @@ fn run_migrations(conn: &Connection, from_version: i64, to_version: i64) -> Resu
 fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
+    // Per-connection setting; SQLite resets it to FULL on reopen unless set here.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     // Record whether the task assignment upgrade needs to run.
     crate::tasks::prepare_task_state(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

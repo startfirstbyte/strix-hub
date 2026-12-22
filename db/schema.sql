@@ -72,6 +72,8 @@ CREATE TABLE messages (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX idx_messages_room ON messages(room_id, id);
+CREATE INDEX idx_messages_reply_to ON messages(reply_to_id);
+CREATE INDEX idx_messages_member_created ON messages(member_id, created_at);
 
 -- Inbox entries record which messages are pending delivery to which members
 CREATE TABLE inbox (
@@ -84,6 +86,7 @@ CREATE TABLE inbox (
 );
 CREATE INDEX idx_inbox_pending ON inbox(member_id) WHERE delivered_at IS NULL;
 CREATE INDEX idx_inbox_turn_read ON inbox(member_id) WHERE turn_read_mark IS NOT NULL;
+CREATE INDEX idx_inbox_message ON inbox(message_id);
 
 -- Work labels for provider-based task assignment
 CREATE TABLE labels (
@@ -134,6 +137,7 @@ CREATE TABLE tasks (
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);
+CREATE INDEX idx_tasks_result_msg ON tasks(result_msg_id);
 
 CREATE TABLE plan_harness (
   plan_id         INTEGER PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
@@ -154,6 +158,7 @@ CREATE TABLE harness_completions (
   note          TEXT,
   result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL
 );
+CREATE INDEX idx_harness_completions_result_msg ON harness_completions(result_msg_id);
 
 CREATE TABLE task_gate_state (
   task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -248,6 +253,7 @@ CREATE TABLE attachments (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX idx_attachments_room ON attachments(room_id, id);
+CREATE INDEX idx_attachments_message ON attachments(message_id);
 
 -- Git state of the project folder, checked every 10 seconds while the room is active
 CREATE TABLE room_git (
