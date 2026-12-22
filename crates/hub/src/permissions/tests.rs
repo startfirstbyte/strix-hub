@@ -1888,6 +1888,7 @@ fn claude_review_requires_complete_bounded_changes() {
 #[tokio::test]
 async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
     let (h, code, member, other) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
@@ -1922,14 +1923,20 @@ async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
 #[tokio::test]
 async fn only_a_skill_script_card_accepts_always_among_provider_approvals() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let ask = h.ask_provider_approval(member, "AntigravityCommand", "npm test", None);
     let decide = async {
-        tokio::task::yield_now().await;
-        let card = h.permission_requests(&code).unwrap().pop().unwrap();
+        let id = pending_card(&h, member).await;
+        let card = h
+            .permission_requests(&code)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap();
         assert!(card.in_turn && !card.dangerous && !card.script_trust);
         assert!(h.decide_permission(card.id, "always", None, None).is_err());
         h.decide_permission(card.id, "deny", None, None).unwrap();
@@ -2670,7 +2677,7 @@ async fn only_the_writer_edits_files() {
 
 #[tokio::test]
 async fn only_claude_agents_ask_in_turn() {
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let room = h
         .create_room("Q", "Test a request", Some("C:/code/q"), "review")
         .unwrap();
@@ -3076,6 +3083,7 @@ async fn multiline_command_without_rule_can_allow_once_in_turn() {
 #[tokio::test]
 async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once() {
     let (h, code, a, _) = setup();
+    let h = std::sync::Arc::new(h);
     let key = key_of(&h, a);
     let input = json!({"command": "cd src && {\nprintf 'private-208'\n}"});
     let capture = DenialCapture::start();
@@ -3111,6 +3119,7 @@ async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once
 #[tokio::test]
 async fn edit_summary_error_denies_logs_once_and_marks_turn_denied() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
@@ -3189,6 +3198,54 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
         Some(id),
         None,
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_approval_while_waiting_for_db_lock_expires_card() {
+    let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
+    h.set_test_writer(&code, Some(member)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+        .unwrap();
+    begin_user_turn(&h, member);
+
+    // Hold the DB lock on a dedicated OS thread so `begin_live_approval` blocks on `conn()`,
+    // then abort the waiting task before releasing the lock. The card inserted once `conn` is
+    // released must still expire immediately when the discarded `LiveApprovalStart` is dropped.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let hub_lock = h.clone();
+    let locker = std::thread::spawn(move || {
+        let _guard = hub_lock.conn();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+
+    let hub_task = h.clone();
+    let task = tokio::spawn(async move {
+        let _ = hub_task
+            .ask_provider_approval(member, "Bash", "echo hi", None)
+            .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    task.abort();
+    let _ = task.await;
+    let _ = release_tx.send(());
+    locker.join().unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let cards = h.permission_requests(&code).unwrap();
+            if cards.len() == 1 && cards[0].status == "expired" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("aborted approval card stayed pending instead of expiring");
+    assert!(h.prompt_waits.is_empty());
 }
 
 #[test]

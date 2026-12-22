@@ -258,25 +258,14 @@ impl Hub {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) async fn project_files(
-        &self,
+        self: &std::sync::Arc<Self>,
         code: &str,
         dir: String,
         query: String,
         ignored: bool,
     ) -> Result<ProjectFiles> {
-        let (_, root) = self.project_file_root(code)?;
-        list_project_files_in_root(root, dir, query, ignored).await
-    }
-
-    pub(crate) async fn project_files_blocking(
-        self: &std::sync::Arc<Self>,
-        code: String,
-        dir: String,
-        query: String,
-        ignored: bool,
-    ) -> Result<ProjectFiles> {
+        let code = code.to_owned();
         let (_, root) = self
             .run_blocking(move |h| h.project_file_root(&code))
             .await?;

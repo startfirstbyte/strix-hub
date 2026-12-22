@@ -126,21 +126,12 @@ impl Hub {
 
     /// The user deletes a room: delete its rows, stop its agents, then remove the uploads that
     /// only this room used. Project files, designs, and agent attachments stay on disk.
-    #[cfg(test)]
-    pub(crate) async fn delete_room(&self, code: &str) -> Result<()> {
-        let purged = self.purge_room(code)?;
-        let stopped = wait_for_turn_exits(code, &purged.exits).await;
-        self.cleanup_purged_room(purged.agy_rules, purged.uploads, stopped);
-        Ok(())
-    }
-
-    /// Blocking-pool variant of `delete_room` for async HTTP and project-deletion callers.
-    pub(crate) async fn delete_room_blocking(self: &Arc<Self>, code: String) -> Result<()> {
-        let purge_code = code.clone();
+    pub(crate) async fn delete_room(self: &Arc<Self>, code: &str) -> Result<()> {
+        let purge_code = code.to_owned();
         let purged = self
             .run_blocking(move |h| h.purge_room(&purge_code))
             .await?;
-        let stopped = wait_for_turn_exits(&code, &purged.exits).await;
+        let stopped = wait_for_turn_exits(code, &purged.exits).await;
         let PurgedRoom {
             agy_rules, uploads, ..
         } = purged;

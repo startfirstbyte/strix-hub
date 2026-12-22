@@ -474,7 +474,7 @@ fn lint_changed_artboards(folder: &Path, changed: &[String]) -> Vec<String> {
 }
 
 /// Update the canvas version and report design kit problems in changed artboards.
-async fn check_canvas(hub: &Hub, room: &ActiveRoom) -> Result<()> {
+async fn check_canvas(hub: &Arc<Hub>, room: &ActiveRoom) -> Result<()> {
     let scan = CANVAS_SCAN.fetch_add(1, Ordering::Relaxed);
     let (fp, files) = tokio::task::spawn_blocking({
         let f = room.folder.clone();
@@ -494,9 +494,20 @@ async fn check_canvas(hub: &Hub, room: &ActiveRoom) -> Result<()> {
             tracing::warn!(room = room.id, "design kit lint failed: {e}");
             vec![]
         });
-        for report in reports {
-            if let Err(e) = hub.event(room.id, &report) {
-                tracing::warn!(room = room.id, "design kit event failed: {e}");
+        if !reports.is_empty() {
+            let room_id = room.id;
+            if let Err(e) = hub
+                .run_blocking(move |h| {
+                    for report in reports {
+                        if let Err(e) = h.event(room_id, &report) {
+                            tracing::warn!(room = room_id, "design kit event failed: {e}");
+                        }
+                    }
+                    Ok(())
+                })
+                .await
+            {
+                tracing::warn!(room = room.id, "design kit event task failed: {e}");
             }
         }
     }
@@ -512,7 +523,7 @@ struct LocalCheckResult {
 
 /// Fast local phase: canvas scan + `git status` for the project and each agent folder.
 async fn check_room_local(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     tools: &Tools,
     room: &ActiveRoom,
 ) -> Result<Option<LocalCheckResult>> {
@@ -525,15 +536,35 @@ async fn check_room_local(
     let Some(status) = git::status(gitp, folder).await else {
         return Ok(None);
     };
-    let (known_repo, _) = hub.room_repo(room.id)?;
+    let room_id = room.id;
+    let (known_repo, _) = hub.run_blocking(move |h| h.room_repo(room_id)).await?;
     let repo = match known_repo {
         Some(r) => Some(r),
         None => git::github_repo(gitp, folder).await,
     };
-    let moved = hub.save_git(room.id, &status, repo.as_deref())?;
-    for (member, dir) in hub.member_folders(room.id, folder)? {
-        let b = git::status(gitp, &dir).await.and_then(|s| s.branch);
-        hub.set_member_branch(member, b.as_deref())?;
+    let status_for_save = status.clone();
+    let repo_for_save = repo.clone();
+    let folder_for_members = folder.clone();
+    let (moved, folders) = hub
+        .run_blocking(move |h| {
+            let moved = h.save_git(room_id, &status_for_save, repo_for_save.as_deref())?;
+            let folders = h.member_folders(room_id, &folder_for_members)?;
+            Ok((moved, folders))
+        })
+        .await?;
+    if !folders.is_empty() {
+        let mut branches = Vec::with_capacity(folders.len());
+        for (member, dir) in folders {
+            let b = git::status(gitp, &dir).await.and_then(|s| s.branch);
+            branches.push((member, b));
+        }
+        hub.run_blocking(move |h| {
+            for (member, branch) in branches {
+                h.set_member_branch(member, branch.as_deref())?;
+            }
+            Ok(())
+        })
+        .await?;
     }
 
     Ok(repo.map(|repo| LocalCheckResult {
@@ -545,7 +576,7 @@ async fn check_room_local(
 
 /// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
 pub async fn check_room(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     tools: &Tools,
     room: &ActiveRoom,
     force_prs: bool,
@@ -565,20 +596,31 @@ pub async fn check_room(
 
 /// Link the pull requests of the current branch, then refresh the other linked ones.
 async fn check_prs(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     gh: &Path,
     room: &ActiveRoom,
     repo: &str,
     branch: Option<&str>,
 ) -> Result<()> {
+    let room_id = room.id;
     let mut seen: Vec<i64> = vec![];
     if let Some(branch) = branch {
-        for p in git::prs_for_branch(gh, &room.folder, repo, branch).await? {
-            seen.push(p.number);
-            hub.save_pr(room.id, repo, &p, "branch")?;
+        let branch_prs = git::prs_for_branch(gh, &room.folder, repo, branch).await?;
+        seen.extend(branch_prs.iter().map(|p| p.number));
+        if !branch_prs.is_empty() {
+            let repo_owned = repo.to_owned();
+            hub.run_blocking(move |h| {
+                for p in &branch_prs {
+                    h.save_pr(room_id, &repo_owned, p, "branch")?;
+                }
+                Ok(())
+            })
+            .await?;
         }
     }
-    for v in hub.room_prs(room.id)? {
+    let existing = hub.run_blocking(move |h| h.room_prs(room_id)).await?;
+    let mut updates = Vec::new();
+    for v in existing {
         // PR is closed or merged, don't ask.
         if seen.contains(&v.number)
             || (v.checked_at.is_some() && matches!(v.state.as_str(), "merged" | "closed"))
@@ -586,11 +628,18 @@ async fn check_prs(
             continue;
         }
         match git::pr(gh, &room.folder, &v.repo, v.number).await {
-            Ok(p) => {
-                hub.save_pr(room.id, &v.repo, &p, &v.linked_by)?;
-            }
+            Ok(p) => updates.push((v.repo, p, v.linked_by)),
             Err(e) => tracing::debug!("Could not read PR {}#{}: {e}", v.repo, v.number),
         }
+    }
+    if !updates.is_empty() {
+        hub.run_blocking(move |h| {
+            for (repo, p, linked_by) in &updates {
+                h.save_pr(room_id, repo, p, linked_by)?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     Ok(())
 }
@@ -619,15 +668,26 @@ pub(crate) async fn refresh_room(
         .map(|e| e.to_string()))
 }
 
-/// Removes a room from `in_flight` even if the spawned PR task is aborted or panics.
+/// Removes a room from `in_flight` even if the spawned PR task is aborted or panics,
+/// and kicks the loop if another PR check was requested while this one ran.
 struct PrFlightGuard {
     room_id: i64,
-    in_flight: Arc<Mutex<HashSet<i64>>>,
+    shared: Arc<WatchShared>,
+    hub: Arc<Hub>,
 }
 
 impl Drop for PrFlightGuard {
     fn drop(&mut self) {
-        crate::lock_or_recover(&self.in_flight, "watch_pr_in_flight").remove(&self.room_id);
+        let recheck = {
+            let mut in_flight =
+                crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight");
+            in_flight.remove(&self.room_id);
+            crate::lock_or_recover(&self.shared.pr_pending, "watch_pr_pending")
+                .remove(&self.room_id)
+        };
+        if recheck {
+            self.hub.kick_git(self.room_id);
+        }
     }
 }
 
@@ -638,7 +698,9 @@ struct WatchShared {
     /// The last logged error, so a failure that repeats in the next round is not logged again.
     warned: Mutex<HashMap<i64, String>>,
     /// Rooms with a PR check currently running, so no second PR check starts for the same room.
-    pr_in_flight: Arc<Mutex<HashSet<i64>>>,
+    pr_in_flight: Mutex<HashSet<i64>>,
+    /// Rooms that received a kick or branch change while a PR check was already in flight.
+    pr_pending: Mutex<HashSet<i64>>,
 }
 
 impl WatchShared {
@@ -754,15 +816,19 @@ impl WatchState {
         repo: String,
         branch: Option<String>,
     ) {
-        let mut in_flight = crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight");
-        if !in_flight.insert(room.id) {
-            return;
+        {
+            let mut in_flight =
+                crate::lock_or_recover(&self.shared.pr_in_flight, "watch_pr_in_flight");
+            if !in_flight.insert(room.id) {
+                crate::lock_or_recover(&self.shared.pr_pending, "watch_pr_pending").insert(room.id);
+                return;
+            }
         }
-        drop(in_flight);
 
         let guard = PrFlightGuard {
             room_id: room.id,
-            in_flight: Arc::clone(&self.shared.pr_in_flight),
+            shared: Arc::clone(&self.shared),
+            hub: Arc::clone(hub),
         };
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let hub = Arc::clone(hub);
@@ -960,9 +1026,21 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
+        let warning_count = || {
+            std::fs::read_to_string(capture.path())
+                .unwrap_or_default()
+                .matches("Could not watch room")
+                .count()
+        };
+        let wait_for_warnings = |warnings: usize| async move {
+            while warning_count() < warnings {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
         tokio::time::timeout(Duration::from_secs(20), async {
             tokio::join!(looped, async {
                 wait_for(1).await;
+                wait_for_warnings(1).await;
                 // A second failure in a row is not logged again.
                 hub.kick_git(room.id);
                 wait_for(2).await;
@@ -974,6 +1052,7 @@ mod tests {
                 assert_eq!(count(), 2);
                 hub.kick_git(room.id);
                 wait_for(3).await;
+                wait_for_warnings(2).await;
                 cancel.cancel();
             })
         })
@@ -1115,6 +1194,86 @@ mod tests {
             count_a(),
             1,
             "second PR check must not start while one is running"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pr_kick_during_in_flight_check_runs_after_current_check_finishes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let calls = dir.path().join("gh-calls.log");
+        let active_flag = dir.path().join("gh-active");
+        let overlap_flag = dir.path().join("gh-overlap");
+
+        let fake_git = dir.path().join("git");
+        std::fs::write(&fake_git, "#!/bin/sh\nprintf '# branch.head feat\\n'\n").unwrap();
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_gh = dir.path().join("gh");
+        std::fs::write(
+            &fake_gh,
+            format!(
+                "#!/bin/sh\nif [ -f \"{active}\" ]; then touch \"{overlap}\"; fi\ntouch \"{active}\"\nprintf 'call\\n' >> \"{calls}\"\nsleep 0.6\nrm -f \"{active}\"\nprintf '[]\\n'\n",
+                active = active_flag.display(),
+                overlap = overlap_flag.display(),
+                calls = calls.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+        let room = hub
+            .create_room("", "Recheck", project.to_str(), "review")
+            .unwrap();
+        hub.save_git(
+            room.id,
+            &GitStatus {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+            Some("owner/recheck"),
+        )
+        .unwrap();
+
+        let tools = Tools {
+            git: Some(fake_git),
+            gh: Some(fake_gh),
+        };
+        let count = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let cancel = CancellationToken::new();
+        let looped = watch_loop(hub.clone(), tools, cancel.clone());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(looped, async {
+                while count() < 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Kick while the first PR check is still running.
+                hub.kick_git(room.id);
+                // The queued recheck must run promptly once the first finishes, without
+                // waiting for the 120 s PR_EVERY interval.
+                while count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                cancel.cancel();
+            })
+        })
+        .await
+        .expect("recheck did not run after the in-flight PR check ended");
+
+        assert_eq!(count(), 2);
+        assert!(
+            !overlap_flag.exists(),
+            "two PR checks for the same room must never overlap"
         );
     }
 }

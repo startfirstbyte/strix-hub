@@ -396,7 +396,7 @@ impl ReviewAdapter {
 
     async fn run(
         self,
-        hub: &Hub,
+        hub: &std::sync::Arc<Hub>,
         job: &AgentJob,
         rpc: &mut review_rpc::Rpc,
     ) -> Result<Option<String>> {

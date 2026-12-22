@@ -837,7 +837,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
 
 #[tokio::test]
 async fn failed_room_deletion_keeps_agent_running_until_retry() {
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let room = h.create_room("Retry", "", None, "review").unwrap();
     let (member, _) = h.add_test_member(&room.code, "claude_code").unwrap();
     let run = tokio_util::sync::CancellationToken::new();
@@ -864,7 +864,7 @@ async fn failed_room_deletion_keeps_agent_running_until_retry() {
 async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().to_str().unwrap();
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     fill_room(&h, folder, "stays");
     let before = row_counts(&h);
     let gone = fill_room(&h, folder, "goes");
@@ -2206,7 +2206,7 @@ fn room_decisions_permissions_follow_the_master() {
 
 #[tokio::test]
 async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room() {
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let room = h.create_room("", "Work", None, "review").unwrap();
     let (key, member) = seat(&h, &room.code, "Master");
     let first = h.post_user(&room.code, "First").unwrap();

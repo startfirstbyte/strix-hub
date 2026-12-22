@@ -369,16 +369,24 @@ impl Hub {
         crate::lock_or_recover(&self.db, "db")
     }
 
-    /// Run synchronous database or filesystem work on Tokio's blocking pool.
+    /// Run synchronous database or filesystem work on Tokio's blocking pool, preserving the
+    /// current tracing dispatcher and span so logs and tests see the same context.
     pub(crate) async fn run_blocking<T, F>(self: &Arc<Self>, work: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Hub) -> Result<T> + Send + 'static,
     {
         let hub = Arc::clone(self);
-        tokio::task::spawn_blocking(move || work(&hub))
-            .await
-            .map_err(anyhow::Error::from)?
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let _entered = span.enter();
+                work(&hub)
+            })
+        })
+        .await
+        .map_err(anyhow::Error::from)?
     }
 
     #[cfg(test)]

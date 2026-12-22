@@ -157,7 +157,7 @@ pub(super) fn inside_project(folder: &Path, path: &str) -> bool {
 
 pub(in crate::agents) async fn run(
     adapter: super::ReviewAdapter,
-    hub: &Hub,
+    hub: &std::sync::Arc<Hub>,
     engine: &AgentEngine,
     job: &AgentJob,
     cancel: CancellationToken,

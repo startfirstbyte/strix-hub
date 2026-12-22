@@ -207,7 +207,7 @@ async fn reads_git_branch_and_prs_with_gh() {
     if strix::git::find_program("git").is_none() {
         return;
     }
-    let hub = hub();
+    let hub = std::sync::Arc::new(hub());
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();
     git(p, &["init", "-q", "-b", "feat/payment"]);

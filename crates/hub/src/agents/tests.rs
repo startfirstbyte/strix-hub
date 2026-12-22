@@ -713,8 +713,8 @@ fn mcp_turn_setup(
     proj: &Path,
     claude: Option<PathBuf>,
     timeout: Duration,
-) -> (Hub, AgentEngine, AgentJob) {
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+) -> (std::sync::Arc<Hub>, AgentEngine, AgentJob) {
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
         .unwrap();

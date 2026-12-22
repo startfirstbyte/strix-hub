@@ -146,11 +146,23 @@ impl Session {
         self.with_turn(|turn| turn.permission_mode = Some(mode));
     }
 
+    async fn wait_card(&self) -> PermissionRequestView {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(card) = self.card() {
+                    return card;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("approval card")
+    }
+
     /// Run the script and give the user's answer to its card.
     async fn run_answering(&self, answer: impl FnOnce(&PermissionRequestView)) -> Result<String> {
         let act = async {
-            tokio::task::yield_now().await;
-            answer(&self.card().expect("approval card"));
+            answer(&self.wait_card().await);
         };
         let (result, ()) = tokio::join!(self.run_in_time(), act);
         result
@@ -293,9 +305,8 @@ async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script(
     };
     let s = Session::new(script);
     let approve = async {
-        tokio::task::yield_now().await;
+        let card = s.wait_card().await;
         assert!(!s.marker().exists(), "script ran before approval");
-        let card = s.card().expect("approval card");
         assert!(card.provider_approval);
         assert!(card.command.starts_with(&format!(
             "Skill #{} Release, revision 1\nScript {} (",
@@ -336,8 +347,7 @@ async fn a_declined_or_expired_run_does_not_run() {
     for outcome in ["deny", "expire"] {
         let s = Session::new(script);
         let decide = async {
-            tokio::task::yield_now().await;
-            let card = s.card().expect("approval card");
+            let card = s.wait_card().await;
             if outcome == "deny" {
                 s.hub
                     .decide_permission(card.id, "deny", None, None)
@@ -368,8 +378,7 @@ async fn a_script_whose_bytes_no_longer_match_its_hash_never_runs() {
     // Changed while the card waited: the approval does not carry over.
     let s = Session::new(script);
     let approve = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.tamper();
         s.hub
             .decide_permission(card.id, "once", None, None)
@@ -786,8 +795,7 @@ async fn exists_within(path: &Path, limit: Duration) -> bool {
 async fn cancelling_the_turn_after_approval_stops_the_script() {
     let s = Session::new(("slow.sh", "sleep 3\nprintf x > result.txt\n"));
     let approve_then_cancel = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -913,8 +921,7 @@ async fn a_background_child_holding_stdout_does_not_block_the_result() {
 async fn the_script_runs_from_a_folder_under_the_runs_root() {
     let s = Session::new(("where.sh", "printf '%s' \"$0\"\n"));
     let approve = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -933,8 +940,7 @@ async fn the_script_runs_from_a_folder_under_the_runs_root() {
 async fn a_second_request_for_a_script_that_waits_for_approval_is_refused() {
     let s = Session::new(("mark.py", "print('x')\n"));
     let second = async {
-        tokio::task::yield_now().await;
-        let first = s.card().expect("approval card");
+        let first = s.wait_card().await;
         let error = s.run().await.unwrap_err().to_string();
         assert!(error.contains("already waiting"), "{error}");
         let cards = s

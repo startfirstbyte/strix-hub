@@ -102,7 +102,7 @@ impl Hub {
         let mut deletions = tokio::task::JoinSet::new();
         for code in codes.clone() {
             let hub = self.clone();
-            deletions.spawn(async move { hub.delete_room_blocking(code).await });
+            deletions.spawn(async move { hub.delete_room(&code).await });
         }
         // Wait for every room before returning: dropping the set would abort a deletion
         // between its commit and its file cleanup.

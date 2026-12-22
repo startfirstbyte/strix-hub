@@ -183,7 +183,7 @@ struct Delivery {
 }
 
 pub(super) async fn review_turn(
-    hub: &Hub,
+    hub: &std::sync::Arc<Hub>,
     job: &AgentJob,
     rpc: &mut Rpc,
 ) -> Result<Option<String>> {
@@ -265,7 +265,7 @@ impl ReviewTurn {
 
     async fn server_request(
         &mut self,
-        hub: &Hub,
+        hub: &std::sync::Arc<Hub>,
         job: &AgentJob,
         rpc: &mut Rpc,
         thread: &str,

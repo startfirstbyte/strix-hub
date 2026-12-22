@@ -389,6 +389,7 @@ fn exec_turns_do_not_escalate_on_start_or_resume() {
 async fn fake_cli_turn_preserves_reply_session_and_resumes() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, job, mut eng) = fixture(dir.path());
+    let hub = std::sync::Arc::new(hub);
     let output = concat!(
         "{\"type\":\"thread.started\",\"thread_id\":\"thread-123\"}\n",
         "{\"type\":\"item.completed\",\"item\":{\"id\":\"shell\",\"type\":\"command_execution\",\"command\":\"echo ok\"}}\n",

@@ -571,7 +571,7 @@ fn link_dir(target: &Path, link: &Path) {
 #[tokio::test]
 async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(crate::db::open_in_memory().unwrap());
+    let h = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let folder = proj.path().to_str().unwrap();
     let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
     let other = h.create_room("", "Other", Some(folder), "review").unwrap();
@@ -638,7 +638,7 @@ async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
 async fn deleting_a_room_keeps_files_behind_a_linked_folder() {
     let proj = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let h = Hub::new(crate::db::open_in_memory().unwrap());
+    let h = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = h
         .create_room("", "Linked", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
@@ -826,7 +826,7 @@ async fn project_file_listing_honors_gitignore_and_normalizes_vietnamese_search(
     std::fs::write(root.join("src/Đăng nhập.ts"), b"").unwrap();
     std::fs::write(root.join("node_modules/hidden.js"), b"").unwrap();
     std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub
         .create_room("", "Project", root.to_str(), "review")
         .unwrap()
@@ -934,7 +934,7 @@ async fn project_files_reject_symlinks_that_leave_the_project() {
     let file = outside.path().join("outside.txt");
     std::fs::write(&file, b"outside").unwrap();
     std::os::unix::fs::symlink(file, project.path().join("escape.txt")).unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Project", project.path().to_str(), "review")
         .unwrap();

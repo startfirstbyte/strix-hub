@@ -78,7 +78,7 @@ async fn review_and_run(hub: &Arc<Hub>, id: i64, script: &str) -> Result<String>
     let (shell, shell_name) = (PathBuf::from("/bin/sh"), "/bin/sh");
     let summary = format!("{shell_name} in {}\n\n{script}", folder.display());
     ensure!(
-        hub.ask_provider_approval_blocking(id, "AntigravityCommand", summary, None)
+        hub.ask_provider_approval(id, "AntigravityCommand", &summary, None)
             .await?,
         "Command declined or approval expired. Stop without retrying."
     );

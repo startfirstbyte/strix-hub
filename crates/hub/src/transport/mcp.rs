@@ -443,7 +443,7 @@ impl HubMcp {
     ) -> Result<String, String> {
         out(self
             .hub
-            .run_skill_script_blocking(r.member_key, r.skill_id, r.script)
+            .run_skill_script(&r.member_key, r.skill_id, &r.script)
             .await)
     }
 
@@ -517,7 +517,7 @@ impl HubMcp {
             .map(str::to_string);
         let outcome = self
             .hub
-            .claude_permission_blocking(key, r.tool_name, r.input.clone())
+            .claude_permission(key.as_deref(), &r.tool_name, &r.input)
             .await;
         Ok(prompt_answer(&outcome, &r.input))
     }
@@ -653,11 +653,8 @@ mod tests {
         turn.woken_by_user = true;
         hub.begin_task_turn(member, &turn).unwrap();
 
-        let fut = hub.claude_permission_blocking(
-            Some(key),
-            "Bash".into(),
-            serde_json::json!({"command": "echo hi"}),
-        );
+        let input = serde_json::json!({"command": "echo hi"});
+        let fut = hub.claude_permission(Some(&key), "Bash", &input);
         let timed = tokio::time::timeout(std::time::Duration::from_millis(100), fut).await;
         assert!(timed.is_err(), "approval wait should stay pending");
         assert!(hub.prompt_waits.is_empty());

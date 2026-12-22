@@ -44,7 +44,7 @@ async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
 #[tokio::test]
 async fn provider_exit_expires_a_pending_approval() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Review", project.path().to_str(), "review")
         .unwrap();
@@ -116,7 +116,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("note.txt");
     std::fs::write(&file, "original").unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_labels_room(
             project.path().to_str().unwrap(),

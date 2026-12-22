@@ -1016,7 +1016,7 @@ async fn writer_policy_denial_keeps_dependents_waiting() {
 
 async fn check_denial(input: serde_json::Value, expect_card: bool, label: &str) {
     use crate::permissions::{PromptOutcome, RoomPermissionMode};
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();

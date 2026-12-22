@@ -52,7 +52,7 @@ pub(super) async fn rename_room(
 
 pub(super) async fn delete_room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     // Its own task: a client that disconnects must not skip the cleanup after the commit.
-    tokio::spawn(async move { h.delete_room_blocking(code).await }).await??;
+    tokio::spawn(async move { h.delete_room(&code).await }).await??;
     Ok(Json(json!({"ok": true})))
 }
 

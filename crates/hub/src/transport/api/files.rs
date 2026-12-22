@@ -108,7 +108,7 @@ pub(super) async fn project_files(
     Query(query): Query<ProjectQuery>,
 ) -> ApiResult {
     Ok(Json(json!(
-        h.project_files_blocking(code, query.dir, query.q, query.ignored == 1)
+        h.project_files(&code, query.dir, query.q, query.ignored == 1)
             .await?
     )))
 }

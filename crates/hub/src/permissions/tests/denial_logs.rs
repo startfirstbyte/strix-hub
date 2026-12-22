@@ -123,6 +123,7 @@ fn expired_sweep_logs_once_and_sanitizes_stored_tool() {
 #[tokio::test]
 async fn write_policy_hides_path_without_creating_card() {
     let (h, code, writer, member) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(writer)).unwrap();
     let capture = Capture::start();
     let result = h
@@ -146,6 +147,7 @@ async fn write_policy_hides_path_without_creating_card() {
 #[tokio::test]
 async fn not_reviewable_does_not_echo_provider_reason() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     let capture = Capture::start();
     assert!(
         !h.ask_provider_approval(member, "Bash", " ", Some(PRIVATE))
@@ -164,6 +166,7 @@ async fn not_reviewable_does_not_echo_provider_reason() {
 #[tokio::test]
 async fn turn_ended_has_no_card() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     let capture = Capture::start();
     assert!(
         !h.ask_provider_approval(member, "Edit", "Write /private-208", Some(PRIVATE))
@@ -181,7 +184,7 @@ async fn turn_ended_has_no_card() {
 
 #[tokio::test]
 async fn unidentified_does_not_echo_an_arbitrary_tool() {
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let capture = Capture::start();
     let result = h
         .claude_permission(None, PRIVATE, &json!({"command":PRIVATE}))
@@ -193,6 +196,7 @@ async fn unidentified_does_not_echo_an_arbitrary_tool() {
 #[tokio::test]
 async fn error_keeps_known_ids_without_echoing_the_error() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
@@ -222,6 +226,7 @@ async fn error_keeps_known_ids_without_echoing_the_error() {
 #[tokio::test]
 async fn live_timeout_and_provider_cleanup_log_once() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
@@ -253,6 +258,7 @@ async fn live_timeout_and_provider_cleanup_log_once() {
 #[tokio::test]
 async fn timeout_with_a_retryable_card_logs_without_closing_it() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     let capture = Capture::start();
     let outcome = h
         .ask_permission_in_turn(
@@ -329,6 +335,7 @@ fn user_denial_of_live_provider_card_is_not_repeated_on_cleanup() {
 #[tokio::test]
 async fn auto_non_writer_bash_and_final_echo_log_once() {
     let (h, code, writer, member) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(writer)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
