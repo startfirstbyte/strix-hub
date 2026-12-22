@@ -33,7 +33,7 @@ When a provider reports a recognized future reset, the Hub stores it in `members
 
 The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. Write-enabled task turns take the writer lock. A user chat turn with no executing task can also take the lock and write. The room permission mode still applies. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub/turns.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
 
-A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply.[^tasks]
+A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply. The reply does not change any task that the agent updated with `hub_task_update` in the turn.[^tasks]
 
 When a task is marked `done` during a turn, `pending_results` keeps dependent tasks in `waiting_dep` until that turn settles. The Hub's `settle_task_turn` stores the final reply's message ID as `result_msg_id` when available, then dispatches tasks that are ready. If there is no final reply, the next task receives the notes. `reset_interrupted_tasks` handles held tasks after the Hub restarts.[^tasks]
 
@@ -77,13 +77,14 @@ Call `hub_task_update` with `state: "done"` and one `evidence` entry per criteri
 
 For deep work, the Hub assigns an eligible member of a different provider, preferring a member with the Code review label. The reviewer submits findings with `hub_task_review` and the assigned round number. An empty findings list approves the task. Findings from the first round return the task to its assignee for changes and fresh evidence. Findings from the second round go to the user, who can mark the task done, cancel it, or choose **Request review**. That sends the findings back to the assignee and allows one more verified round, as often as the user wants.
 
-A reviewer that is out of quota is not chosen. A reviewer that ends a turn without a result gets one reminder. After the next turn without a result, the Hub assigns another provider. A turn that ends while the reviewer waits for a permission decision does not count. If none is available, the task waits for the user instead of passing with a self-check, and **Request review** asks again. A review that arrives after the one-hour deadline still counts while the task waits.
+A reviewer that is out of quota is not chosen. A reviewer that ends a turn without a result gets one reminder. After the next turn without a result, the Hub assigns another provider. A turn that ends while the reviewer waits for a permission decision does not count. If none is available, the task waits for the user instead of passing with a self-check, and **Request review** asks again. A review that arrives after the one-hour deadline still counts while the task waits. A reviewer added to the room during that wait is assigned at the next gate check.
 
 When the room has no other provider at all, the task records a visible self-check note. **Mark done** explicitly records skipped verification for a software task. The user can direct the Master to choose a level before plan creation. The saved profile fixes that level for the life of the plan.
 
 ## Failed, Waiting, and Stopped Tasks
 
 - A failed task turn is retried automatically until three turns in a row have failed. Then a room event names the options, and the plan is reported to the Master as blocked. **Retry**, Resume, or Restart begins a new count.
+- **Retry** on a task whose assignee has another open task returns the task to `todo` with the same assignee. It starts after the other task ends.
 - A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
 - The Master gets a plan report each time a task of the plan is blocked or uses up its attempts. Once no task of the plan is stopped, the next outcome of the plan is reported again. Automatic attempts in between are not reported.
 

@@ -2,11 +2,13 @@ use super::session::session_rollover_limit_for;
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
 use crate::hub::{Hub, TurnStart, inbox_mark_in, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
+use crate::projects::git;
 use crate::tasks::retry::MAX_TURN_ATTEMPTS;
 use crate::tasks::{TaskTurnOutcome, WaitReason, record_member_wait, record_task_wait};
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -466,6 +468,43 @@ pub(super) fn should_defer_code_turn(job: &AgentJob, running: &RunningTurns) -> 
             .any(|(&mid, &(rid, locked))| mid != job.member_id && rid == job.room_id && locked)
 }
 
+/// Whether another turn holds the writer lock that the job needs: one in its room, or one of
+/// another room that writes in the same Git working tree.
+fn writer_lock_held(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    running: &RunningTurns,
+) -> Result<bool> {
+    if !requires_writer_lock(job) {
+        return Ok(false);
+    }
+    if should_defer_code_turn(job, running) {
+        return Ok(true);
+    }
+    let Some(tree) = git::working_tree(&job.folder) else {
+        return Ok(false);
+    };
+    for (&member, &(room, writes)) in running {
+        if !writes || room == job.room_id {
+            continue;
+        }
+        let folder = conn
+            .query_row(
+                "SELECT folder FROM members WHERE id = ?1",
+                [member],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if folder
+            .is_some_and(|folder| git::working_tree(Path::new(&folder)).as_ref() == Some(&tree))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn has_free_slot(running: &RunningTurns, writes: bool) -> bool {
     let limit = if writes {
         MAX_WRITE_TURNS
@@ -550,7 +589,7 @@ pub(crate) fn admit_agent_turn(
         job.can_write = access.can_write();
         job.turn_access = Some(access);
     }
-    if should_defer_code_turn(&job, running) {
+    if writer_lock_held(&conn, &job, running)? {
         if let Some(task) = turn.exec_task_id {
             record_task_wait(&conn, task, WaitReason::WriterLock);
         }

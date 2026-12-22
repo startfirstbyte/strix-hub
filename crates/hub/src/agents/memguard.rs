@@ -494,9 +494,12 @@ mod tests {
         hub.guard_memory(guard(Some(15), &free));
         let total = MAX_WRITE_TURNS + 2;
         let codes: Vec<String> = (0..total)
-            .map(|_| {
+            .map(|n| {
+                // One folder per room: rooms on one folder take turns writing.
+                let folder = dir.path().join(format!("project{n}"));
+                std::fs::create_dir(&folder).unwrap();
                 let room = hub
-                    .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
+                    .create_room("", "Work", Some(folder.to_str().unwrap()), "auto")
                     .unwrap();
                 hub.conn()
                     .execute("UPDATE rooms SET permission_mode=NULL", [])

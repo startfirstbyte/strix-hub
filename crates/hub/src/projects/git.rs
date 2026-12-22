@@ -12,6 +12,21 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 
+/// The Git working tree that work in `folder` changes: the closest folder with a `.git` entry, or
+/// `folder` itself outside Git. `None` for an empty path.
+pub(crate) fn working_tree(folder: &Path) -> Option<PathBuf> {
+    if folder.as_os_str().is_empty() {
+        return None;
+    }
+    // A missing folder still compares by its stored path.
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let root = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&folder);
+    Some(root.to_path_buf())
+}
+
 /// A git or g command that runs too far, it's off.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 

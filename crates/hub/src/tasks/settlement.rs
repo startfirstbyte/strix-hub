@@ -468,9 +468,10 @@ impl Hub {
                 && turn.permission_mode == Some(RoomPermissionMode::FullAccess);
             let conn = self.conn();
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
-            let updated_task =
+            let updated_tasks =
                 crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
-                    .remove(&member_id);
+                    .remove(&member_id)
+                    .unwrap_or_default();
             let member_meta: Option<(i64, String, String)> = conn
                 .query_row(
                     "SELECT room_id, label, status FROM members WHERE id = ?1",
@@ -499,7 +500,7 @@ impl Hub {
                 // The right to question is only necessary if the decision has not been determined by the stop/error.
                 let has_pending_permission =
                     !stopped && error.is_none() && has_pending_for_task(&tx, task_id)?;
-                let updated_this_task = updated_task == Some(task_id);
+                let updated_this_task = updated_tasks.contains(&task_id);
                 let decision = decide_task_turn(&TaskTurnInput {
                     stopped,
                     revoked,
