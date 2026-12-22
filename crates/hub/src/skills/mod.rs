@@ -14,6 +14,7 @@ mod run;
 mod scripts;
 #[cfg(test)]
 mod tests;
+mod trust;
 
 pub(crate) use agent::{
     AgentSkill, LoadedSkill, SkillProposal, agent_skills, library_has_skills, tag_message,
@@ -353,9 +354,13 @@ impl Hub {
         }
         let revision = current.summary.revision + 1;
         insert_revision(&tx, id, revision, &edit.draft, &files)?;
+        let pruned = trust::prune(&tx, id)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
         tracing::debug!(target: LOG_TARGET, skill = id, revision, documents = files.documents.len(), scripts = files.scripts.len(), "Skill edited");
+        if pruned > 0 {
+            tracing::info!(target: LOG_TARGET, skill = id, revision, trusts = pruned, "Skill script trusts removed");
+        }
         Ok(SaveOutcome::Saved { skill })
     }
 

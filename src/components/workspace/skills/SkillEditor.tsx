@@ -12,6 +12,7 @@ import {
 import { DOCUMENT_KIND, SCRIPT_KIND } from "./draftFiles";
 import FilePreviewModal from "./FilePreviewModal";
 import { countTrimmedChars, countUtf8Bytes, formatByteCount, formatSkillDateTime } from "./format";
+import ScriptTrustList from "./ScriptTrustList";
 import SkillFilesSection, { DOCUMENTS_SECTION, SCRIPTS_SECTION } from "./SkillFilesSection";
 import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./SkillSwitch";
 import { useDraftFiles } from "./useDraftFiles";
@@ -526,6 +527,8 @@ export default function SkillEditor({
           onUndoRemove={scripts.undoRemove}
           onPreview={scripts.openPreview}
         />
+
+        {base && <ScriptTrustList skillId={base.id} hasScripts={base.scripts.length > 0} />}
       </div>
 
       <footer className="editor-foot">

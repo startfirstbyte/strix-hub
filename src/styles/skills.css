@@ -271,6 +271,7 @@
 }
 .doc-row.is-removed { background: var(--ground); border-style: dashed; border-color: var(--line); }
 .doc-row.is-readonly { background: var(--ground); }
+.doc-row.is-trust { padding-left: 10px; min-height: 40px; }
 .doc-row-main {
   flex: 1;
   min-width: 0;

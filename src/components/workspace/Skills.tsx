@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { foldText, hub, type SkillDetail, type SkillSummary } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useStickyError } from "../../stores/hubQueries";
-import { skillListOptions, skillOptions } from "../../stores/libraryQueries";
+import { skillListOptions, skillOptions, skillScriptTrustsOptions } from "../../stores/libraryQueries";
 import SkillEditor from "./skills/SkillEditor";
 import { formatSkillDate } from "./skills/format";
 import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./skills/SkillSwitch";
@@ -81,6 +81,8 @@ export default function Skills() {
       ...existing.filter((item) => item.id !== saved.id),
     ]);
     void client.invalidateQueries({ queryKey: ["skills"] });
+    // A new revision can change or drop a script, which ends its trust.
+    void client.invalidateQueries({ queryKey: skillScriptTrustsOptions(saved.id).queryKey });
   }
 
   function handleEditStart(id: number) {

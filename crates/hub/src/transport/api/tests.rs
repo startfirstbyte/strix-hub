@@ -2555,3 +2555,53 @@ async fn skill_revision_routes_return_scripts_or_404() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_script_trust_routes_list_and_revoke() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    hub.conn()
+        .execute_batch(
+            "INSERT INTO projects(id, name, folder) VALUES (1, 'shop', '/work/shop');
+             INSERT INTO skills(id) VALUES (1);
+             INSERT INTO skill_revisions(id, skill_id, revision, name, instructions)
+               VALUES (1, 1, 1, 'Release', 'Ship.');
+             UPDATE skills SET current_revision_id = 1;
+             INSERT INTO skill_script_trusts(id, project_id, skill_id, script_name, sha256, created_at)
+               VALUES (7, 1, 1, 'mark.sh', 'abc', 100);",
+        )
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let base = format!("http://{addr}");
+        let read = |mut response: ureq::http::Response<ureq::Body>| -> serde_json::Value {
+            response.body_mut().read_json().unwrap()
+        };
+        let list = format!("{base}/skills/1/script-trusts");
+        assert_eq!(
+            read(ureq::get(&list).call().unwrap()),
+            json!([{
+                "id": 7, "project_id": 1, "project_name": "shop",
+                "script_name": "mark.sh", "sha256": "abc", "created_at": 100,
+            }])
+        );
+        let trust = format!("{base}/skill-script-trusts/7");
+        assert_eq!(read(ureq::delete(&trust).call().unwrap()), json!({}));
+        assert_eq!(read(ureq::get(&list).call().unwrap()), json!([]));
+        for missing in [
+            ureq::delete(&trust).call(),
+            ureq::get(&format!("{base}/skills/999/script-trusts")).call(),
+        ] {
+            assert!(
+                matches!(missing, Err(ureq::Error::StatusCode(404))),
+                "{missing:?}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}

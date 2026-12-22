@@ -65,6 +65,8 @@ const CALLS = {
   archiveSkill: [[2], post("/skills/2/archive", {})],
   restoreSkill: [[2], post("/skills/2/restore", {})],
   setSkillEnabled: [[2, true], post("/skills/2/enabled", { enabled: true })],
+  skillScriptTrusts: [[2], get("/skills/2/script-trusts")],
+  revokeSkillScriptTrust: [[7], del("/skill-script-trusts/7")],
   file: [[3], ["api_file", { path: "/files/3" }]],
   localFile: [["p"], ["read_local_file", { path: "p" }]],
 };

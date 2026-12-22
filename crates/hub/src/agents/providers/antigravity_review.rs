@@ -385,7 +385,7 @@ fn isolated_history(
 
 /// Skill actions. Loading a skill, reading its documents and proposing one write nothing to the
 /// project, so they are open to read-only turns. Running a script checks write access itself, and
-/// the Hub asks the user before every run, in every permission mode.
+/// the Hub asks the user before a run unless the user always allows that script in the project.
 async fn skill_action(hub: &Hub, job: &AgentJob, request: Request) -> String {
     match request {
         Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),

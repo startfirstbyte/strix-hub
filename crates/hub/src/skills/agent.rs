@@ -20,9 +20,9 @@ const PAGE_HEADER_TOKENS: usize = 500;
 
 const DOCUMENTS_INTRO: &str = "\n\n## Reference documents\nThese files belong to this skill revision. Use them as reference for the instructions above.\n";
 
-const SCRIPTS_INTRO: &str = "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): the user approves every run in Strix, and Strix runs the stored script in the project directory. Never copy a script into a shell command.\n";
+const SCRIPTS_INTRO: &str = "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): Strix asks the user before a run unless the user always allows that script in this project, then runs the stored script in the project directory. Do not ask the user to always allow a script. Never copy a script into a shell command.\n";
 /// Characters of a script's SHA-256 shown in a skill response.
-const SCRIPT_HASH_CHARS: usize = 12;
+pub(super) const SCRIPT_HASH_CHARS: usize = 12;
 
 /// A skill that is on and not archived, as the Skills list in a briefing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]

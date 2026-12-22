@@ -822,7 +822,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
                  AND name NOT IN ('app_connections', 'projects', 'labels', 'settings',
-                                  'permission_rules', 'skills', 'skill_revisions',
+                                  'permission_rules', 'skill_script_trusts', 'skills', 'skill_revisions',
                                   'skill_blobs', 'skill_revision_files', 'sqlite_sequence')",
         )
         .unwrap()
@@ -2714,11 +2714,23 @@ fn project_changes_are_validated_and_refused_while_agents_run() {
     );
 }
 
+/// Always allow a script in the project.
+fn allow_script(h: &Hub, project: i64) {
+    h.conn()
+        .execute_batch(&format!(
+            "INSERT OR IGNORE INTO skills(id) VALUES (1);
+             INSERT INTO skill_script_trusts(project_id, skill_id, script_name, sha256)
+               VALUES ({project}, 1, 'mark.sh', 'abc');"
+        ))
+        .unwrap();
+}
+
 #[tokio::test]
 async fn delete_project_removes_open_and_closed_rooms_and_keeps_other_projects() {
     let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let h = Arc::new(hub());
-    fill_room(&h, other.path().to_str().unwrap(), "stays");
+    let stays = fill_room(&h, other.path().to_str().unwrap(), "stays");
+    allow_script(&h, stays.project_id.unwrap());
     let before = row_counts(&h);
     let folder = dir.path().to_str().unwrap();
     let open = fill_room(&h, folder, "open");
@@ -2730,6 +2742,7 @@ async fn delete_project_removes_open_and_closed_rooms_and_keeps_other_projects()
         )
         .unwrap();
     let project = open.project_id.unwrap();
+    allow_script(&h, project);
 
     assert_eq!(h.delete_project(project).await.unwrap(), 2);
 
@@ -2753,6 +2766,14 @@ async fn delete_project_removes_open_and_closed_rooms_and_keeps_other_projects()
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(rules, ["always stays", "once stays"]);
+        let trusts: Vec<i64> = conn
+            .prepare("SELECT project_id FROM skill_script_trusts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(trusts, [stays.project_id.unwrap()]);
     }
     let missing = h.delete_project(project).await.unwrap_err();
     assert!(missing.is::<ProjectNotFound>(), "{missing}");

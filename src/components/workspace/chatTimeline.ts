@@ -21,8 +21,8 @@ export const PERM_VERB: Record<string, string> = {
 };
 
 // Hide raw Hub events that are represented by permission cards or timeline rows.
-const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
-const QUIET_EVENT = /^(?:Tracking PR #\d+ "|Granted permission for |Allowed once |Đã cấp quyền |Đã cho phép một lần )/;
+const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |Always allowed `|User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
+const QUIET_EVENT = /^(?:Tracking PR #\d+ "|Granted permission for |Allowed once |Always allowed `|Đã cấp quyền |Đã cho phép một lần )/;
 // update_member_labels emits "<provider>: <labels>" for both assignment and removal.
 const LABEL_ASSIGNMENT = /^(?:Codex|Claude|Antigravity): /;
 // Who is in a room and how they are set up already shows in its header. Failures stay visible.

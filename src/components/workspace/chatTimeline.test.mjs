@@ -60,9 +60,10 @@ test("hides tracking notices and delivered grants while preserving PR outcomes a
   const tracking = { ...prompt, kind: "event", body: 'Tracking PR #114 "Group rooms".' };
   const merged = { ...tracking, id: 2, body: "PR #114 was merged." };
   const quoted = { ...tracking, id: 3, kind: "chat" };
+  const trusted = { ...tracking, id: 4, body: "Always allowed `Skill #1 Deploy` in this project." };
   const grant = { id: 4, status: "approved_always", created_at: 4, delivery: "delivered" };
   const failed = { ...grant, id: 5, delivery: "failed" };
   const denied = { ...grant, id: 6, status: "denied" };
-  const result = buildChatTimeline([tracking, merged, quoted], [grant, failed, denied], [], false);
+  const result = buildChatTimeline([tracking, merged, quoted, trusted], [grant, failed, denied], [], false);
   assert.deepEqual(result.items.map(item => item.key), ["m2", "m3", "p5", "p6"]);
 });

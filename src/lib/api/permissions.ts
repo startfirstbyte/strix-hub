@@ -38,6 +38,8 @@ export interface PermissionRequest {
   once_only: boolean;
   delivery?: "sending" | "failed" | "unconfirmed" | "delivered" | null;
   provider_approval?: boolean;
+  /** The waiting skill script card may be always allowed: answer "always" without a rule. */
+  script_trust: boolean;
   /** The rules of the waiting card that the project's Always rule covered: that rule doesn't apply. */
   already_allowed: string[];
   status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";

@@ -418,7 +418,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Run a script of a skill you loaded with hub_skill in this turn. The user approves every run in Strix, then Strix runs the stored script in the project directory and returns its exit status and output. Requires write access. Stop on denial or an uncertain outcome."
+        description = "Run a script of a skill you loaded with hub_skill in this turn. Strix asks the user before a run unless the user always allows that script in this project; do not ask the user to always allow a script. Strix then runs the stored script in the project directory and returns its exit status and output. Requires write access. Stop on denial or an uncertain outcome."
     )]
     async fn hub_skill_run(
         &self,

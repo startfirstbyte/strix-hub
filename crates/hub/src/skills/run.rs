@@ -3,8 +3,9 @@
 //! An agent never runs a skill script through its own shell. It asks with `hub_skill_run`, and the
 //! Hub takes the script from the revision the agent loaded in this turn, checks its SHA-256, shows
 //! the whole script on an approval card, and runs it itself in the project directory as the desktop
-//! user. Every run needs its own approval, in every room permission mode, and no rule is saved.
-//! The provider's sandbox does not apply, because the provider does not run the script.
+//! user. A run needs approval unless the user always allows that script in the project (see the
+//! `trust` module) and the turn's permission mode is not Manual. No permission rule is saved. The
+//! provider's sandbox does not apply, because the provider does not run the script.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,19 +13,24 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rusqlite::Connection;
 
-use super::LOG_TARGET;
+use super::agent::SCRIPT_HASH_CHARS;
 use super::documents::size_label;
 use super::scripts::{self, Interpreter, SkillScript};
+use super::{LOG_TARGET, trust};
 use crate::agents::TurnAccess;
 use crate::files::sha256_bytes;
 use crate::hub::{Hub, Member, insert_event};
-use crate::permissions::{DenialSource, one_line};
+use crate::permissions::{
+    DenialSource, RoomPermissionMode, WritePolicy, is_dangerous, one_line, was_approved_always,
+};
 
 /// Tool name of the approval card and of blocked-action logs.
 pub(crate) const SKILL_SCRIPT_TOOL: &str = "SkillScript";
 /// Longest time a script may run.
 pub(crate) const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 const CARD_REASON: &str = "Run a skill script";
+const ALREADY_RUNNING: &str =
+    "This script is already running. Wait for its result instead of running it again.";
 
 /// Everything a run needs, read again after approval so a change in between stops the run.
 #[derive(Debug, PartialEq, Eq)]
@@ -56,11 +62,50 @@ impl ScriptRun {
             self.script.content
         )
     }
+
+    /// The room event of a finished run. A run without a card says so and names the hash.
+    fn event(&self, member: &str, trusted: bool, result: &str) -> String {
+        let meta = &self.script.meta;
+        let ran = format!(
+            "{member} ran script {} from skill #{} {} (revision {})",
+            meta.name, self.skill_id, self.skill_name, self.revision
+        );
+        if !trusted {
+            return format!("{ran}: {result}");
+        }
+        let hash: String = meta.sha256.chars().take(SCRIPT_HASH_CHARS).collect();
+        format!("{ran} without asking, because you always allow it (SHA-256 {hash}): {result}")
+    }
+}
+
+/// A script that is running. While it lives, the same agent cannot start the same script again.
+///
+/// Stopping the turn drops the run midway. The room then still learns that the script started,
+/// because a run without a card leaves no other trace there.
+struct RunningScript<'a> {
+    hub: &'a Hub,
+    key: (i64, i64),
+    room_id: i64,
+    /// The room event to post when the run is dropped before it finished.
+    stopped_event: Option<String>,
+}
+
+impl Drop for RunningScript<'_> {
+    fn drop(&mut self) {
+        crate::lock_or_recover(&self.hub.running_scripts, "running_scripts").remove(&self.key);
+        let Some(event) = self.stopped_event.take() else {
+            return;
+        };
+        if let Err(error) = insert_event(&self.hub.conn(), self.room_id, &event) {
+            tracing::warn!(target: LOG_TARGET, member = self.key.0, script = self.key.1, "Could not post the stopped script run: {error}");
+        }
+    }
 }
 
 impl Hub {
     /// MCP tool `hub_skill_run` and the isolated Antigravity action `skill_run`: run a script of a
-    /// skill the agent loaded in this turn, after the user approves this run.
+    /// skill the agent loaded in this turn, after the user approves the run or without a card when
+    /// the project always allows the script.
     ///
     /// Fails without running anything when the turn cannot write, the skill was not loaded in this
     /// turn, the script is unknown, its stored text does not match its hash, its interpreter is not
@@ -91,22 +136,15 @@ impl Hub {
         name: &str,
     ) -> Result<String> {
         let run = self.prepare_script_run(member, skill_id, name)?;
-        self.ensure_no_pending_card(member.id, &run)?;
-        let approved = self
-            .provider_approval_id(member.id, SKILL_SCRIPT_TOOL, &run.card(), Some(CARD_REASON))
-            .await?;
-        ensure!(
-            approved.is_some(),
-            "Script run declined or approval expired. Stop without retrying."
-        );
-        // Access, the project or the loaded revision can change while the card waits.
-        ensure!(
-            self.prepare_script_run(member, skill_id, name)? == run,
-            "Turn, project or script changed after approval. The script did not run."
-        );
+        let trusted = self.runs_without_asking(member, &run)?;
+        if !trusted {
+            self.ask_to_run(member, name, &run).await?;
+        }
+        let mut running = self.start_script(member, &run, trusted)?;
         let meta = &run.script.meta;
-        tracing::info!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = run.revision, script = meta.id, "Running skill script");
+        tracing::info!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = run.revision, script = meta.id, trusted, "Running skill script");
         let outcome = execute_within(&run, SCRIPT_TIMEOUT).await;
+        running.stopped_event = None;
         let result = match &outcome {
             Ok(output) => output.lines().next().unwrap_or_default().to_owned(),
             Err(error) => error.to_string(),
@@ -114,15 +152,7 @@ impl Hub {
         insert_event(
             &self.conn(),
             member.room_id,
-            &format!(
-                "{} ran script {} from skill #{} {} (revision {}): {}",
-                member.label,
-                meta.name,
-                skill_id,
-                run.skill_name,
-                run.revision,
-                one_line(&result, 200)
-            ),
+            &run.event(&member.label, trusted, &one_line(&result, 200)),
         )?;
         outcome.map(|output| {
             format!(
@@ -130,6 +160,81 @@ impl Hub {
                 meta.name, run.revision
             )
         })
+    }
+
+    /// Register a run that is about to start. Fails when this agent already runs the same script: a
+    /// provider that retries a slow call would otherwise run it twice, with no card to stop it.
+    fn start_script(
+        &self,
+        member: &Member,
+        run: &ScriptRun,
+        trusted: bool,
+    ) -> Result<RunningScript<'_>> {
+        let key = (member.id, run.script.meta.id);
+        ensure!(
+            crate::lock_or_recover(&self.running_scripts, "running_scripts").insert(key),
+            ALREADY_RUNNING
+        );
+        Ok(RunningScript {
+            hub: self,
+            key,
+            room_id: member.room_id,
+            stopped_event: Some(run.event(
+                &member.label,
+                trusted,
+                "stopped before it finished. Check what it changed.",
+            )),
+        })
+    }
+
+    /// Whether this run needs no card: the turn's mode honors trusts, the project always allows
+    /// this exact script, and nothing the card path checks would stop it.
+    fn runs_without_asking(&self, member: &Member, run: &ScriptRun) -> Result<bool> {
+        if !self
+            .active_permission_mode(member.id)
+            .is_some_and(RoomPermissionMode::honors_script_trust)
+        {
+            return Ok(false);
+        }
+        let conn = self.conn();
+        Ok(
+            trust::is_trusted(&conn, member.room_id, run.skill_id, &run.script.meta)?
+                && self.write_policy(&conn, member.id)? == WritePolicy::Full
+                // The danger patterns are a setting that can change after the user allowed it.
+                && !is_dangerous(SKILL_SCRIPT_TOOL, &run.card()),
+        )
+    }
+
+    /// Ask the user to approve `run`, check that nothing changed while the card waited, and
+    /// remember an "Always allow" answer.
+    async fn ask_to_run(&self, member: &Member, name: &str, run: &ScriptRun) -> Result<()> {
+        self.ensure_not_running(member.id, run)?;
+        self.ensure_no_pending_card(member.id, run)?;
+        let request = self
+            .provider_approval_id(member.id, SKILL_SCRIPT_TOOL, &run.card(), Some(CARD_REASON))
+            .await?
+            .context("Script run declined or approval expired. Stop without retrying.")?;
+        // Access, the project or the loaded revision can change while the card waits.
+        ensure!(
+            self.prepare_script_run(member, run.skill_id, name)? == *run,
+            "Turn, project or script changed after approval. The script did not run."
+        );
+        let conn = self.conn();
+        if was_approved_always(&conn, request)?
+            && trust::add(&conn, member.room_id, run.skill_id, &run.script.meta)?
+        {
+            tracing::info!(target: LOG_TARGET, member = member.id, room = member.room_id, skill = run.skill_id, request_id = request, "Skill script always allowed");
+        }
+        Ok(())
+    }
+
+    /// Refuse a card for a script this agent is still running, because `start_script` would refuse
+    /// the run after the user approved it.
+    fn ensure_not_running(&self, member_id: i64, run: &ScriptRun) -> Result<()> {
+        let running = crate::lock_or_recover(&self.running_scripts, "running_scripts")
+            .contains(&(member_id, run.script.meta.id));
+        ensure!(!running, ALREADY_RUNNING);
+        Ok(())
     }
 
     /// Refuse a second card for a run that is already waiting for the user. A provider that retries

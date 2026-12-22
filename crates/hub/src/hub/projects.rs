@@ -85,7 +85,8 @@ impl Hub {
     }
 
     /// Delete every room of the project, open or closed, then the project with its "always"
-    /// permission rules. Returns the number of deleted rooms. The folder stays on disk.
+    /// permission rules and always-allowed skill scripts. Returns the number of deleted rooms. The
+    /// folder stays on disk.
     pub(crate) async fn delete_project(self: &Arc<Self>, id: i64) -> Result<usize> {
         let codes: Vec<String> = {
             let conn = self.conn();
@@ -134,6 +135,10 @@ impl Hub {
                 .query_map([id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             tx.execute("DELETE FROM permission_rules WHERE project_id = ?1", [id])?;
+            tx.execute(
+                "DELETE FROM skill_script_trusts WHERE project_id = ?1",
+                [id],
+            )?;
             tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
             // Another project's rule of the same text still needs the line in the file.
             let mut unshared = Vec::new();

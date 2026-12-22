@@ -1,16 +1,18 @@
+use std::sync::Arc;
+
 use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::agents::Provider;
-use crate::permissions::RoomPermissionMode;
-use crate::skills::{SaveOutcome, SkillDraft, SkillScriptInput};
+use crate::permissions::PermissionRequestView;
+use crate::skills::{SaveOutcome, SkillDraft, SkillEdit, SkillScriptInput};
 #[cfg(unix)]
 use crate::skills::{SkillScript, SkillScriptMeta};
 
 /// A room whose writer has an active turn and has loaded a skill with one script.
 struct Session {
-    hub: Hub,
-    directory: tempfile::TempDir,
+    hub: Arc<Hub>,
+    directory: Arc<tempfile::TempDir>,
     room: String,
     id: i64,
     key: String,
@@ -30,18 +32,45 @@ fn marker_script() -> Option<(&'static str, &'static str)> {
 
 impl Session {
     fn new(script: (&'static str, &'static str)) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let hub = Hub::new(
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        let hub = Arc::new(Hub::new(
             crate::db::open_in_memory().unwrap(),
             "http://127.0.0.1:7777",
-        );
+        ));
         let room = hub
             .create_room("", "Work", directory.path().to_str(), "review")
             .unwrap()
             .code;
-        let id = hub
-            .launch_test_agent(&room, Provider::Claude, &["Code"])
-            .unwrap();
+        let skill_id = match hub
+            .create_skill(&SkillDraft {
+                name: "Release".into(),
+                description: "When releasing".into(),
+                instructions: "Run the script.".into(),
+                documents: Vec::new(),
+                scripts: vec![SkillScriptInput {
+                    name: script.0.into(),
+                    content: script.1.into(),
+                }],
+            })
+            .unwrap()
+        {
+            SaveOutcome::Saved { skill } => skill.summary.id,
+            other => panic!("skill not saved: {other:?}"),
+        };
+        hub.set_skill_enabled(skill_id, true).unwrap();
+        Self::join(hub, directory, room, Provider::Claude, skill_id, script.0)
+    }
+
+    /// Add an agent to `room` with an active Manual turn that may write and has loaded the skill.
+    fn join(
+        hub: Arc<Hub>,
+        directory: Arc<tempfile::TempDir>,
+        room: String,
+        provider: Provider,
+        skill_id: i64,
+        script: &'static str,
+    ) -> Self {
+        let id = hub.launch_test_agent(&room, provider, &["Code"]).unwrap();
         hub.conn()
             .execute("UPDATE rooms SET permission_mode='manual'", [])
             .unwrap();
@@ -63,23 +92,6 @@ impl Session {
         let mut turn = hub.turn_start(id).unwrap();
         turn.woken_by_user = true;
         hub.begin_task_turn(id, &turn).unwrap();
-        let skill_id = match hub
-            .create_skill(&SkillDraft {
-                name: "Release".into(),
-                description: "When releasing".into(),
-                instructions: "Run the script.".into(),
-                documents: Vec::new(),
-                scripts: vec![SkillScriptInput {
-                    name: script.0.into(),
-                    content: script.1.into(),
-                }],
-            })
-            .unwrap()
-        {
-            SaveOutcome::Saved { skill } => skill.summary.id,
-            other => panic!("skill not saved: {other:?}"),
-        };
-        hub.set_skill_enabled(skill_id, true).unwrap();
         hub.load_skill(&key, skill_id).unwrap();
         Self {
             hub,
@@ -88,8 +100,152 @@ impl Session {
             id,
             key,
             skill_id,
-            script: script.0,
+            script,
         }
+    }
+
+    /// An agent of another provider in the same room.
+    fn teammate(&self) -> Self {
+        Self::join(
+            self.hub.clone(),
+            self.directory.clone(),
+            self.room.clone(),
+            Provider::Codex,
+            self.skill_id,
+            self.script,
+        )
+    }
+
+    /// An agent in a room of another project.
+    fn other_project(&self) -> Self {
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        let room = self
+            .hub
+            .create_room("", "Other", directory.path().to_str(), "review")
+            .unwrap()
+            .code;
+        Self::join(
+            self.hub.clone(),
+            directory,
+            room,
+            Provider::Claude,
+            self.skill_id,
+            self.script,
+        )
+    }
+
+    fn with_turn(&self, change: impl FnOnce(&mut crate::hub::TurnStart)) {
+        change(
+            self.hub
+                .active_turns
+                .lock()
+                .unwrap()
+                .get_mut(&self.id)
+                .unwrap(),
+        );
+    }
+
+    fn set_mode(&self, mode: RoomPermissionMode) {
+        self.with_turn(|turn| turn.permission_mode = Some(mode));
+    }
+
+    /// Run the script and give the user's answer to its card.
+    async fn run_answering(&self, answer: impl FnOnce(&PermissionRequestView)) -> Result<String> {
+        let act = async {
+            tokio::task::yield_now().await;
+            answer(&self.card().expect("approval card"));
+        };
+        let (result, ()) = tokio::join!(self.run_in_time(), act);
+        result
+    }
+
+    /// A run that hangs on a card nobody answers fails instead of waiting for the card to expire.
+    async fn run_in_time(&self) -> Result<String> {
+        tokio::time::timeout(Duration::from_secs(20), self.run())
+            .await
+            .expect("the run did not finish")
+    }
+
+    fn decide(&self, card: &PermissionRequestView, decision: &str) {
+        self.hub
+            .decide_permission(card.id, decision, None, None)
+            .unwrap();
+    }
+
+    /// Expect a card for the next run and deny it.
+    async fn assert_asks(&self) {
+        let result = self.run_answering(|card| self.decide(card, "deny")).await;
+        assert!(result.is_err());
+    }
+
+    /// Run without any card.
+    async fn run_unasked(&self) -> String {
+        let before = self.count("permission_requests");
+        let output = self.run_in_time().await.unwrap();
+        assert_eq!(self.count("permission_requests"), before);
+        output
+    }
+
+    /// Answer the card of the first run with "always" in an Auto turn.
+    async fn always_allow(&self) {
+        self.set_mode(RoomPermissionMode::Auto);
+        self.run_answering(|card| self.decide(card, "always"))
+            .await
+            .unwrap();
+        assert_eq!(self.count("skill_script_trusts"), 1);
+        let _ = std::fs::remove_file(self.marker());
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        self.hub
+            .conn()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    /// Insert a trust for the current script, as if the user had allowed it.
+    fn insert_trust(&self) {
+        let conn = self.hub.conn();
+        let added = conn
+            .execute(
+                "INSERT INTO skill_script_trusts(project_id, skill_id, script_name, sha256)
+                 SELECT rm.project_id, s.id, f.name, f.sha256
+                 FROM rooms rm, skills s
+                 JOIN skill_revision_files f ON f.revision_id = s.current_revision_id
+                 WHERE rm.code = ?1 AND s.id = ?2 AND f.name = ?3",
+                rusqlite::params![self.room, self.skill_id, self.script],
+            )
+            .unwrap();
+        assert_eq!(added, 1);
+    }
+
+    /// Save `scripts` as the next revision. The turn keeps the revision it loaded.
+    fn edit(&self, scripts: &[(&str, &str)]) {
+        let current = self.hub.skill(self.skill_id).unwrap();
+        let edit = SkillEdit {
+            draft: SkillDraft {
+                name: "Release".into(),
+                description: "When releasing".into(),
+                instructions: "Run the script.".into(),
+                documents: Vec::new(),
+                scripts: scripts
+                    .iter()
+                    .map(|&(name, content)| SkillScriptInput {
+                        name: name.into(),
+                        content: content.into(),
+                    })
+                    .collect(),
+            },
+            base_revision_id: current.summary.revision_id,
+        };
+        let saved = self.hub.edit_skill(self.skill_id, &edit).unwrap();
+        assert!(matches!(saved, SaveOutcome::Saved { .. }), "{saved:?}");
+    }
+
+    fn reload(&self) {
+        self.hub.load_skill(&self.key, self.skill_id).unwrap();
     }
 
     fn marker(&self) -> PathBuf {
@@ -154,7 +310,7 @@ async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script(
             s.hub
                 .decide_permission(card.id, "always", None, None)
                 .is_err(),
-            "a script card never saves a rule"
+            "Manual asks every time"
         );
         s.hub
             .decide_permission(card.id, "once", None, None)
@@ -233,29 +389,331 @@ async fn a_script_whose_bytes_no_longer_match_its_hash_never_runs() {
 }
 
 #[tokio::test]
-async fn full_access_still_asks_before_every_run() {
+async fn full_access_asks_for_a_script_the_project_does_not_allow() {
     let Some(script) = marker_script() else {
         eprintln!("PowerShell 7 unavailable");
         return;
     };
     let s = Session::new(script);
-    s.hub
-        .active_turns
-        .lock()
-        .unwrap()
-        .get_mut(&s.id)
-        .unwrap()
-        .permission_mode = Some(RoomPermissionMode::FullAccess);
-    let deny = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("Full access asks too");
-        s.hub
-            .decide_permission(card.id, "deny", None, None)
-            .unwrap();
+    s.set_mode(RoomPermissionMode::FullAccess);
+    s.assert_asks().await;
+    assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn an_always_allowed_script_runs_without_a_card() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
     };
-    let (result, ()) = tokio::join!(s.run(), deny);
+    for mode in [
+        RoomPermissionMode::Auto,
+        RoomPermissionMode::AcceptEdits,
+        RoomPermissionMode::FullAccess,
+    ] {
+        let s = Session::new(script);
+        s.set_mode(mode);
+        s.run_answering(|card| {
+            assert!(card.script_trust, "{mode:?}");
+            s.decide(card, "always");
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.count("skill_script_trusts"), 1, "{mode:?}");
+        let events = s.events();
+        assert!(
+            events.iter().any(|e| e.starts_with("Always allowed `")),
+            "{events:?}"
+        );
+        assert!(!events.last().unwrap().contains("without asking"));
+        std::fs::remove_file(s.marker()).unwrap();
+
+        let output = s.run_unasked().await;
+        assert!(output.contains("finished"), "{output}");
+        assert!(s.marker().exists(), "{mode:?}");
+        let ran = s.events().pop().unwrap();
+        let hash = &sha256_bytes(script.1.as_bytes())[..12];
+        assert!(
+            ran.contains(&format!(
+                " ran script {} from skill #{} Release (revision 1) without asking, because you always allow it (SHA-256 {hash}): exit",
+                script.0, s.skill_id
+            )),
+            "{ran}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn allow_once_records_no_trust() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    s.set_mode(RoomPermissionMode::Auto);
+    s.run_answering(|card| s.decide(card, "once"))
+        .await
+        .unwrap();
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    s.assert_asks().await;
+}
+
+#[tokio::test]
+async fn manual_mode_asks_even_for_an_always_allowed_script() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    s.insert_trust();
+    let result = s
+        .run_answering(|card| {
+            assert!(!card.script_trust);
+            assert!(
+                s.hub
+                    .decide_permission(card.id, "always", None, None)
+                    .is_err()
+            );
+            s.decide(card, "deny");
+        })
+        .await;
     assert!(result.is_err());
     assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn trust_follows_the_script_across_revisions() {
+    let Some((name, content)) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new((name, content));
+    s.always_allow().await;
+
+    // A new revision that keeps the script keeps its trust.
+    s.edit(&[(name, content), ("extra.py", "print('x')\n")]);
+    s.reload();
+    s.run_unasked().await;
+
+    // Changed bytes ask, and changing them back asks again.
+    let changed = format!("{content}\n");
+    s.edit(&[(name, &changed)]);
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    s.reload();
+    s.assert_asks().await;
+    s.edit(&[(name, content)]);
+    s.reload();
+    s.assert_asks().await;
+}
+
+#[tokio::test]
+async fn the_same_text_under_another_extension_asks() {
+    let Some((name, content)) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    if find_program(&["python3", "python"]).is_none() {
+        eprintln!("Python unavailable");
+        return;
+    }
+    let mut s = Session::new((name, content));
+    s.always_allow().await;
+    s.edit(&[(name, content), ("mark.py", content)]);
+    assert_eq!(s.count("skill_script_trusts"), 1);
+    s.reload();
+    s.script = "mark.py";
+    s.assert_asks().await;
+}
+
+#[tokio::test]
+async fn a_revision_loaded_before_an_edit_asks_and_saves_no_trust() {
+    let Some((name, content)) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new((name, content));
+    s.always_allow().await;
+    s.edit(&[(name, &format!("{content}\n"))]);
+    s.run_answering(|card| s.decide(card, "always"))
+        .await
+        .unwrap();
+    assert_eq!(s.count("skill_script_trusts"), 0);
+}
+
+#[tokio::test]
+async fn trust_belongs_to_the_project_not_the_agent() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    s.always_allow().await;
+
+    let other = s.other_project();
+    other.set_mode(RoomPermissionMode::Auto);
+    other.assert_asks().await;
+
+    let teammate = s.teammate();
+    teammate.set_mode(RoomPermissionMode::Auto);
+    teammate.run_unasked().await;
+    assert!(teammate.marker().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_risky_script_is_never_always_allowed() {
+    let script = ("mark.sh", "rm -rf build\nprintf x > result.txt\n");
+    assert!(is_dangerous(SKILL_SCRIPT_TOOL, script.1));
+    let s = Session::new(script);
+    s.set_mode(RoomPermissionMode::FullAccess);
+    let check = |card: &PermissionRequestView| {
+        assert!(card.dangerous && !card.script_trust);
+        assert!(
+            s.hub
+                .decide_permission(card.id, "always", None, None)
+                .is_err()
+        );
+        s.decide(card, "deny");
+    };
+    assert!(s.run_answering(check).await.is_err());
+
+    // A trust left from before the text was considered risky is ignored.
+    s.insert_trust();
+    assert!(s.run_answering(check).await.is_err());
+    assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn a_revoked_script_asks_again() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    s.always_allow().await;
+    let trusts = s.hub.skill_script_trusts(s.skill_id).unwrap();
+    s.hub.revoke_skill_script_trust(trusts[0].id).unwrap();
+    s.assert_asks().await;
+    assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn a_trust_does_not_lift_the_other_checks() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    type Break = fn(&Session);
+    let cases: [(&str, Break); 3] = [
+        ("write access", |s| {
+            s.with_turn(|turn| turn.access = Some(crate::agents::TurnAccess::Read));
+        }),
+        // A task turn whose task is not running may not write.
+        ("write access", |s| {
+            s.with_turn(|turn| {
+                turn.access = Some(crate::agents::TurnAccess::Write);
+                turn.exec_task_id = Some(999);
+            });
+        }),
+        ("does not match its SHA-256 hash", Session::tamper),
+    ];
+    for (expected, break_run) in cases {
+        let s = Session::new(script);
+        s.always_allow().await;
+        break_run(&s);
+        let before = s.count("permission_requests");
+        let error = s.run_in_time().await.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(s.count("permission_requests"), before);
+        assert!(!s.marker().exists(), "{expected}");
+    }
+}
+
+#[tokio::test]
+async fn an_always_answer_that_cannot_be_used_leaves_no_trust() {
+    let Some((name, content)) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    // The turn is stopped before the run sees the answer.
+    let s = Session::new((name, content));
+    s.set_mode(RoomPermissionMode::Auto);
+    let result = s
+        .run_answering(|card| {
+            s.hub.agent_runs.lock().unwrap()[&s.id].cancel();
+            s.decide(card, "always");
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    assert!(!s.marker().exists());
+
+    // The stored text changes while the card waits.
+    let s = Session::new((name, content));
+    s.set_mode(RoomPermissionMode::Auto);
+    let result = s
+        .run_answering(|card| {
+            s.tamper();
+            s.decide(card, "always");
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    assert!(!s.marker().exists());
+
+    // The user edits the script while the card waits: this run goes ahead, but nothing is saved.
+    let s = Session::new((name, content));
+    s.set_mode(RoomPermissionMode::Auto);
+    s.run_answering(|card| {
+        s.edit(&[(name, &format!("{content}\n"))]);
+        s.decide(card, "always");
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    assert!(s.marker().exists());
+}
+
+#[tokio::test]
+async fn trust_changes_are_logged_without_script_text() {
+    let Some((name, content)) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    crate::keep_debug_callsites_enabled();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let s = Session::new((name, content));
+    s.always_allow().await;
+    s.run_unasked().await;
+    let trusts = s.hub.skill_script_trusts(s.skill_id).unwrap();
+    s.hub.revoke_skill_script_trust(trusts[0].id).unwrap();
+    s.insert_trust();
+    s.edit(&[(name, &format!("{content}\n"))]);
+
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    for (message, field) in [
+        ("Skill script always allowed", "request_id="),
+        ("Running skill script", "trusted=true"),
+        ("Skill script trust revoked", "trust="),
+        ("Skill script trusts removed", "trusts=1"),
+    ] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains(message) && line.contains(field)),
+            "{message}: {log}"
+        );
+    }
+    assert!(
+        !log.contains(name) && !log.contains("from skill\\n"),
+        "{log}"
+    );
 }
 
 #[tokio::test]
@@ -360,6 +818,53 @@ async fn cancelling_the_turn_after_approval_stops_the_script() {
         !exists_within(&s.marker(), Duration::from_secs(4)).await,
         "the script kept running after the turn was cancelled"
     );
+    assert!(
+        s.events()
+            .last()
+            .unwrap()
+            .contains("stopped before it finished"),
+        "{:?}",
+        s.events()
+    );
+    assert!(s.hub.running_scripts.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_always_allowed_script_does_not_run_twice_at_once() {
+    let s = Session::new(("slow.sh", "sleep 1\nprintf x >> result.txt\n"));
+    s.set_mode(RoomPermissionMode::Auto);
+    s.insert_trust();
+    let retry = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.run().await
+    };
+    let (first, second) = tokio::join!(s.run(), retry);
+    first.unwrap();
+    let error = second.unwrap_err().to_string();
+    assert!(error.contains("already running"), "{error}");
+    assert_eq!(std::fs::read_to_string(s.marker()).unwrap(), "x");
+    s.run().await.unwrap();
+    assert_eq!(std::fs::read_to_string(s.marker()).unwrap(), "xx");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_retry_while_an_approved_script_runs_shows_no_card() {
+    let s = Session::new(("slow.sh", "sleep 1\nprintf x >> result.txt\n"));
+    s.set_mode(RoomPermissionMode::Auto);
+    let retry = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.run_in_time().await
+    };
+    let (first, second) = tokio::join!(s.run_answering(|card| s.decide(card, "once")), retry);
+    first.unwrap();
+    let error = second.unwrap_err().to_string();
+    assert!(error.contains("already running"), "{error}");
+    assert_eq!(s.count("permission_requests"), 1);
+    assert_eq!(std::fs::read_to_string(s.marker()).unwrap(), "x");
+    // Once the run ends, the script can be asked for again.
+    s.assert_asks().await;
 }
 
 #[cfg(unix)]

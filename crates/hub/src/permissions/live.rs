@@ -96,7 +96,8 @@ impl Hub {
             let conn = self.conn();
             let member = member_by_id(&conn, member_id)?;
             let provider = provider_of(&member.app);
-            // A skill script asks in every mode, Full access included, because only the Hub runs it.
+            // A skill script card can open in every mode, Full access included, because only the Hub
+            // runs it. The runner skips the card for a script the project always allows.
             let eligible = tool == crate::skills::SKILL_SCRIPT_TOOL
                 || match self.active_permission_mode(member_id) {
                     Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,

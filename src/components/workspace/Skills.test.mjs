@@ -27,6 +27,8 @@ before(async () => {
   });
   ({ default: Skills } = await server.ssrLoadModule("/src/components/workspace/Skills.tsx"));
   ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  // Every saved skill reads its trusts; tests about them override this.
+  hub.skillScriptTrusts = async () => [];
   ({ createRoot } = await import("react-dom/client"));
   notifyManager.setScheduler(queueMicrotask);
 });
@@ -927,6 +929,7 @@ test("the list and editor show how many scripts a revision bundles", async (t) =
   assert.match(scriptsSection().querySelector(".doc-counter").textContent, /^2 \/ 5$/);
   assert.deepEqual(scriptTypes(), ["sh", "python"]);
   assert.match(scriptsSection().textContent, /Agents run a script only with hub_skill_run\./);
+  assert.match(scriptsSection().textContent, /unless you always allow that script in the project/);
   assert.match(scriptsSection().textContent, /outside the provider's sandbox/);
   assert.equal(scriptsSection().querySelector('input[type="file"]').getAttribute("accept"), ".sh,.ps1,.py,.js,.mjs,.cjs");
 });
@@ -1155,4 +1158,143 @@ test("an archived skill shows read-only scripts that can still be previewed", as
   assert.match(scriptsSection().textContent, /Scripts kept on Revision 2\./);
   await click(document.querySelector('button[aria-label="Preview check.sh"]'));
   assert.equal(document.querySelector(".doc-preview-code").textContent, "echo archived");
+});
+
+const scriptedSkill = { ...activeSkill, script_count: 1, scripts: [sampleScripts[0]] };
+const trust = {
+  id: 7, project_id: 1, project_name: "shop", script_name: "check.sh", sha256: "s1", created_at: 1700000000,
+};
+const otherTrust = { ...trust, id: 8, project_id: 2, project_name: "site" };
+const trustSection = () => document.querySelector('section[aria-labelledby="script-trusts-heading"]');
+const trustRows = () =>
+  Array.from(trustSection()?.querySelectorAll(".doc-row") ?? [], (row) => row.textContent);
+const revokeButton = (project) => document.querySelector(`button[aria-label="Revoke check.sh in ${project}"]`);
+
+/** Mount the Skills page on one saved skill whose trusts come from `read`. */
+async function mountWithTrusts(t, read, skill = scriptedSkill) {
+  t.mock.method(hub, "skills", async (archived) => (archived === skill.archived ? [skill] : []));
+  t.mock.method(hub, "skill", async () => skill);
+  const listed = t.mock.method(hub, "skillScriptTrusts", read);
+  const client = newClient(t);
+  const unmount = await mountSkills(t, client);
+  return { client, listed, unmount };
+}
+
+test("the editor lists the trusted scripts of a saved skill and reads them again when reopened", async (t) => {
+  let trusts = [];
+  const { client, listed, unmount } = await mountWithTrusts(t, async () => trusts);
+
+  assert.deepEqual(listed.mock.calls[0].arguments, [1]);
+  assert.equal(trustSection(), null, "hidden while nothing is trusted");
+
+  await unmount();
+  trusts = [trust, otherTrust];
+  await mountSkills(t, client);
+
+  assert.match(trustSection().textContent, /Always allowed/);
+  assert.match(trustSection().textContent, /except in Manual mode\./);
+  assert.deepEqual(trustRows(), ["check.shshopRevoke", "check.shsiteRevoke"]);
+});
+
+test("a new unsaved skill does not read trusts", async (t) => {
+  t.mock.method(hub, "skills", async () => []);
+  const listed = t.mock.method(hub, "skillScriptTrusts", async () => [trust]);
+  await mountSkills(t, newClient(t));
+  await click(button("New skill"));
+
+  assert.equal(listed.mock.callCount(), 0);
+  assert.equal(trustSection(), null);
+});
+
+test("saving an edit reads the trusts again", async (t) => {
+  let trusts = [trust];
+  t.mock.method(hub, "editSkill", async () => {
+    trusts = [];
+    return { status: "saved", skill: { ...scriptedSkill, revision: 4, revision_id: 40 } };
+  });
+  t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo stored" }));
+  await mountWithTrusts(t, async () => trusts);
+  assert.equal(trustRows().length, 1);
+
+  await setValue(document.getElementById("skill-instructions"), "Updated body.");
+  await click(button("Save"));
+
+  assert.equal(trustSection(), null);
+});
+
+test("Revoke is disabled while pending, then the row goes away", async (t) => {
+  let trusts = [trust, otherTrust];
+  let finish;
+  const revoked = t.mock.method(hub, "revokeSkillScriptTrust", () => new Promise((resolve) => {
+    finish = () => {
+      trusts = [otherTrust];
+      resolve({});
+    };
+  }));
+  await mountWithTrusts(t, async () => trusts);
+
+  await click(revokeButton("shop"));
+  assert.equal(revokeButton("shop").disabled, true);
+  assert.equal(revokeButton("site").disabled, false);
+  await act(async () => finish());
+
+  assert.deepEqual(revoked.mock.calls[0].arguments, [7]);
+  assert.deepEqual(trustRows(), ["check.shsiteRevoke"]);
+});
+
+test("a failed revoke keeps the row with an alert", async (t) => {
+  t.mock.method(hub, "revokeSkillScriptTrust", async () => {
+    throw new Error("Hub offline");
+  });
+  await mountWithTrusts(t, async () => [trust]);
+
+  await click(revokeButton("shop"));
+
+  assert.match(trustSection().querySelector('[role="alert"]').textContent, /Could not revoke:.*Hub offline/);
+  assert.equal(revokeButton("shop").disabled, false);
+  await click(button("Dismiss"));
+  assert.equal(trustSection().querySelector('[role="alert"]'), null);
+});
+
+test("revoking a trust that is already gone only refreshes the list", async (t) => {
+  let trusts = [trust, otherTrust];
+  t.mock.method(hub, "revokeSkillScriptTrust", async () => {
+    trusts = [otherTrust];
+    throw new Error("Skill script trust #7 does not exist");
+  });
+  await mountWithTrusts(t, async () => trusts);
+
+  await click(revokeButton("shop"));
+
+  assert.deepEqual(trustRows(), ["check.shsiteRevoke"]);
+  assert.equal(document.querySelector('[role="alert"]'), null);
+});
+
+test("a failed trust read shows an error, keeps the skill editable and can be retried", async (t) => {
+  let reads = 0;
+  await mountWithTrusts(t, async () => {
+    if (++reads === 1) throw new Error("Hub offline");
+    return [trust];
+  });
+
+  assert.match(
+    trustSection().querySelector('[role="alert"]').textContent,
+    /Could not load always allowed scripts:.*Hub offline/,
+  );
+  await setValue(document.getElementById("skill-instructions"), "Still editable.");
+  assert.equal(button("Save").disabled, false);
+  await click(button("Retry"));
+  assert.equal(trustRows().length, 1);
+  assert.equal(trustSection().querySelector('[role="alert"]'), null);
+});
+
+test("an archived skill can still revoke its trusts", async (t) => {
+  const archived = { ...archivedSkill, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async (wanted) => (wanted ? [archived] : []));
+  t.mock.method(hub, "skill", async () => archived);
+  t.mock.method(hub, "skillScriptTrusts", async () => [trust]);
+  await mountSkills(t, newClient(t));
+  await click(button("Archived"));
+
+  assert.equal(revokeButton("shop").disabled, false);
 });

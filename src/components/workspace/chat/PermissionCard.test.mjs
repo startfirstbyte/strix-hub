@@ -1,7 +1,8 @@
 // Locks what the permission card shows in each state. Run: npm test.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createElement } from "react";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
@@ -19,7 +20,7 @@ after(() => server?.close());
 const request = {
   id: 1, member_id: 1, from: "Claude", provider: "claude", tool_name: "Bash", command: "npm test",
   rule: "Bash(npm test)", agy_rule: null, rules: [], dangerous: false, in_turn: false, once_only: false,
-  already_allowed: [], status: "pending", note: null, created_at: 1, decided_at: null,
+  already_allowed: [], script_trust: false, status: "pending", note: null, created_at: 1, decided_at: null,
 };
 const card = (change) => renderToStaticMarkup(
   createElement(PermissionCard, { p: { ...request, ...change }, onDecide: async () => {} }),
@@ -83,4 +84,49 @@ test("shows one editable field for each rule with its notes", () => {
   assert.match(many, /Will be saved as <span class="mono">command\(git\)<\/span>/);
   assert.match(many, /Already allowed in this project/);
   assert.match(many, /can only be allowed once/);
+});
+
+const scriptCard = { tool_name: "SkillScript", command: "#!/bin/sh\necho hi", provider_approval: true, in_turn: true };
+const buttons = (html) => Array.from(html.matchAll(/<button[^>]*>([^<]*)<\/button>/g), (match) => match[1]);
+
+test("offers Always allow only where the Hub trusts the script or saves a rule", () => {
+  const trusted = card({ ...scriptCard, ...noRule, script_trust: true });
+  assert.deepEqual(buttons(trusted), ["Allow once", "Always allow this script", "Deny"]);
+  assert.match(trusted, /doesn&#x27;t cover project files or commands the script calls/);
+
+  const once = card({ ...scriptCard, ...noRule });
+  assert.deepEqual(buttons(once), ["Allow once", "Deny"]);
+  assert.match(once, /This approval covers one run\./);
+
+  assert.deepEqual(buttons(card({ ...scriptCard, ...noRule, dangerous: true })), ["Deny"]);
+  assert.deepEqual(buttons(card({})), ["Allow once", "Always allow in this project", "Deny"]);
+});
+
+test("Always allow this script answers \"always\" without a rule", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  const previous = new Map();
+  for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const decided = [];
+  await act(async () => root.render(createElement(PermissionCard, {
+    p: { ...request, ...scriptCard, script_trust: true },
+    onDecide: async (...args) => { decided.push(args); },
+  })));
+  const always = Array.from(document.querySelectorAll("button"))
+    .find((item) => item.textContent === "Always allow this script");
+  await act(async () => always.dispatchEvent(new window.Event("click", { bubbles: true })));
+
+  assert.deepEqual(decided, [[1, "always", undefined, undefined]]);
 });

@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 41);
+    assert_eq!(SCHEMA_VERSION, 42);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1730,4 +1730,49 @@ fn upgrades_v39_keeping_documents_as_documents() {
         (skill.summary.document_count, skill.summary.script_count),
         (1, 0)
     );
+}
+
+#[test]
+fn upgrades_v41_adding_skill_script_trusts() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 41).unwrap();
+    conn.execute_batch(
+        "INSERT INTO projects(id, name, folder) VALUES (1, 'shop', '/work/shop');
+         INSERT INTO skills(id) VALUES (1);
+         INSERT INTO skill_revisions(id, skill_id, revision, name, instructions)
+           VALUES (1, 1, 1, 'Release', 'Ship.');
+         UPDATE skills SET current_revision_id = 1;",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 41, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let trust = "INSERT INTO skill_script_trusts(project_id, skill_id, script_name, sha256)
+                 VALUES (1, 1, 'mark.sh', 'abc')";
+    conn.execute(trust, []).unwrap();
+    assert!(conn.execute(trust, []).is_err(), "one trust per script");
+    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    assert_eq!(hub.skill(1).unwrap().summary.name, "Release");
+    let trusts = hub.skill_script_trusts(1).unwrap();
+    assert_eq!(trusts[0].project_name, "shop");
+    hub.conn()
+        .execute("DELETE FROM projects WHERE id = 1", [])
+        .unwrap();
+    assert!(hub.skill_script_trusts(1).unwrap().is_empty());
+}
+
+#[test]
+fn a_fresh_database_stores_skill_script_trusts() {
+    let conn = open_in_memory().unwrap();
+    for column in [
+        "id",
+        "project_id",
+        "skill_id",
+        "script_name",
+        "sha256",
+        "created_at",
+    ] {
+        assert!(has_column(&conn, "skill_script_trusts", column).unwrap());
+    }
 }

@@ -98,6 +98,8 @@ pub struct Hub {
     /// The time Claude Code is waiting for the user to decide on a permission card in the middle of the turn (see
     /// `permissions/prompt_waits.rs`).
     pub(crate) prompt_waits: crate::permissions::PromptWaits,
+    /// Skill scripts running now, as (member id, script id). See `skills/run.rs`.
+    pub(crate) running_scripts: Mutex<HashSet<(i64, i64)>>,
     /// The codex file trail was read by each agent.
     pub(crate) codex_rollouts: Mutex<HashMap<i64, PathBuf>>,
     /// The license card has been browsed directly for the waiting turn: after the turn there is no need to call back.
@@ -349,6 +351,7 @@ impl Hub {
             retry_until: Mutex::new(HashMap::new()),
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waits: Default::default(),
+            running_scripts: Mutex::default(),
             codex_rollouts: Default::default(),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
