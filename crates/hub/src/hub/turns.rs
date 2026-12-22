@@ -530,6 +530,24 @@ impl Hub {
             .and_then(|turn| turn.access)
     }
 
+    /// Tokens that fire when the member's running turn is cancelled and when its provider process
+    /// exits. `None` when the member has no running turn.
+    pub(crate) fn turn_tokens(
+        &self,
+        member_id: i64,
+    ) -> Option<(
+        tokio_util::sync::CancellationToken,
+        tokio_util::sync::CancellationToken,
+    )> {
+        let cancelled = crate::lock_or_recover(&self.agent_runs, "agent_runs")
+            .get(&member_id)
+            .cloned()?;
+        let exited = crate::lock_or_recover(&self.turn_exits, "turn_exits")
+            .get(&member_id)
+            .cloned()?;
+        Some((cancelled, exited))
+    }
+
     pub(crate) fn active_permission_mode(&self, member_id: i64) -> Option<RoomPermissionMode> {
         crate::lock_or_recover(&self.active_turns, "active_turns")
             .get(&member_id)

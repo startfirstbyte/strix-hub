@@ -2525,3 +2525,102 @@ async fn skill_revision_routes_return_documents_or_404() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_revision_routes_return_scripts_or_404() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let base = format!("http://{addr}");
+        let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
+            ureq::post(&format!("{base}{path}"))
+                .send_json(body)
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+        let get = |path: &str| -> serde_json::Value {
+            ureq::get(&format!("{base}{path}"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+        let draft = |scripts: serde_json::Value| {
+            json!({
+                "name": "Release", "description": "When shipping.",
+                "instructions": "Run the scripts.",
+                "documents": [{ "name": "a.md", "content": "Guide" }],
+                "scripts": scripts,
+            })
+        };
+
+        let created = post(
+            "/skills",
+            draft(json!([{ "name": "build.PS1", "content": "Write-Host hi" }])),
+        );
+        let id = created["skill"]["id"].as_i64().unwrap();
+        assert_eq!(created["skill"]["document_count"], 1);
+        assert_eq!(created["skill"]["script_count"], 1);
+        let first = &created["skill"]["scripts"][0];
+        let script = first["id"].as_i64().unwrap();
+        assert_eq!(first["name"], "build.PS1");
+        assert_eq!(first["interpreter"], "pwsh");
+        assert_eq!(first["size_bytes"], 13);
+        let document = created["skill"]["documents"][0]["id"].as_i64().unwrap();
+
+        let mut edit = draft(json!([{ "name": "build.PS1", "content": "Write-Host two" }]));
+        edit["base_revision_id"] = created["skill"]["revision_id"].clone();
+        assert_eq!(post(&format!("/skills/{id}"), edit)["skill"]["revision"], 2);
+
+        let old = get(&format!("/skills/{id}/revisions/1"));
+        assert_eq!(&old["scripts"][0], first);
+        let mut expected = first.clone();
+        expected["content"] = json!("Write-Host hi");
+        assert_eq!(
+            get(&format!("/skills/{id}/revisions/1/scripts/{script}")),
+            expected
+        );
+        assert_eq!(get("/skills")[0]["script_count"], 1);
+
+        let invalid = post(
+            "/skills",
+            draft(json!([{ "name": "tool.rb", "content": "puts" }])),
+        );
+        assert_eq!(
+            invalid,
+            json!({ "status": "invalid", "fields": { "scripts": [
+                "tool.rb is not supported. Add .sh, .ps1, .py, .js, .mjs, or .cjs files."
+            ] } })
+        );
+        // A request that names no scripts is a skill without any.
+        let plain = post(
+            "/skills",
+            json!({ "name": "Plain", "description": "", "instructions": "Text" }),
+        );
+        assert_eq!(plain["skill"]["scripts"], json!([]));
+
+        for path in [
+            format!("/skills/{id}/revisions/1/scripts/999999"),
+            format!("/skills/{id}/revisions/1/scripts/{document}"),
+            format!("/skills/{id}/revisions/2/scripts/{script}"),
+            format!("/skills/999999/revisions/1/scripts/{script}"),
+            format!("/skills/{id}/revisions/1/documents/{script}"),
+        ] {
+            let missing = ureq::get(&format!("{base}{path}")).call();
+            assert!(
+                matches!(missing, Err(ureq::Error::StatusCode(404))),
+                "{path}: {missing:?}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}

@@ -142,7 +142,7 @@ fn check_one(input: &SkillDocumentInput) -> std::result::Result<CheckedDocument<
 }
 
 /// Whether `name` is one file name that Windows, macOS and Linux all accept.
-fn is_portable_name(name: &str) -> bool {
+pub(super) fn is_portable_name(name: &str) -> bool {
     let has_bad_char = name
         .chars()
         .any(|c| c.is_control() || FORBIDDEN_NAME_CHARS.contains(&c));
@@ -179,7 +179,7 @@ fn media_type(name: &str) -> Option<&'static str> {
 }
 
 /// The form in which two names of one revision must differ.
-fn fold_name(name: &str) -> String {
+pub(super) fn fold_name(name: &str) -> String {
     name.trim().nfc().collect::<String>().to_lowercase()
 }
 
@@ -201,15 +201,10 @@ pub(super) fn insert(
     documents: &[CheckedDocument<'_>],
 ) -> Result<()> {
     for document in documents {
-        let size = i64::try_from(document.content.len())?;
+        let size = store_blob(conn, &document.sha256, document.content)?;
         conn.execute(
-            "INSERT INTO skill_blobs(sha256, content, size_bytes) VALUES (?1, ?2, ?3)
-             ON CONFLICT(sha256) DO NOTHING",
-            params![document.sha256, document.content.as_bytes(), size],
-        )?;
-        conn.execute(
-            "INSERT INTO skill_revision_files(revision_id, name, media_type, size_bytes, sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO skill_revision_files(revision_id, name, media_type, size_bytes, sha256, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'document')",
             params![
                 revision_id,
                 document.name,
@@ -220,6 +215,29 @@ pub(super) fn insert(
         )?;
     }
     Ok(())
+}
+
+/// Store `content` under its hash unless a revision already keeps it. Returns its size in bytes.
+pub(super) fn store_blob(conn: &Connection, sha256: &str, content: &str) -> Result<i64> {
+    let size = i64::try_from(content.len())?;
+    conn.execute(
+        "INSERT INTO skill_blobs(sha256, content, size_bytes) VALUES (?1, ?2, ?3)
+         ON CONFLICT(sha256) DO NOTHING",
+        params![sha256, content.as_bytes(), size],
+    )?;
+    Ok(size)
+}
+
+/// The text stored under `sha256`. `what` names the file kind and `id` the file, for the error.
+pub(super) fn read_blob(conn: &Connection, sha256: &str, what: &str, id: i64) -> Result<String> {
+    let content: Vec<u8> = conn
+        .query_row(
+            "SELECT content FROM skill_blobs WHERE sha256 = ?1",
+            [sha256],
+            |r| r.get(0),
+        )
+        .with_context(|| format!("Could not read skill {what} #{id}"))?;
+    String::from_utf8(content).with_context(|| format!("Skill {what} #{id} is not UTF-8"))
 }
 
 const META_COLUMNS: &str = "f.id, f.name, f.media_type, f.size_bytes, f.sha256";
@@ -237,7 +255,8 @@ fn meta_of(row: &Row<'_>) -> rusqlite::Result<SkillDocumentMeta> {
 /// The documents of a revision, in the order the user attached them.
 pub(super) fn list(conn: &Connection, revision_id: i64) -> Result<Vec<SkillDocumentMeta>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {META_COLUMNS} FROM skill_revision_files f WHERE f.revision_id = ?1 ORDER BY f.id"
+        "SELECT {META_COLUMNS} FROM skill_revision_files f
+         WHERE f.revision_id = ?1 AND f.kind = 'document' ORDER BY f.id"
     ))?;
     let documents = stmt
         .query_map([revision_id], meta_of)?
@@ -285,14 +304,6 @@ fn find_where(
 }
 
 fn with_content(conn: &Connection, meta: SkillDocumentMeta) -> Result<SkillDocument> {
-    let content: Vec<u8> = conn
-        .query_row(
-            "SELECT content FROM skill_blobs WHERE sha256 = ?1",
-            [&meta.sha256],
-            |r| r.get(0),
-        )
-        .with_context(|| format!("Could not read skill document #{}", meta.id))?;
-    let content = String::from_utf8(content)
-        .with_context(|| format!("Skill document #{} is not UTF-8", meta.id))?;
+    let content = read_blob(conn, &meta.sha256, "document", meta.id)?;
     Ok(SkillDocument { meta, content })
 }

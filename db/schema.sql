@@ -509,12 +509,13 @@ CREATE TABLE message_skills (
   skill_revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
   PRIMARY KEY (message_id, skill_revision_id)
 );
--- Reference documents belong to one immutable skill revision. Content is stored once per hash.
+-- Reference documents and scripts belong to one immutable skill revision. Content is stored once per hash.
 CREATE TABLE skill_blobs (
   sha256     TEXT PRIMARY KEY,
   content    BLOB NOT NULL,
   size_bytes INTEGER NOT NULL
 );
+-- `kind` tells a document from a script. Only a script has an `interpreter`.
 CREATE TABLE skill_revision_files (
   id          INTEGER PRIMARY KEY,
   revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
@@ -522,6 +523,8 @@ CREATE TABLE skill_revision_files (
   media_type  TEXT NOT NULL,
   size_bytes  INTEGER NOT NULL,
   sha256      TEXT NOT NULL REFERENCES skill_blobs(sha256),
+  kind        TEXT NOT NULL DEFAULT 'document' CHECK (kind IN ('document', 'script')),
+  interpreter TEXT CHECK (interpreter IS NULL OR interpreter IN ('sh', 'pwsh', 'python', 'node')),
   UNIQUE (revision_id, name COLLATE NOCASE)
 );
 -- The documents an agent received, whole or in part, during the turn that produced a final reply.

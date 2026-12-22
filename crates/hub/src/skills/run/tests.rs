@@ -1,0 +1,316 @@
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::agents::Provider;
+use crate::permissions::RoomPermissionMode;
+use crate::skills::{SaveOutcome, SkillDraft, SkillScriptInput};
+
+/// A room whose writer has an active turn and has loaded a skill with one script.
+struct Session {
+    hub: Hub,
+    directory: tempfile::TempDir,
+    room: String,
+    id: i64,
+    key: String,
+    skill_id: i64,
+    script: &'static str,
+}
+
+/// A script that writes `result.txt` in the project directory, for an interpreter this machine has.
+fn marker_script() -> Option<(&'static str, &'static str)> {
+    if cfg!(windows) {
+        find_program(&["pwsh"])?;
+        Some(("mark.ps1", "Set-Content result.txt 'from skill'\n"))
+    } else {
+        Some(("mark.sh", "printf 'from skill\\n' > result.txt\n"))
+    }
+}
+
+impl Session {
+    fn new(script: (&'static str, &'static str)) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Work", directory.path().to_str(), "review")
+            .unwrap()
+            .code;
+        let id = hub
+            .launch_agent(&room, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        hub.set_writer(&room, Some(id)).unwrap();
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode='manual'", [])
+            .unwrap();
+        let key: String = hub
+            .conn()
+            .query_row("SELECT session_key FROM members WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        hub.agent_runs
+            .lock()
+            .unwrap()
+            .insert(id, CancellationToken::new());
+        hub.turn_exits
+            .lock()
+            .unwrap()
+            .insert(id, CancellationToken::new());
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
+            .unwrap();
+        let skill_id = match hub
+            .create_skill(&SkillDraft {
+                name: "Release".into(),
+                description: "When releasing".into(),
+                instructions: "Run the script.".into(),
+                documents: Vec::new(),
+                scripts: vec![SkillScriptInput {
+                    name: script.0.into(),
+                    content: script.1.into(),
+                }],
+            })
+            .unwrap()
+        {
+            SaveOutcome::Saved { skill } => skill.summary.id,
+            other => panic!("skill not saved: {other:?}"),
+        };
+        hub.set_skill_enabled(skill_id, true).unwrap();
+        hub.load_skill(&key, skill_id).unwrap();
+        Self {
+            hub,
+            directory,
+            room,
+            id,
+            key,
+            skill_id,
+            script: script.0,
+        }
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.directory.path().join("result.txt")
+    }
+
+    fn card(&self) -> Option<crate::permissions::PermissionRequestView> {
+        self.hub
+            .permission_requests(&self.room)
+            .unwrap()
+            .into_iter()
+            .find(|card| card.in_turn && card.tool_name == SKILL_SCRIPT_TOOL)
+    }
+
+    async fn run(&self) -> Result<String> {
+        self.hub
+            .run_skill_script(&self.key, self.skill_id, self.script)
+            .await
+    }
+
+    fn tamper(&self) {
+        self.hub
+            .conn()
+            .execute(
+                "UPDATE skill_blobs SET content = CAST('echo changed' AS BLOB)",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn events(&self) -> Vec<String> {
+        let conn = self.hub.conn();
+        let mut stmt = conn
+            .prepare("SELECT body FROM messages WHERE kind = 'event' ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    let approve = async {
+        tokio::task::yield_now().await;
+        assert!(!s.marker().exists(), "script ran before approval");
+        let card = s.card().expect("approval card");
+        assert!(card.provider_approval);
+        assert!(card.command.starts_with(&format!(
+            "Skill #{} Release, revision 1\nScript {} (",
+            s.skill_id, script.0
+        )));
+        assert!(card.command.contains(&sha256_bytes(script.1.as_bytes())));
+        assert!(card.command.ends_with(script.1));
+        assert!(
+            s.hub
+                .decide_permission(card.id, "always", None, None)
+                .is_err(),
+            "a script card never saves a rule"
+        );
+        s.hub
+            .decide_permission(card.id, "once", None, None)
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(s.run(), approve);
+    let output = result.unwrap();
+    assert!(output.contains("finished"), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(s.marker()).unwrap().trim(),
+        "from skill"
+    );
+    let events = s.events();
+    let ran = events.last().unwrap();
+    assert!(
+        ran.contains(&format!(
+            " ran script {} from skill #{} Release (revision 1): exit",
+            script.0, s.skill_id
+        )),
+        "{ran}"
+    );
+    assert!(s.hub.turn_rules(s.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_declined_or_expired_run_does_not_run() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    for outcome in ["deny", "expire"] {
+        let s = Session::new(script);
+        let decide = async {
+            tokio::task::yield_now().await;
+            let card = s.card().expect("approval card");
+            if outcome == "deny" {
+                s.hub
+                    .decide_permission(card.id, "deny", None, None)
+                    .unwrap();
+            } else {
+                s.hub.drop_prompt_waits(s.id);
+            }
+        };
+        let (result, ()) = tokio::join!(s.run(), decide);
+        assert!(result.is_err(), "{outcome}");
+        assert!(!s.marker().exists(), "{outcome}");
+    }
+}
+
+#[tokio::test]
+async fn a_script_whose_bytes_no_longer_match_its_hash_never_runs() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    // Changed after the agent loaded the skill: refused before any card.
+    let s = Session::new(script);
+    s.tamper();
+    let error = s.run().await.unwrap_err().to_string();
+    assert!(error.contains("does not match its SHA-256 hash"), "{error}");
+    assert!(s.card().is_none());
+
+    // Changed while the card waited: the approval does not carry over.
+    let s = Session::new(script);
+    let approve = async {
+        tokio::task::yield_now().await;
+        let card = s.card().expect("approval card");
+        s.tamper();
+        s.hub
+            .decide_permission(card.id, "once", None, None)
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(s.run(), approve);
+    assert!(result.is_err());
+    assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn full_access_still_asks_before_every_run() {
+    let Some(script) = marker_script() else {
+        eprintln!("PowerShell 7 unavailable");
+        return;
+    };
+    let s = Session::new(script);
+    s.hub
+        .active_turns
+        .lock()
+        .unwrap()
+        .get_mut(&s.id)
+        .unwrap()
+        .permission_mode = Some(RoomPermissionMode::FullAccess);
+    let deny = async {
+        tokio::task::yield_now().await;
+        let card = s.card().expect("Full access asks too");
+        s.hub
+            .decide_permission(card.id, "deny", None, None)
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(s.run(), deny);
+    assert!(result.is_err());
+    assert!(!s.marker().exists());
+}
+
+#[tokio::test]
+async fn unloaded_skills_unknown_scripts_and_read_only_turns_are_refused_without_a_card() {
+    let s = Session::new(("mark.py", "print('x')\n"));
+    let unknown = s
+        .hub
+        .run_skill_script(&s.key, s.skill_id, "other.py")
+        .await
+        .unwrap_err();
+    assert!(unknown.to_string().contains("has no script named other.py"));
+
+    s.hub
+        .active_turns
+        .lock()
+        .unwrap()
+        .get_mut(&s.id)
+        .unwrap()
+        .skill_revisions
+        .clear();
+    let unloaded = s.run().await.unwrap_err();
+    assert!(unloaded.to_string().contains("Load skill"), "{unloaded}");
+
+    s.hub.load_skill(&s.key, s.skill_id).unwrap();
+    let other = s
+        .hub
+        .launch_agent(&s.room, Provider::Codex, "Reviewer", None, None)
+        .unwrap();
+    s.hub.set_writer(&s.room, Some(other)).unwrap();
+    let read_only = s.run().await.unwrap_err();
+    assert!(
+        read_only.to_string().contains("write access"),
+        "{read_only}"
+    );
+    assert!(s.card().is_none());
+}
+
+#[tokio::test]
+async fn a_run_after_the_turn_ends_is_refused() {
+    let s = Session::new(("mark.py", "print('x')\n"));
+    s.hub.turn_exits.lock().unwrap().remove(&s.id);
+    assert!(
+        s.run()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Turn ended")
+    );
+}
+
+#[test]
+fn programs_come_only_from_absolute_path_folders() {
+    let names = interpreter_args(Interpreter::Pwsh);
+    assert_eq!(names.last(), Some(&"-File"));
+    assert!(interpreter_args(Interpreter::Sh).is_empty());
+    assert!(
+        is_store_alias_folder(Path::new("C:/Users/u/AppData/Local/Microsoft/WindowsApps"))
+            == cfg!(windows)
+    );
+    assert!(!is_store_alias_folder(Path::new("C:/Program Files/nodejs")));
+}
