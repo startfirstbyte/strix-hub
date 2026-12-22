@@ -29,7 +29,8 @@ fn engine(dir: &Path) -> AgentEngine {
     AgentEngine {
         claude: None,
         antigravity: None,
-        codex: None,
+        // Not `None`: that runs a Codex CLI installed on this machine instead of failing at once.
+        codex: Some(dir.join("no-codex")),
         claude_mcp,
         timeout: Duration::from_secs(60),
     }
