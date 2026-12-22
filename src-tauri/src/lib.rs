@@ -40,13 +40,13 @@ fn hub() -> Result<&'static HubConn, CommandError> {
     HUB.get().ok_or(CommandError::HubNotReady)
 }
 
-fn agent() -> ureq::Agent {
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
         .build()
         .into()
-}
+});
 
 /// Call the API Hub, return (power status, content type, byte).
 fn call_raw(
@@ -57,16 +57,15 @@ fn call_raw(
     let h = hub()?;
     let url = format!("http://127.0.0.1:{}/api{path}", h.port);
     let auth = format!("Bearer {}", h.token);
-    let a = agent();
     let res = match (method, body) {
-        ("GET", _) => a.get(&url).header("Authorization", &auth).call(),
-        ("DELETE", _) => a.delete(&url).header("Authorization", &auth).call(),
-        (_, Some(b)) => a
+        ("GET", _) => AGENT.get(&url).header("Authorization", &auth).call(),
+        ("DELETE", _) => AGENT.delete(&url).header("Authorization", &auth).call(),
+        (_, Some(b)) => AGENT
             .post(&url)
             .header("Authorization", &auth)
             .header("X-Strix-Owner", &h.owner_key)
             .send_json(b),
-        (_, None) => a.post(&url).header("Authorization", &auth).send_empty(),
+        (_, None) => AGENT.post(&url).header("Authorization", &auth).send_empty(),
     }
     .map_err(CommandError::HubUnreachable)?;
     let status = res.status().as_u16();

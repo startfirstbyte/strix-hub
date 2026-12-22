@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { hub, type Attachment, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
-import { useHubQuery } from "../../stores/hubQueries";
+import { HIDDEN_CRITICAL_POLL_MS, useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "../shared/Splitter";
@@ -82,7 +82,9 @@ export default function Room({ code, header, onOpenConnections }: {
   const room = useHubQuery(roomKey, () => hub.room(code), 3000);
   const env = useHubQuery(["room", code, "env"], () => hub.env(code), 8000);
   const files = useHubQuery(["room", code, "files"], () => hub.files(code), 5000);
-  const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
+  const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000, {
+    hidden: HIDDEN_CRITICAL_POLL_MS,
+  });
 
   const info = room.data?.room;
   const folder = info?.folder ?? null;

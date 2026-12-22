@@ -85,3 +85,78 @@ test("polls room messages from the cached cursor and isolates responses by room"
   await resolve(4);
   assert.equal(feed.error, null);
 });
+
+test("slows room message polling to 15 s while hidden and refreshes immediately when visible again", async (t) => {
+  const { window } = parseHTML("<html><body><div id='root'></div></body></html>");
+  let visibility = "visible";
+  Object.defineProperty(window.document, "visibilityState", {
+    configurable: true,
+    get: () => visibility,
+  });
+  const previousWindow = globalThis.window;
+  const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.window = window;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  const hookUrl = new URL("./useRoomMessages.ts", import.meta.url).href;
+  const resolver = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const isLocalImport = context.parentURL === hookUrl && specifier.startsWith("../../");
+      return nextResolve(isLocalImport ? `${specifier}.ts` : specifier, context);
+    },
+  });
+  const { useRoomMessages } = await import(hookUrl).finally(() => resolver.deregister());
+  const { QueryClient, QueryClientProvider, notifyManager } = await import("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  const root = createRoot(window.document.getElementById("root"));
+  t.after(async () => {
+    try {
+      await act(async () => root.unmount());
+      client.clear();
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+    }
+  });
+
+  const reads = [];
+  t.mock.method(hub, "messages", (code, after) => {
+    const read = Promise.withResolvers();
+    reads.push({ code, after, ...read });
+    return read.promise;
+  });
+  function Harness() {
+    useRoomMessages("alpha");
+    return null;
+  }
+  const setVisibility = (next) => act(async () => {
+    visibility = next;
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+  });
+
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Harness))));
+  assert.equal(reads.length, 1);
+  await act(async () => reads[0].resolve([{ id: 1 }]));
+
+  await setVisibility("hidden");
+  await act(async () => t.mock.timers.tick(14_000));
+  assert.equal(reads.length, 1);
+
+  await act(async () => t.mock.timers.tick(1_000));
+  assert.equal(reads.length, 2);
+  await act(async () => reads[1].resolve([{ id: 2 }]));
+
+  await act(async () => t.mock.timers.tick(5_000));
+  assert.equal(reads.length, 2);
+
+  // Becoming visible refreshes at once without waiting for the next timer tick.
+  await setVisibility("visible");
+  assert.equal(reads.length, 3);
+  await act(async () => reads[2].resolve([{ id: 3 }]));
+
+  await act(async () => t.mock.timers.tick(2_000));
+  assert.equal(reads.length, 4);
+  await act(async () => reads[3].resolve([]));
+});
