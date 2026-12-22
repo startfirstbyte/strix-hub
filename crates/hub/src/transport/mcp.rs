@@ -32,7 +32,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Mention a provider (Claude, Antigravity, or Codex) to wake its agent. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
 - When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
-- To suggest reusable instructions, call hub_skill_propose. The user reviews and turns the skill on.
+- To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Only the Master can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
@@ -155,6 +155,9 @@ pub(crate) struct SkillProposeReq {
     pub(crate) description: String,
     /// Markdown instructions, up to 32 KB
     pub(crate) instructions: String,
+    /// Optional reference documents: paths relative to the project folder with forward slashes, up to 10 .md, .txt, .csv or .json files, 64 KB each and 256 KB in total.
+    #[serde(default)]
+    pub(crate) documents: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -428,7 +431,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. A proposal has instructions only. The user attaches any reference documents and scripts."
+        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. Attach reference documents by passing project-relative paths with forward slashes in documents (up to 10 .md, .txt, .csv or .json files, 64 KB each, 256 KB total). Only the user adds scripts."
     )]
     async fn hub_skill_propose(
         &self,
@@ -436,12 +439,11 @@ impl HubMcp {
     ) -> Result<String, String> {
         out(self.hub.propose_skill(
             &r.member_key,
-            &crate::skills::SkillDraft {
+            &crate::skills::SkillProposal {
                 name: r.name,
                 description: r.description,
                 instructions: r.instructions,
-                documents: Vec::new(),
-                scripts: Vec::new(),
+                documents: r.documents,
             },
         ))
     }

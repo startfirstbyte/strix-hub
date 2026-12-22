@@ -211,6 +211,8 @@ enum Request {
         name: String,
         description: String,
         instructions: String,
+        #[serde(default)]
+        documents: Vec<String>,
     },
     SkillRun {
         skill_id: i64,
@@ -343,23 +345,6 @@ fn task_response(result: Result<String>) -> String {
     .to_string()
 }
 
-fn propose_skill(
-    hub: &Hub,
-    key: &str,
-    name: String,
-    description: String,
-    instructions: String,
-) -> Result<String> {
-    let draft = crate::skills::SkillDraft {
-        name,
-        description,
-        instructions,
-        documents: Vec::new(),
-        scripts: Vec::new(),
-    };
-    hub.propose_skill(key, &draft)
-}
-
 fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
     if member.check_digest_update_access().is_err() {
         return "";
@@ -413,12 +398,15 @@ async fn skill_action(hub: &Hub, job: &AgentJob, request: Request) -> String {
             name,
             description,
             instructions,
-        } => task_response(propose_skill(
-            hub,
+            documents,
+        } => task_response(hub.propose_skill(
             &job.key,
-            name,
-            description,
-            instructions,
+            &crate::skills::SkillProposal {
+                name,
+                description,
+                instructions,
+                documents,
+            },
         )),
         Request::SkillRun { skill_id, script } => {
             task_response(hub.run_skill_script(&job.key, skill_id, &script).await)
@@ -755,7 +743,7 @@ Use read for shared text attachments under .strix/files/ too.
 For hub_history use {{"action":"history","message_id":1}} for a full message or {{"action":"history","after_id":0,"through_id":10}} for a page. Retrieve omitted requests before answering.
 For hub_skill use {{"action":"skill","skill_id":1}}.
 For hub_skill_document use {{"action":"skill_document","skill_id":1,"name":"name","page":1}}.
-For hub_skill_propose use {{"action":"skill_propose","name":"…","description":"…","instructions":"…"}}.
+For hub_skill_propose use {{"action":"skill_propose","name":"…","description":"…","instructions":"…","documents":["optional/project/relative/path.md"]}}.
 For hub_skill_run use {{"action":"skill_run","skill_id":1,"script":"name"}}.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}

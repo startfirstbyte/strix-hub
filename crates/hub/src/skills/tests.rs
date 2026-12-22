@@ -11,6 +11,15 @@ fn draft(name: &str, instructions: &str) -> SkillDraft {
     described(name, "When reviewing code.", instructions)
 }
 
+fn proposal(name: &str, description: &str, instructions: &str) -> SkillProposal {
+    SkillProposal {
+        name: name.into(),
+        description: description.into(),
+        instructions: instructions.into(),
+        documents: Vec::new(),
+    }
+}
+
 fn described(name: &str, description: &str, instructions: &str) -> SkillDraft {
     SkillDraft {
         name: name.into(),
@@ -683,7 +692,7 @@ fn change_events_carry_ids_but_no_skill_text() {
         h.load_skill(&key, skill.summary.id).unwrap();
         h.read_skill_document(&key, skill.summary.id, "secret 界.md", None)
             .unwrap();
-        h.propose_skill(&key, &described(name, "Private description 界", text))
+        h.propose_skill(&key, &proposal(name, "Private description 界", text))
             .unwrap();
         let proposed_id = h
             .list_skills(false)
@@ -778,7 +787,7 @@ fn a_proposed_skill_is_off_and_credited_until_the_user_turns_it_on() {
     let reply = hub
         .propose_skill(
             &key,
-            &described("Triage", "When triaging bugs.", "Ask first."),
+            &proposal("Triage", "When triaging bugs.", "Ask first."),
         )
         .unwrap();
     let skill = hub.list_skills(false).unwrap().remove(0);
@@ -808,12 +817,12 @@ fn a_proposal_needs_when_to_use_and_writes_nothing_when_invalid() {
     let (_, key) = proposer(&hub);
     let before = skill_count(&hub);
     let error = hub
-        .propose_skill(&key, &described("Triage", "  ", "Ask first."))
+        .propose_skill(&key, &proposal("Triage", "  ", "Ask first."))
         .unwrap_err()
         .to_string();
     assert_eq!(error, DESCRIPTION_REQUIRED_WHILE_ON);
     let error = hub
-        .propose_skill(&key, &described("", "", ""))
+        .propose_skill(&key, &proposal("", "", ""))
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -832,7 +841,7 @@ fn observers_cannot_propose_skills() {
         .unwrap();
     let before = skill_count(&hub);
     let error = hub
-        .propose_skill(&key, &described("Triage", "When triaging.", "Ask first."))
+        .propose_skill(&key, &proposal("Triage", "When triaging.", "Ask first."))
         .unwrap_err();
     assert_eq!(error.to_string(), "Observers cannot propose skills");
     assert_eq!(skill_count(&hub), before);
@@ -886,6 +895,214 @@ fn blob_rows(hub: &Hub) -> i64 {
     hub.conn()
         .query_row("SELECT count(*) FROM skill_blobs", [], |r| r.get(0))
         .unwrap()
+}
+
+/// A member of a room whose project folder is `folder`.
+fn proposer_in(hub: &Hub, folder: &std::path::Path) -> String {
+    let code = hub
+        .create_room("", "Work", folder.to_str(), "review")
+        .unwrap()
+        .code;
+    let (id, key) = hub.add_test_member(&code, "claude_code").unwrap();
+    hub.set_test_labels(id, &["Code"]).unwrap();
+    key
+}
+
+fn write(folder: &std::path::Path, path: &str, bytes: &[u8]) {
+    let full = folder.join(path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, bytes).unwrap();
+}
+
+fn proposal_with(documents: &[&str]) -> SkillProposal {
+    SkillProposal {
+        documents: documents.iter().map(ToString::to_string).collect(),
+        ..proposal("Triage", "When triaging bugs.", "Read the files.")
+    }
+}
+
+#[test]
+fn a_proposal_reads_its_documents_from_the_project_folder() {
+    let hub = hub();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "docs/guide.md", "Hướng dẫn 界".as_bytes());
+    write(dir.path(), "data/table.csv", b"a,b\n1,2\n");
+    let key = proposer_in(&hub, dir.path());
+    let reply = hub
+        .propose_skill(&key, &proposal_with(&["docs/guide.md", " data/table.csv "]))
+        .unwrap();
+    assert!(reply.contains("It has 2 reference documents."), "{reply}");
+
+    let summary = hub.list_skills(false).unwrap().remove(0);
+    assert!(!summary.enabled);
+    assert_eq!(summary.revision, 1);
+    assert_eq!(summary.document_count, 2);
+    assert_eq!(summary.script_count, 0);
+    let skill = hub.skill(summary.id).unwrap();
+    assert_eq!(document_names(&skill), ["guide.md", "table.csv"]);
+    let guide = hub
+        .skill_document(summary.id, 1, skill.documents[0].id)
+        .unwrap();
+    assert_eq!(guide.content, "Hướng dẫn 界");
+    assert_eq!(
+        guide.meta.sha256,
+        crate::files::sha256_bytes("Hướng dẫn 界".as_bytes())
+    );
+    assert_eq!(guide.meta.media_type, "text/markdown");
+    let table = hub
+        .skill_document(summary.id, 1, skill.documents[1].id)
+        .unwrap();
+    assert_eq!(table.content, "a,b\n1,2\n");
+    assert!(skill.scripts.is_empty());
+}
+
+#[test]
+fn a_proposal_with_one_document_says_so_in_the_singular() {
+    let hub = hub();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "notes.txt", b"Notes");
+    let key = proposer_in(&hub, dir.path());
+    let reply = hub
+        .propose_skill(&key, &proposal_with(&["notes.txt"]))
+        .unwrap();
+    assert!(reply.contains("It has 1 reference document."), "{reply}");
+}
+
+/// Propose `documents` and expect a refusal whose text has `expected`. Nothing may be stored.
+fn assert_refused(hub: &Hub, key: &str, documents: &[&str], expected: &str) {
+    let error = hub
+        .propose_skill(key, &proposal_with(documents))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(expected), "{documents:?}: {error}");
+    assert_eq!(skill_count(hub), 0, "{documents:?}");
+    assert_eq!(blob_rows(hub), 0, "{documents:?}");
+}
+
+#[test]
+fn a_proposal_refuses_paths_outside_the_project_folder_and_secret_files() {
+    let hub = hub();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("project");
+    write(&dir, "ok.md", b"Fine");
+    write(&dir, ".env", b"TOKEN=1");
+    write(&dir, "config/credentials.json", b"{}");
+    write(&dir, ".git/config", b"[core]");
+    write(parent.path(), "outside.md", b"Outside");
+    let key = proposer_in(&hub, &dir);
+    let outside = parent.path().join("outside.md");
+
+    assert_refused(&hub, &key, &["../outside.md"], "relative path inside");
+    assert_refused(&hub, &key, &[outside.to_str().unwrap()], "relative path");
+    assert_refused(&hub, &key, &[".env"], "may hold secrets");
+    assert_refused(&hub, &key, &["config/credentials.json"], "may hold secrets");
+    assert_refused(&hub, &key, &[".git/config"], "relative path inside");
+    // One bad path refuses the whole proposal, and every bad path is reported.
+    let error = hub
+        .propose_skill(&key, &proposal_with(&["ok.md", ".env", "missing.md"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(".env may hold secrets"), "{error}");
+    assert!(
+        error.contains("missing.md: File or folder no longer exists"),
+        "{error}"
+    );
+    assert_eq!(skill_count(&hub), 0);
+    assert_eq!(blob_rows(&hub), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_proposal_refuses_a_symlink_that_leaves_the_project_folder() {
+    let hub = hub();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("project");
+    write(&dir, "ok.md", b"Fine");
+    write(parent.path(), "outside.md", b"Outside");
+    std::os::unix::fs::symlink(parent.path().join("outside.md"), dir.join("link.md")).unwrap();
+    write(&dir, ".env.local", b"TOKEN=2");
+    std::os::unix::fs::symlink(dir.join(".env.local"), dir.join("renamed.md")).unwrap();
+    let key = proposer_in(&hub, &dir);
+
+    assert_refused(&hub, &key, &["link.md"], "outside the project folder");
+    // A link inside the folder to a file that holds secrets is refused by the file it points at.
+    assert_refused(&hub, &key, &["renamed.md"], "may hold secrets");
+}
+
+#[test]
+fn a_proposal_refuses_documents_that_fail_the_document_limits() {
+    let hub = hub();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "script.py", b"print(1)");
+    write(dir.path(), "big.md", &vec![b'a'; 65 * 1024]);
+    write(dir.path(), "binary.md", &[0xff, 0xfe, 0x00, 0x41]);
+    write(dir.path(), "a/x.md", b"One");
+    write(dir.path(), "b/x.md", b"Two");
+    write(dir.path(), "folder/inner.md", b"Inner");
+    for n in 0..5 {
+        write(dir.path(), &format!("part{n}.md"), &vec![b'a'; 60 * 1024]);
+    }
+    for n in 0..11 {
+        write(dir.path(), &format!("many{n}.md"), b"Text");
+    }
+    let key = proposer_in(&hub, dir.path());
+
+    assert_refused(&hub, &key, &["script.py"], "is not supported");
+    assert_refused(
+        &hub,
+        &key,
+        &["big.md"],
+        "big.md is 65 KB. Each document must be 64 KB or smaller.",
+    );
+    assert_refused(
+        &hub,
+        &key,
+        &["binary.md"],
+        "binary.md is not a UTF-8 text file.",
+    );
+    assert_refused(
+        &hub,
+        &key,
+        &["a/x.md", "b/x.md"],
+        "x.md is already attached",
+    );
+    assert_refused(&hub, &key, &["folder"], "folder is not a file");
+    assert_refused(&hub, &key, &["missing.md"], "no longer exists");
+    assert_refused(
+        &hub,
+        &key,
+        &["part0.md", "part1.md", "part2.md", "part3.md", "part4.md"],
+        "exceeds the 256 KB limit",
+    );
+    let many: Vec<String> = (0..11).map(|n| format!("many{n}.md")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_refused(&hub, &key, &many, "A revision can have 10 documents");
+}
+
+#[test]
+fn a_proposal_with_documents_needs_a_project_folder() {
+    let hub = hub();
+    let (_, key) = proposer(&hub);
+    assert_refused(&hub, &key, &["guide.md"], "The room has no project folder");
+    // Without documents the folder is not needed.
+    hub.propose_skill(&key, &proposal("Triage", "When triaging.", "Ask first."))
+        .unwrap();
+}
+
+#[test]
+fn an_invalid_proposal_does_not_read_or_store_its_documents() {
+    let hub = hub();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "guide.md", b"Guide");
+    let key = proposer_in(&hub, dir.path());
+    let invalid = SkillProposal {
+        description: "  ".into(),
+        ..proposal_with(&["guide.md"])
+    };
+    let error = hub.propose_skill(&key, &invalid).unwrap_err().to_string();
+    assert_eq!(error, DESCRIPTION_REQUIRED_WHILE_ON);
+    assert_eq!(skill_count(&hub), 0);
+    assert_eq!(blob_rows(&hub), 0);
 }
 
 #[test]
@@ -1663,18 +1880,6 @@ fn scripts_must_belong_to_the_skill_revision() {
     ));
     // A script id is not a document.
     assert!(missing(hub.skill_document(id, 1, script_id).unwrap_err()));
-}
-
-#[test]
-fn a_proposal_carries_no_scripts() {
-    let hub = hub();
-    let (_, key) = proposer(&hub);
-    hub.propose_skill(&key, &with_scripts("Triage", vec![script("a.sh", "echo")]))
-        .unwrap();
-    let skill = hub.skill(hub.list_skills(false).unwrap()[0].id).unwrap();
-    assert!(skill.scripts.is_empty() && skill.documents.is_empty());
-    assert_eq!(skill.summary.script_count, 0);
-    assert_eq!(blob_rows(&hub), 0);
 }
 
 #[test]

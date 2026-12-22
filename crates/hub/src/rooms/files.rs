@@ -46,7 +46,7 @@ pub struct AttachmentView {
 }
 
 mod canvas;
-mod project_files;
+pub(crate) mod project_files;
 
 pub(crate) use canvas::*;
 

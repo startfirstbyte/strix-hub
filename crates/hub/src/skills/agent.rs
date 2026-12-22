@@ -1,12 +1,13 @@
 //! The agent side of the Skills library: which skills agents may load, loading one with its
 //! reference documents, and proposing a new one.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::documents::{self, SkillDocument};
+use super::project_documents;
 use super::scripts::{self, SkillScriptMeta};
-use super::{CheckedFiles, FieldErrors, LOG_TARGET};
+use super::{FieldErrors, LOG_TARGET, SkillDocumentInput};
 use crate::hub::Hub;
 use crate::permissions::one_line;
 use crate::text::{estimate_tokens, take_tokens};
@@ -38,6 +39,16 @@ pub(crate) struct LoadedSkill {
     pub revision_id: i64,
     /// Ids of the revision's documents the agent received, whole or in part.
     pub documents: Vec<i64>,
+}
+
+/// A skill an agent proposes. It has no scripts field: only the user adds scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillProposal {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    /// Paths relative to the room's project folder. The Hub reads the files.
+    pub documents: Vec<String>,
 }
 
 /// What an agent receives when it loads a skill.
@@ -336,27 +347,69 @@ impl Hub {
     /// Save a skill an agent proposes, for the agent that holds `key`.
     ///
     /// The skill is revision 1, off, and carries the member's label in `proposed_by`. Only the user
-    /// can turn it on. Unlike a skill the user creates, "When to use" is required. Fails for an
-    /// observer and for an invalid draft, and then writes nothing. A proposal carries no documents or
-    /// scripts: only the user attaches them.
-    pub(crate) fn propose_skill(&self, key: &str, draft: &super::SkillDraft) -> Result<String> {
+    /// can turn it on. Unlike a skill the user creates, "When to use" is required. A proposal may
+    /// attach reference documents: the Hub reads them from the room's project folder and applies the
+    /// limits of every skill document. Scripts stay user-only, because a proposal has none. Fails for
+    /// an observer, for an invalid draft and for a document it cannot read, and then writes nothing.
+    pub(crate) fn propose_skill(&self, key: &str, proposal: &SkillProposal) -> Result<String> {
         let member = self.member(key)?;
         if member.observer {
             anyhow::bail!("Observers cannot propose skills");
         }
-        let fields = FieldErrors::of(draft, true);
-        if !fields.is_empty() {
-            let messages: Vec<String> = [fields.name, fields.description, fields.instructions]
-                .into_iter()
-                .flatten()
-                .collect();
-            anyhow::bail!("{}", messages.join("; "));
-        }
-        let skill = self.insert_skill(draft, &CheckedFiles::default(), Some(&member.label))?;
+        let documents = self.proposal_documents(member.room_id, &proposal.documents)?;
+        let draft = super::SkillDraft {
+            name: proposal.name.clone(),
+            description: proposal.description.clone(),
+            instructions: proposal.instructions.clone(),
+            documents,
+            scripts: Vec::new(),
+        };
+        let files = match super::check_draft(&draft, true) {
+            Ok(files) => files,
+            Err(fields) => anyhow::bail!("{}", field_messages(fields).join("; ")),
+        };
+        let skill = self.insert_skill(&draft, &files, Some(&member.label))?;
         let (id, name) = (skill.summary.id, skill.summary.name);
-        tracing::debug!(target: LOG_TARGET, member = member.id, skill = id, "Skill proposed");
+        let attached = match skill.documents.len() {
+            0 => String::new(),
+            1 => " It has 1 reference document.".to_owned(),
+            count => format!(" It has {count} reference documents."),
+        };
+        tracing::debug!(target: LOG_TARGET, member = member.id, skill = id, documents = skill.documents.len(), "Skill proposed");
         Ok(format!(
-            "Skill #{id} \"{name}\" saved as a proposal. It stays off until the user turns it on in Skills. Tell the user in your reply."
+            "Skill #{id} \"{name}\" saved as a proposal.{attached} It stays off until the user turns it on in Skills. Tell the user in your reply."
         ))
     }
+
+    /// Read the project files a proposal names. Nothing is read for a proposal without paths, so
+    /// a room without a project folder can still propose a skill.
+    fn proposal_documents(&self, room: i64, paths: &[String]) -> Result<Vec<SkillDocumentInput>> {
+        if paths.len() > documents::REVISION_DOCUMENTS_MAX {
+            anyhow::bail!(
+                "A revision can have {} documents. Remove one to add another.",
+                documents::REVISION_DOCUMENTS_MAX
+            );
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(folder) = self.project_folder(room)? else {
+            anyhow::bail!("The room has no project folder, so documents cannot be attached.");
+        };
+        let root = folder
+            .canonicalize()
+            .with_context(|| format!("Could not open project folder {}", folder.display()))?;
+        project_documents::read(&root, paths)
+            .map_err(|problems| anyhow::anyhow!("{}", problems.join("; ")))
+    }
+}
+
+/// Every message of a failed check, in the order of the fields.
+fn field_messages(fields: FieldErrors) -> Vec<String> {
+    [fields.name, fields.description, fields.instructions]
+        .into_iter()
+        .flatten()
+        .chain(fields.documents.into_iter().flatten())
+        .chain(fields.scripts.into_iter().flatten())
+        .collect()
 }
