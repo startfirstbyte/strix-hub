@@ -129,15 +129,11 @@ pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
     } else if job.is_label_read_turn() {
         "Leave project files untouched, including .strix/.\n"
     } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
-        "Your project access is read-only. Send proposed changes to the Master or the designated writer.\n"
+        "Your project access is read-only. Send proposed changes to the Master.\n"
     } else if job.provider == Provider::Codex {
-        "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
-    } else if job.flow == "labels" {
-        "Project writes require a write-enabled task or a direct user chat turn. You may write inside .strix/ for canvas files and attachments if the provider allows it.\n"
-    } else if job.provider == Provider::Claude && job.mode == "auto" {
-        "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
+        "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master.\n"
     } else {
-        "You are not the designated writer. Mention the writer's role and describe the project changes needed. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+        "Project writes require a write-enabled task or a direct user chat turn. You may write inside .strix/ for canvas files and attachments if the provider allows it.\n"
     }
 }
 

@@ -1,5 +1,3 @@
-use super::turns::woken_by_agent;
-
 use super::*;
 use crate::db;
 
@@ -8,18 +6,26 @@ fn hub() -> Hub {
 }
 
 fn join(h: &Hub, code: &str, app: &str) -> String {
-    h.add_test_member(code, app, None).unwrap().1
+    h.add_test_member(code, app).unwrap().1
 }
 
 fn id_of(h: &Hub, key: &str) -> i64 {
     h.member(key).unwrap().id
 }
 
-/// Go into the room and take the role; come back.member_key, id).
+/// Join the room as the provider that stands in for `role`: Master is Claude (and becomes the
+/// room's Master), Coder is Antigravity, any other role is Codex. Returns (member_key, id).
 fn seat(h: &Hub, code: &str, role: &str) -> (String, i64) {
-    let key = join(h, code, "claude_code");
+    let app = match role {
+        "Master" => "claude_code",
+        "Coder" => "antigravity",
+        _ => "codex",
+    };
+    let key = join(h, code, app);
     let id = id_of(h, &key);
-    h.assign_role(id, Some(role)).unwrap();
+    if role == "Master" {
+        h.set_master(code, id).unwrap();
+    }
     (key, id)
 }
 
@@ -42,7 +48,7 @@ fn last_body(h: &Hub, code: &str) -> String {
 fn a_user_request_without_a_recipient_gets_a_linked_notice() {
     let hub = hub();
     let code = hub.create_room("", "Work", None, "review").unwrap().code;
-    let request = hub.post_user(&code, "@Reviewer Status?").unwrap();
+    let request = hub.post_user(&code, "@Codex Status?").unwrap();
     let notice = hub.messages(&code, request).unwrap().pop().unwrap();
     assert_eq!(notice.reply_to, Some(request));
     assert!(notice.body.contains("No agent received this request."));
@@ -65,72 +71,27 @@ fn plain_user_message_wakes_only_the_master() {
     assert_eq!(woken(&h, &[m, c, r]), [true, false, false]);
     // There's an @ as old, even if you don't call Master.
     drain(&h, &[&ck, &rk, &mk]);
-    h.post_user(&code, "@Coder start").unwrap();
+    h.post_user(&code, "@Antigravity start").unwrap();
     assert_eq!(woken(&h, &[m, c, r]), [false, true, false]);
-    // Master leaves the room: wake everyone up again.
+    // Master leaves the room: the first remaining member becomes Master and gets the plain messages.
     h.remove_member(m).unwrap();
     drain(&h, &[&ck, &rk]);
     h.post_user(&code, "is anyone here?").unwrap();
-    assert_eq!(woken(&h, &[c, r]), [true, true]);
-    let views = h.members(&code).unwrap();
-    assert!(views.iter().all(|v| !v.master));
-}
-
-#[test]
-fn a_room_has_one_master() {
-    let h = hub();
-    let dir = tempfile::tempdir().unwrap();
-    let code = h
-        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+    assert_eq!(woken(&h, &[c, r]), [true, false]);
+    let masters: Vec<i64> = h
+        .members(&code)
         .unwrap()
-        .code;
-    let (_, first) = seat(&h, &code, "Master");
+        .iter()
+        .filter(|v| v.master)
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(masters, [c]);
+    // The next one in line takes over when the new Master leaves too.
+    h.remove_member(c).unwrap();
+    drain(&h, &[&rk]);
+    h.post_user(&code, "anyone?").unwrap();
+    assert_eq!(woken(&h, &[r]), [true]);
     assert!(h.members(&code).unwrap()[0].master);
-    let other = join(&h, &code, "claude_code");
-    let other_id = id_of(&h, &other);
-    // role pads, including regular writing; open new agents.
-    for name in ["Master", "master"] {
-        let err = h.assign_role(other_id, Some(name)).unwrap_err().to_string();
-        assert!(
-            err.contains("only one Master") && err.contains("Claude Code 1"),
-            "{err}"
-        );
-    }
-    let launch = || h.launch_agent(&code, crate::agents::Provider::Claude, "Master", None, None);
-    assert!(
-        launch()
-            .unwrap_err()
-            .to_string()
-            .contains("only one Master")
-    );
-    // It's best to return it to the keeper himself; the other room has its own Master.
-    h.assign_role(first, Some("Master")).unwrap();
-    let second_room = h.create_room("", "Other", None, "review").unwrap().code;
-    seat(&h, &second_room, "Master");
-
-    // The disconnected master is still the master of the room.
-    h.conn()
-        .execute(
-            "UPDATE members SET status = 'offline' WHERE id = ?1",
-            [first],
-        )
-        .unwrap();
-    assert!(
-        launch().is_err(),
-        "A disconnected Master still holds the role"
-    );
-    // If the Master goes somewhere else, someone else gets it.
-    h.assign_role(first, None).unwrap();
-    h.assign_role(other_id, Some("Master")).unwrap();
-    assert_eq!(
-        h.members(&code)
-            .unwrap()
-            .iter()
-            .filter(|m| m.master)
-            .count(),
-        1
-    );
-    assert!(h.create_role("MASTER", "x").is_err());
 }
 
 #[test]
@@ -145,21 +106,21 @@ fn turn_reply_is_posted_and_routed() {
 
     // The user calls Coder directly: responds to the user, does not wake anyone.
     drain(&h, &all);
-    h.post_user(&code, "@Coder fix the bug").unwrap();
+    h.post_user(&code, "@Antigravity fix the bug").unwrap();
     let turn = h.turn_start(c).unwrap();
     h.read(&ck).unwrap();
     let id = h.post_turn_reply(c, &turn, "  Fixed.\n").unwrap().unwrap();
     let msg = h.messages(&code, id - 1).unwrap().remove(0);
     assert_eq!(
-        (msg.kind.as_str(), msg.role.as_deref(), msg.body.as_str()),
-        ("chat", Some("Coder"), "Fixed.")
+        (msg.kind.as_str(), msg.from_agent, msg.body.as_str()),
+        ("chat", true, "Fixed.")
     );
     assert_eq!(woken(&h, &ids), [false, false, false]);
 
     // Master assignment: only roles are awakened.
     drain(&h, &all);
     let turn = h.turn_start(m).unwrap();
-    h.post_turn_reply(m, &turn, "@Coder add a test for that.")
+    h.post_turn_reply(m, &turn, "@Antigravity add a test for that.")
         .unwrap();
     assert_eq!(woken(&h, &ids), [false, true, false]);
 
@@ -178,22 +139,12 @@ fn turn_reply_is_posted_and_routed() {
         .unwrap();
     assert_eq!(woken(&h, &ids), [false, false, false]);
 
-    // The transfer of the approved work is also considered not to be a user call.
-    drain(&h, &all);
-    h.handoff(&mk, "Reviewer", "xem diff").unwrap();
-    let hid = h.handoffs(&code).unwrap().pop().unwrap().id;
-    h.decide_handoff(hid, true).unwrap();
-    let turn = h.turn_start(r).unwrap();
-    h.read(&rk).unwrap();
-    drain(&h, &[&mk, &ck]);
-    h.post_turn_reply(r, &turn, "No issues found.").unwrap();
-    assert_eq!(woken(&h, &ids), [true, false, false]);
-
     // The messages agent came in the middle of the shift and it was read.
     drain(&h, &all);
-    h.post_user(&code, "@Coder check again").unwrap();
+    h.post_user(&code, "@Antigravity check again").unwrap();
     let turn = h.turn_start(c).unwrap();
-    h.post_agent(&rk, "@Coder check line 12 too", None).unwrap();
+    h.post_agent(&rk, "@Antigravity check line 12 too", None)
+        .unwrap();
     h.read(&ck).unwrap();
     drain(&h, &[&mk, &rk]);
     h.post_turn_reply(c, &turn, "Checked line 12.").unwrap();
@@ -207,7 +158,7 @@ fn turn_reply_is_skipped_capped_and_muted() {
     let (mk, m) = seat(&h, &code, "Master");
     let (ck, c) = seat(&h, &code, "Coder");
     drain(&h, &[&mk, &ck]);
-    h.post_agent(&mk, "@Coder start", None).unwrap();
+    h.post_agent(&mk, "@Antigravity start", None).unwrap();
     let turn = h.turn_start(c).unwrap();
     h.read(&ck).unwrap();
     h.post_agent(&ck, "DONE implemented", None).unwrap();
@@ -245,24 +196,26 @@ fn turn_reply_is_skipped_capped_and_muted() {
         .unwrap();
     drain(&h, &[&mk, &ck]);
     let id = h
-        .post_turn_reply(c, &turn, "@Master done")
+        .post_turn_reply(c, &turn, "@Claude done")
         .unwrap()
         .unwrap();
-    assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Master done");
+    assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Claude done");
     assert_eq!(woken(&h, &[m]), [false]);
     let note = last_body(&h, &code);
-    assert!(note.contains("limit") && note.contains("@Master"), "{note}");
+    assert!(note.contains("limit") && note.contains("@Claude"), "{note}");
     // You don't have to call anyone.
     h.post_turn_reply(m, &turn, "Waiting.").unwrap().unwrap();
     assert_eq!(last_body(&h, &code), "Waiting.");
 
-    // Just observing, without a role, leaving the room: no post.
+    // Just observing, or leaving the room: no post.
     let turn = h.turn_start(c).unwrap();
-    h.assign_role(c, None).unwrap();
+    h.conn()
+        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [c])
+        .unwrap();
     assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
-    let newcomer = id_of(&h, &join(&h, &code, "claude_code"));
-    assert!(h.post_turn_reply(newcomer, &turn, "a").unwrap().is_none());
-    h.assign_role(c, Some("Coder")).unwrap();
+    h.conn()
+        .execute("UPDATE members SET observer = 0 WHERE id = ?1", [c])
+        .unwrap();
     h.remove_member(c).unwrap();
     assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
 }
@@ -354,9 +307,9 @@ fn failed_inbox_write_rolls_back_message_and_plan_link() {
     drain(&h, &[&mk, &ck]);
     let msgs = count(&h, "SELECT count(*) FROM messages");
     fail_inbox(&h);
-    assert!(h.post_agent(&mk, "@Coder start", None).is_err());
+    assert!(h.post_agent(&mk, "@Antigravity start", None).is_err());
     let turn = h.turn_start(m).unwrap();
-    assert!(h.post_turn_reply(m, &turn, "@Coder start").is_err());
+    assert!(h.post_turn_reply(m, &turn, "@Antigravity start").is_err());
     assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
     assert_eq!(woken(&h, &[m, c]), [false, false]);
 }
@@ -380,12 +333,12 @@ fn muted_turn_reply_keeps_inbox_rows_and_is_atomic() {
                 "CREATE TRIGGER fail_event BEFORE INSERT ON messages WHEN NEW.kind = 'event' BEGIN SELECT RAISE(ABORT, 'x'); END",
             )
             .unwrap();
-    assert!(h.post_turn_reply(c, &turn, "@Master done").is_err());
+    assert!(h.post_turn_reply(c, &turn, "@Claude done").is_err());
     assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
 
     h.conn().execute_batch("DROP TRIGGER fail_event").unwrap();
     let id = h
-        .post_turn_reply(c, &turn, "@Master done")
+        .post_turn_reply(c, &turn, "@Claude done")
         .unwrap()
         .unwrap();
     let wake: i64 = h
@@ -481,12 +434,14 @@ fn turn_restarted_by_hub_event_keeps_its_caller() {
     };
 
     drain(&h, &[&mk, &ck]);
-    h.post_agent(&mk, "@Coder run the tests", None).unwrap();
+    h.post_agent(&mk, "@Antigravity run the tests", None)
+        .unwrap();
     h.read(&ck).unwrap();
     assert_eq!(second_turn("test qua"), [true]);
 
     drain(&h, &[&mk, &ck]);
-    h.post_user(&code, "@Coder rerun the tests for me").unwrap();
+    h.post_user(&code, "@Antigravity rerun the tests for me")
+        .unwrap();
     h.read(&ck).unwrap();
     assert_eq!(second_turn("still passes"), [false]);
 }
@@ -558,7 +513,7 @@ fn room_summaries_count_only_current_pending_requests() {
     let other = h
         .create_room("Standalone room", "", None, "review")
         .unwrap();
-    let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+    let (member, _) = h.add_test_member(&room.code, "claude_code").unwrap();
     {
         let conn = h.conn();
         for (status, age) in [
@@ -601,16 +556,13 @@ fn routing_wakes_only_addressed_members() {
         )
         .unwrap();
     let arch = join(&h, &room.code, "claude_code");
-    let coder = join(&h, &room.code, "claude_code");
-    let rev = join(&h, &room.code, "antigravity");
-    h.assign_role(id_of(&h, &arch), Some("Architect")).unwrap();
-    h.assign_role(id_of(&h, &coder), Some("Coder")).unwrap();
-    h.assign_role(id_of(&h, &rev), Some("Reviewer")).unwrap();
+    let coder = join(&h, &room.code, "antigravity");
+    let rev = join(&h, &room.code, "codex");
     for k in [&arch, &coder, &rev] {
         h.read(k).unwrap();
     }
 
-    h.post_agent(&arch, "PLAN 1 PaymentService @Coder", None)
+    h.post_agent(&arch, "PLAN 1 PaymentService @Antigravity", None)
         .unwrap();
     assert!(h.has_wake(id_of(&h, &coder)).unwrap());
     assert!(!h.has_wake(id_of(&h, &rev)).unwrap());
@@ -628,17 +580,10 @@ fn routing_wakes_only_addressed_members() {
 }
 
 #[test]
-fn long_message_is_refused_and_no_role_cannot_post() {
+fn long_message_is_refused() {
     let h = hub();
     let room = h.create_room("R", "", None, "review").unwrap();
     let k = join(&h, &room.code, "claude_code");
-    assert!(
-        h.post_agent(&k, "hi", None)
-            .unwrap_err()
-            .to_string()
-            .contains("no role yet")
-    );
-    h.assign_role(id_of(&h, &k), Some("Coder")).unwrap();
     let ascii_at_limit = "x".repeat(MAX_MESSAGE_TOKENS * 4);
     h.post_agent(&k, &ascii_at_limit, None).unwrap();
     for over_limit in [ascii_at_limit + "x", "日".repeat(MAX_MESSAGE_TOKENS + 1)] {
@@ -652,41 +597,10 @@ fn long_message_is_refused_and_no_role_cannot_post() {
 }
 
 #[test]
-fn handoff_needs_approval_in_review_mode() {
-    let h = hub();
-    let room = h.create_room("R", "", None, "review").unwrap();
-    let a = join(&h, &room.code, "claude_code");
-    let t = join(&h, &room.code, "claude_code");
-    h.assign_role(id_of(&h, &a), Some("Architect")).unwrap();
-    h.assign_role(id_of(&h, &t), Some("Tester")).unwrap();
-    h.read(&t).unwrap();
-    h.handoff(&a, "Tester", "write a refund test").unwrap();
-    assert!(!h.has_wake(id_of(&h, &t)).unwrap());
-    let id = h.handoffs(&room.code).unwrap()[0].id;
-    h.decide_handoff(id, true).unwrap();
-    let tester = id_of(&h, &t);
-    assert!(h.has_wake(tester).unwrap());
-    let turn = h.turn_start(tester).unwrap();
-    assert!(woken_by_agent(&h.conn(), tester, &turn).unwrap());
-    assert!(h.read(&t).unwrap().contains("Assigned work to @Tester"));
-    let conn = h.conn();
-    conn.execute(
-        "UPDATE messages SET body = ?1 WHERE id = ?2",
-        params![
-            format!("{LEGACY_HANDOFF_EVENT_PREFIX}Tester: write a refund test"),
-            turn.wakes[0]
-        ],
-    )
-    .unwrap();
-    assert!(woken_by_agent(&conn, tester, &turn).unwrap());
-}
-
-#[test]
 fn search_finds_messages_with_or_without_marks() {
     let h = hub();
     let room = h.create_room("R", "", Some("/tmp/shop"), "review").unwrap();
     let c = join(&h, &room.code, "claude_code");
-    h.assign_role(id_of(&h, &c), Some("Coder")).unwrap();
     h.read(&c).unwrap();
     h.post_user(&room.code, "Thanh toán bằng thẻ").unwrap();
     let found = h.search(&c, "thanh toan", 5).unwrap();
@@ -703,13 +617,7 @@ fn resume_keeps_the_old_session() {
     let h = hub();
     let room = h.create_room("R", "", Some("/tmp/shop"), "review").unwrap();
     let lid = h
-        .launch_agent(
-            &room.code,
-            crate::agents::Provider::Claude,
-            "Coder",
-            None,
-            None,
-        )
+        .launch_test_agent(&room.code, crate::agents::Provider::Claude, &["Code"])
         .unwrap();
     let session: Option<String> = h
         .conn()
@@ -754,7 +662,7 @@ fn resume_keeps_the_old_session() {
     assert!(events.contains("resumed the previous session"), "{events}");
 
     // Members who aren't open by the Strix can't reopen.
-    let (wid, _) = h.add_test_member(&room.code, "antigravity", None).unwrap();
+    let (wid, _) = h.add_test_member(&room.code, "antigravity").unwrap();
     let err = h.resume_agent(wid).unwrap_err().to_string();
     assert!(err.contains("was not launched by Strix"), "{err}");
 
@@ -765,12 +673,10 @@ fn resume_keeps_the_old_session() {
     // The agent is not in session: still reopens, this turn
     // opens another session, and is awakened with no messages.
     let aid = h
-        .launch_agent(
+        .launch_test_agent(
             &room.code,
             crate::agents::Provider::Antigravity,
-            "Reviewer",
-            None,
-            None,
+            &["Code review"],
         )
         .unwrap();
     h.conn()
@@ -800,12 +706,11 @@ fn resume_keeps_the_old_session() {
 }
 
 #[test]
-fn remove_member_clears_writer() {
+fn removing_the_last_member_empties_the_room() {
     let h = hub();
     let room = h.create_room("R", "", None, "review").unwrap();
     let k = join(&h, &room.code, "claude_code");
     let id = id_of(&h, &k);
-    h.set_writer(&room.code, Some(id)).unwrap();
     h.remove_member(id).unwrap();
     assert!(h.members(&room.code).unwrap().is_empty());
     assert!(h.remove_member(id).is_err());
@@ -839,14 +744,8 @@ fn rename_validates_and_persists_the_room_name() {
 /// One or more rows in every table that holds data of a room or its members.
 fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
     let room = h.create_room(marker, "", Some(folder), "review").unwrap();
-    let first = h
-        .add_test_member(&room.code, "claude_code", None)
-        .unwrap()
-        .0;
-    let second = h
-        .add_test_member(&room.code, "antigravity", None)
-        .unwrap()
-        .0;
+    let first = h.add_test_member(&room.code, "claude_code").unwrap().0;
+    let second = h.add_test_member(&room.code, "antigravity").unwrap().0;
     let (r, p) = (room.id, room.project_id.unwrap());
     h.conn()
             .execute_batch(&format!(
@@ -854,8 +753,6 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                  INSERT INTO messages(room_id, member_id, body, reply_to_id)
                      VALUES ({r}, {second}, 'reply', last_insert_rowid());
                  INSERT INTO inbox(member_id, message_id) VALUES ({first}, last_insert_rowid());
-                 INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief)
-                     VALUES ({r}, last_insert_rowid(), {first}, (SELECT min(id) FROM roles), 'b');
                  INSERT INTO member_labels(member_id, label_id) VALUES ({first}, (SELECT min(id) FROM labels));
                  INSERT INTO plans(room_id) VALUES ({r});
                  INSERT INTO tasks(plan_id, member_id, label_id, title, result_msg_id)
@@ -887,11 +784,6 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                  UPDATE messages SET task_id = (SELECT max(id) FROM tasks) WHERE room_id = {r};
                  INSERT INTO temp.pending_results(task_id, member_id)
                      VALUES ((SELECT max(id) FROM tasks), {second});
-                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES ({r}, 'decision', 't', {first});
-                 INSERT INTO project_memory(project_id, kind, text, source_room_id, source_note_id, proposed_by)
-                     VALUES ({p}, 'fact', 'kept', {r}, last_insert_rowid(), {first});
-                 INSERT INTO approvals(room_id, member_id, tool, target, reason) VALUES ({r}, {first}, 'e', 't', 'r');
-                 INSERT INTO digests(room_id, kind, body) VALUES ({r}, 'digest', 'd');
                  INSERT INTO room_digests(room_id, decisions, through_msg_id, updated_by)
                      VALUES ({r}, 'decision', (SELECT max(id) FROM messages WHERE room_id = {r}), {first});
                  INSERT INTO member_handoffs(member_id, text, through_msg_id)
@@ -917,7 +809,7 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES ((SELECT max(id) FROM skill_revisions), 'a.md', 'text/markdown', 1, '{marker}');
                  INSERT INTO message_skill_documents(message_id, skill_revision_file_id)
                      VALUES ((SELECT max(id) FROM messages WHERE room_id = {r}), last_insert_rowid());
-                 UPDATE rooms SET writer_member_id = {first}, master_member_id = {second} WHERE id = {r};"
+                 UPDATE rooms SET master_member_id = {second} WHERE id = {r};"
             ))
             .unwrap();
     room
@@ -929,8 +821,8 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
     let mut tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
-                 AND name NOT IN ('app_connections', 'projects', 'roles', 'labels', 'settings',
-                                  'project_memory', 'permission_rules', 'skills', 'skill_revisions',
+                 AND name NOT IN ('app_connections', 'projects', 'labels', 'settings',
+                                  'permission_rules', 'skills', 'skill_revisions',
                                   'skill_blobs', 'skill_revision_files', 'sqlite_sequence')",
         )
         .unwrap()
@@ -954,7 +846,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
 async fn failed_room_deletion_keeps_agent_running_until_retry() {
     let h = hub();
     let room = h.create_room("Retry", "", None, "review").unwrap();
-    let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+    let (member, _) = h.add_test_member(&room.code, "claude_code").unwrap();
     let run = tokio_util::sync::CancellationToken::new();
     h.agent_runs.lock().unwrap().insert(member, run.clone());
     h.conn()
@@ -1017,7 +909,6 @@ async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
             strings("SELECT rule FROM permission_rules ORDER BY rule"),
             ["always goes", "always stays", "once stays"]
         );
-        assert_eq!(strings("SELECT text FROM project_memory"), ["kept", "kept"]);
         assert!(
             strings("SELECT body FROM messages_fts WHERE messages_fts MATCH 'goes'").is_empty()
         );
@@ -1029,10 +920,7 @@ async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
     // Ids of deleted rows are not issued again, so late work cannot reach a new room.
     let next = h.create_room("Next", "", None, "review").unwrap();
     assert!(next.id > gone.id, "{} <= {}", next.id, gone.id);
-    let member = h
-        .add_test_member(&next.code, "claude_code", None)
-        .unwrap()
-        .0;
+    let member = h.add_test_member(&next.code, "claude_code").unwrap().0;
     assert!(member > last_member);
     assert!(next_id(&h.conn(), "permission_requests").unwrap() > last_request);
     assert!(h.event(gone.id, "late").is_err());
@@ -1085,7 +973,6 @@ fn labels_room_routing_and_turn_replies() {
             ],
         )
         .unwrap();
-    assert_eq!(room.flow, "labels");
     let members = h.members(&room.code).unwrap();
     let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
     let agy_id = members
@@ -1272,13 +1159,6 @@ fn briefing_adds_design_kit_only_for_design_members() {
     assert!(designer.contains("Kit classes: .btn .chip"), "{designer}");
     let planner = h.read(&key("Claude")).unwrap();
     assert!(!planner.contains("## Design kit"), "{planner}");
-
-    // Role rooms: the Designer template gets the rule; other roles do not.
-    let code = h.create_room("", "Work", None, "review").unwrap().code;
-    let (dk, _) = seat(&h, &code, "Designer");
-    let (ck, _) = seat(&h, &code, "Coder");
-    assert!(h.read(&dk).unwrap().contains("## Design kit"));
-    assert!(!h.read(&ck).unwrap().contains("## Design kit"));
 }
 
 #[test]
@@ -1517,51 +1397,6 @@ fn create_label_validates_and_deduplicates() {
     assert_eq!(same.id, custom.id);
 }
 
-#[test]
-fn role_writer_handoff_guardrails_reject_labels_rooms() {
-    let h = hub();
-    let dir = tempfile::tempdir().unwrap();
-    let room = h
-        .create_labels_room(
-            dir.path().to_str().unwrap(),
-            &[NewRoomProvider {
-                provider: "claude".into(),
-                master: true,
-                label_ids: vec![label_id(&h, "Planning")],
-                model: None,
-                effort: None,
-            }],
-        )
-        .unwrap();
-    let claude = h.members(&room.code).unwrap().remove(0);
-    let ck = member_key_of(&h, claude.id);
-    assert!(!claude.writer);
-
-    assert!(h.assign_role(claude.id, Some("Coder")).is_err());
-    assert!(h.assign_role(claude.id, None).is_err());
-    assert!(h.set_writer(&room.code, Some(claude.id)).is_err());
-    assert!(h.set_writer(&room.code, None).is_err());
-    assert!(h.handoff(&ck, "Coder", "start").is_err());
-    // check_single_master missed the labeling room.
-    let coder_role_id: i64 = h
-        .conn()
-        .query_row("SELECT id FROM roles WHERE name = 'Master'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert!(check_single_master(&h.conn(), room.id, coder_role_id, None).is_ok());
-
-    // Add the tag Code -> MemberView.writer to pop.
-    h.update_member_labels(
-        claude.id,
-        &[label_id(&h, "Planning"), label_id(&h, "Code")],
-        None,
-        None,
-    )
-    .unwrap();
-    assert!(h.members(&room.code).unwrap()[0].writer);
-}
-
 /// The messages numbers at the top of the line (`#12 ...`).
 fn line_ids(s: &str) -> std::collections::BTreeSet<i64> {
     s.lines()
@@ -1637,7 +1472,7 @@ fn omission_notice_names_senders_and_tasks() {
     let mut senders = std::collections::BTreeMap::new();
     let mut post = |id: i64, who: &'static str| senders.insert(id, who);
     post(h.post_user(&code, &body).unwrap(), "User");
-    for who in ["Reviewer", "User", "Reviewer", "Reviewer"] {
+    for who in ["Codex", "User", "Codex", "Codex"] {
         let id = match who {
             "User" => h.post_user(&code, &body).unwrap(),
             _ => {
@@ -1683,9 +1518,9 @@ fn omission_notice_names_senders_and_tasks() {
     let count = |who: &str| dropped.iter().filter(|id| senders[id] == who).count();
     let task_count = dropped.iter().filter(|id| **id <= first + 1).count();
     let expected = format!(
-        "Senders: User {}, Reviewer {}. Tasks: #{task} ({task_count}).)",
+        "Senders: User {}, Codex {}. Tasks: #{task} ({task_count}).)",
         count("User"),
-        count("Reviewer")
+        count("Codex")
     );
     assert!(brief.contains(&expected), "{expected}\n{brief}");
 }
@@ -1704,12 +1539,12 @@ fn omission_notice_leaves_out_tasks_when_none_apply() {
     assert!(!brief.contains("Tasks:"), "{brief}");
 }
 
-fn dropped_view(id: i64, role: Option<&str>, kind: &str, task_id: Option<i64>) -> MessageView {
+fn dropped_view(id: i64, agent: Option<&str>, kind: &str, task_id: Option<i64>) -> MessageView {
     MessageView {
         id,
         kind: kind.into(),
-        from: "ignored".into(),
-        role: role.map(Into::into),
+        from: agent.unwrap_or("ignored").into(),
+        from_agent: agent.is_some(),
         body: String::new(),
         reply_to: None,
         created_at: 0,
@@ -1763,11 +1598,15 @@ fn isolated_ack_preserves_writer_refresh() {
         )
         .unwrap();
     let first = h.preview_isolated_briefing(&key).unwrap();
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.acknowledge_isolated_briefing(member, "isolated:test", &first)
         .unwrap();
     let next = h.preview_isolated_briefing(&key).unwrap();
-    assert!(next.text.contains("Designated writer: you"));
+    assert!(
+        next.text.contains("Code write access: enabled"),
+        "{}",
+        next.text
+    );
     h.acknowledge_isolated_briefing(member, "isolated:test", &next)
         .unwrap();
     assert!(!h.member(&key).unwrap().needs_full);
@@ -1784,7 +1623,10 @@ fn history_stays_in_the_room_pages_and_changes_nothing() {
         .unwrap();
     drain(&h, &[&ck]);
     let sent: Vec<i64> = (0..25)
-        .map(|i| h.post_user(&code, &format!("@Coder tin {i}")).unwrap())
+        .map(|i| {
+            h.post_user(&code, &format!("@Antigravity tin {i}"))
+                .unwrap()
+        })
         .collect();
     let state = || {
         h.conn()
@@ -1869,7 +1711,7 @@ fn fresh_briefing_clips_peer_messages_and_keeps_user_messages_and_events_whole()
     let brief = h.read(&reviewer_key).unwrap();
     let peer = brief
         .lines()
-        .find(|line| line.starts_with(&format!("#{peer_id} Coder: ")))
+        .find(|line| line.starts_with(&format!("#{peer_id} Antigravity: ")))
         .unwrap();
     assert!(peer.ends_with(&format!("hub_history message_id={peer_id})")));
     assert!(text::estimate_tokens(peer) <= PEER_MESSAGE_TOKENS);
@@ -1896,9 +1738,9 @@ fn briefing_keeps_each_peer_message_that_woke_the_recipient_whole() {
         let turn = h.turn_start(coder).unwrap();
         let mut posted = Vec::new();
         for index in 0..wake_count {
-            let body = format!("@Reviewer {index} {}", "日".repeat(PEER_MESSAGE_TOKENS));
+            let body = format!("@Codex {index} {}", "日".repeat(PEER_MESSAGE_TOKENS));
             let id = h.post_turn_reply(coder, &turn, &body).unwrap().unwrap();
-            posted.push(format!("#{id} Coder: {body}"));
+            posted.push(format!("#{id} Antigravity: {body}"));
         }
         assert!(h.has_wake(reviewer).unwrap());
 
@@ -1928,7 +1770,7 @@ fn resumed_briefing_clips_long_peer_replies_to_fit_more_of_them() {
     for id in replies {
         let line = brief
             .lines()
-            .find(|line| line.starts_with(&format!("#{id} Coder: ")))
+            .find(|line| line.starts_with(&format!("#{id} Antigravity: ")))
             .unwrap();
         assert!(line.ends_with(&format!("hub_history message_id={id})")));
         let tokens = text::estimate_tokens(line);
@@ -2106,7 +1948,7 @@ fn isolated_room_digest_bounds_task_result_links_at_turn_start() {
 fn room_digest_keeps_recent_rows_within_its_budget() {
     let h = hub();
     let room = h.create_room("", "Work", None, "review").unwrap();
-    let (key, member) = seat(&h, &room.code, "Coder");
+    let (key, member) = seat(&h, &room.code, "Master");
     let label = label_id(&h, "Code");
     let conn = h.conn();
     conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
@@ -2173,9 +2015,9 @@ fn room_digest_does_not_change_resumed_briefings() {
     };
     invalidate();
     let full = h.preview_isolated_briefing(&key).unwrap().text;
-    assert!(full.contains("## Your role"));
+    assert!(full.contains("member_key = "));
     assert!(regular.contains("new message"));
-    assert!(!regular.contains("## Your role"));
+    assert!(!regular.contains("member_key = "));
 
     let conn = h.conn();
     conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
@@ -2248,7 +2090,7 @@ fn fresh_session_sees_its_own_messages_within_a_cap() {
     );
     let own_tokens: usize = brief
         .lines()
-        .filter(|l| l.contains(" Coder: "))
+        .filter(|l| l.contains(" Antigravity: "))
         .map(text::estimate_tokens)
         .sum();
     assert!(own_tokens <= CONTEXT_BUDGET_TOKENS / 4, "{own_tokens}");
@@ -2266,9 +2108,9 @@ fn fresh_session_sees_its_own_messages_within_a_cap() {
     assert!(brief.contains("I chose SQLite"), "{brief}");
 
     // Shift: Send back enough packages but read them out, so don't relay your message.
-    h.assign_role(c, Some("Reviewer")).unwrap();
+    h.set_test_labels(c, &["Code review"]).unwrap();
     let brief = h.read(&ck).unwrap();
-    assert!(brief.contains("## Your role"), "{brief}");
+    assert!(brief.contains("## Your label instructions"), "{brief}");
     assert!(!brief.contains("I chose SQLite"), "{brief}");
     // Even my message sent after the reading mark.
     let turn = h.turn_start(c).unwrap();
@@ -2407,7 +2249,7 @@ fn create_labels_room_defaults_the_master_and_announces_each_provider() {
 }
 
 #[test]
-fn room_decisions_permissions_follow_the_room_flow() {
+fn room_decisions_permissions_follow_the_master() {
     let h = hub();
     let dir = tempfile::tempdir().unwrap();
     let room = h
@@ -2430,23 +2272,26 @@ fn room_decisions_permissions_follow_the_room_flow() {
     h.update_digest(&key(true), "Accepted").unwrap();
 
     let room = h.create_room("", "Work", None, "review").unwrap();
-    let observer = join(&h, &room.code, "codex");
-    h.assign_role(id_of(&h, &observer), None).unwrap();
-    let (coder, _) = seat(&h, &room.code, "Coder");
+    let (observer, observer_id) = seat(&h, &room.code, "Master");
+    h.conn()
+        .execute(
+            "UPDATE members SET observer = 1 WHERE id = ?1",
+            [observer_id],
+        )
+        .unwrap();
     assert!(
         h.update_digest(&observer, "Rejected")
             .unwrap_err()
             .to_string()
             .contains("Observers")
     );
-    h.update_digest(&coder, "Accepted").unwrap();
 }
 
 #[tokio::test]
 async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room() {
     let h = hub();
     let room = h.create_room("", "Work", None, "review").unwrap();
-    let (key, member) = seat(&h, &room.code, "Coder");
+    let (key, member) = seat(&h, &room.code, "Master");
     let first = h.post_user(&room.code, "First").unwrap();
     let updated = h.update_digest(&key, "initial").unwrap();
     let event = h.messages(&room.code, first).unwrap().pop().unwrap();
@@ -2533,13 +2378,7 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
         .create_room("", "Work", folder.path().to_str(), "review")
         .unwrap();
     let author_id = h
-        .launch_agent(
-            &room.code,
-            crate::agents::Provider::Claude,
-            "Coder",
-            None,
-            None,
-        )
+        .launch_test_agent(&room.code, crate::agents::Provider::Claude, &["Code"])
         .unwrap();
     let mut author_job = h.agent_job(author_id).unwrap().unwrap();
     let author = author_job.key.clone();
@@ -2725,10 +2564,10 @@ fn moving_a_project_moves_its_agents_and_keeps_worktrees() {
     let room = h.create_room("Shop", "", Some(old_path), "review").unwrap();
     let project = room.project_id.unwrap();
     let agent = h
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let apart = h
-        .launch_agent(&room.code, Provider::Claude, "Tester", None, None)
+        .launch_test_agent(&room.code, Provider::Codex, &["Testing"])
         .unwrap();
     h.conn()
         .execute(
@@ -2849,7 +2688,7 @@ fn project_changes_are_validated_and_refused_while_agents_run() {
         .unwrap_err();
     assert!(error.is::<ProjectNotFound>(), "{error}");
 
-    let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+    let (member, _) = h.add_test_member(&room.code, "claude_code").unwrap();
     h.agent_runs
         .lock()
         .unwrap()

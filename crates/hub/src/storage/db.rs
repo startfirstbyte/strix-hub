@@ -1,4 +1,4 @@
-//! Open SQLite, create or migrate the schema, and seed the default roles and labels.
+//! Open SQLite, create or migrate the schema, and seed the default labels.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 40;
+pub(crate) const SCHEMA_VERSION: i64 = 41;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -276,6 +276,13 @@ const MIGRATIONS: &[Migration] = &[
         skip_if_column: Some(("skill_revision_files", "kind")),
         after: None,
     },
+    // v40 to v41: remove the roles room flow, its columns and the legacy tables nothing reads.
+    Migration {
+        version: 41,
+        sql: include_str!("../../../../db/migrations/041_remove_roles_flow.sql"),
+        skip_if_column: None,
+        after: None,
+    },
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -343,18 +350,15 @@ fn prepare(conn: Connection) -> Result<Connection> {
         conn.execute_batch(SCHEMA)
             .context("Could not create the schema")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        seed_roles(&conn)?;
         seed_labels(&conn)?;
     } else if (MIN_MIGRATABLE_VERSION..SCHEMA_VERSION).contains(&version) {
         run_migrations(&conn, version, SCHEMA_VERSION)?;
-        seed_roles(&conn)?;
         seed_labels(&conn)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
             "Database is at schema version {version}. This release requires {SCHEMA_VERSION} and has no migration from that version"
         );
     } else {
-        refresh_stock_role_instructions(&conn)?;
         seed_labels(&conn)?;
     }
     crate::agents::mark_interrupted_turns(&conn)?;

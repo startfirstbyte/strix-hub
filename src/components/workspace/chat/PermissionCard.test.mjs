@@ -17,7 +17,7 @@ before(async () => {
 after(() => server?.close());
 
 const request = {
-  id: 1, member_id: 1, from: "Claude", role: null, provider: "claude", tool_name: "Bash", command: "npm test",
+  id: 1, member_id: 1, from: "Claude", provider: "claude", tool_name: "Bash", command: "npm test",
   rule: "Bash(npm test)", agy_rule: null, rules: [], dangerous: false, in_turn: false, once_only: false,
   already_allowed: [], status: "pending", note: null, created_at: 1, decided_at: null,
 };

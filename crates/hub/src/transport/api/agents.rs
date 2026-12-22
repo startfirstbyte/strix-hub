@@ -28,15 +28,7 @@ pub(super) async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>
 }
 
 #[derive(Deserialize)]
-struct LaunchAgent {
-    provider: String,
-    role: String,
-    model: Option<String>,
-    effort: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct LaunchLabelsAgent {
+pub(super) struct LaunchAgent {
     provider: String,
     #[serde(default)]
     label_ids: Vec<i64>,
@@ -47,25 +39,16 @@ struct LaunchLabelsAgent {
 pub(super) async fn launch_agent(
     State(h): State<Arc<Hub>>,
     Path(code): Path<String>,
-    Json(v): Json<serde_json::Value>,
+    Json(a): Json<LaunchAgent>,
 ) -> ApiResult {
-    if v.get("label_ids").is_some_and(|l| !l.is_null())
-        || v.get("role").is_none_or(serde_json::Value::is_null)
-    {
-        let a: LaunchLabelsAgent = serde_json::from_value(v)?;
-        let p = crate::agents::Provider::parse(&a.provider)?;
-        let id = h.launch_labels_agent(
-            &code,
-            p,
-            &a.label_ids,
-            a.model.as_deref(),
-            a.effort.as_deref(),
-        )?;
-        return Ok(Json(json!({"id": id})));
-    }
-    let a: LaunchAgent = serde_json::from_value(v)?;
     let p = crate::agents::Provider::parse(&a.provider)?;
-    let id = h.launch_agent(&code, p, &a.role, a.model.as_deref(), a.effort.as_deref())?;
+    let id = h.launch_labels_agent(
+        &code,
+        p,
+        &a.label_ids,
+        a.model.as_deref(),
+        a.effort.as_deref(),
+    )?;
     Ok(Json(json!({"id": id})))
 }
 

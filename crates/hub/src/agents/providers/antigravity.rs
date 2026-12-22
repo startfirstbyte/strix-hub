@@ -315,7 +315,7 @@ mod tests {
             .create_room("", "Session", folder.path().to_str(), "auto")
             .unwrap();
         let id = hub
-            .launch_agent(&room.code, Provider::Antigravity, "Designer", None, None)
+            .launch_test_agent(&room.code, Provider::Antigravity, &["Design"])
             .unwrap();
         let job = hub.agent_job(id).unwrap().unwrap();
         (hub, job, folder)
@@ -508,10 +508,8 @@ mod tests {
             member_id: 1,
             room_id: 1,
             room_code: "abcd".into(),
-            flow: "roles".into(),
             key: "mk_123".into(),
             label: "Antigravity 1".into(),
-            role: "Designer".into(),
             labels: Vec::new(),
             is_master: false,
             provider: Provider::Antigravity,
@@ -580,7 +578,6 @@ mod tests {
                 .any(|a| a == "--dangerously-skip-permissions")
         );
 
-        job.flow = "labels".into();
         job.turn_access = Some(crate::agents::TurnAccess::Read);
         job.can_write = false;
         let read = build_command(&job, &eng).unwrap();
@@ -605,7 +602,6 @@ mod tests {
             );
         }
         job.turn_access = None;
-        job.flow = "roles".into();
         job.permission_mode = Some(RoomPermissionMode::Auto);
         for (writer, session) in [(true, None), (false, Some("conv-1".to_owned()))] {
             job.can_write = writer;

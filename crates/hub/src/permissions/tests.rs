@@ -16,12 +16,29 @@ fn hub() -> Hub {
     Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
 }
 
-fn join(h: &Hub, code: &str, app: &str, role: &str) -> (String, i64) {
-    let key = h.add_test_member(code, app, None).unwrap().1;
+fn join(h: &Hub, code: &str, app: &str, label: &str) -> (String, i64) {
+    let key = h.add_test_member(code, app).unwrap().1;
     let id = h.member(&key).unwrap().id;
-    h.assign_role(id, Some(role)).unwrap();
+    h.set_test_labels(id, &[label]).unwrap();
     h.read(&key).unwrap();
     (key, id)
+}
+
+/// Begin a chat turn the user woke: it may write, like the room's writer.
+fn begin_user_turn(h: &Hub, member: i64) {
+    let mut turn = h.turn_start(member).unwrap();
+    turn.woken_by_user = true;
+    h.begin_task_turn(member, &turn).unwrap();
+}
+
+/// Change what the member's running turn may write, like a task turn that lost its write access.
+fn set_turn_access(h: &Hub, member: i64, access: crate::agents::TurnAccess) {
+    h.active_turns
+        .lock()
+        .unwrap()
+        .get_mut(&member)
+        .unwrap()
+        .access = Some(access);
 }
 
 fn bash(cmd: &str) -> Denial {
@@ -42,8 +59,8 @@ fn setup() -> (Hub, String, i64, i64) {
             "review",
         )
         .unwrap();
-    let (_, a) = join(&h, &room.code, "claude_code", "Coder");
-    let (_, b) = join(&h, &room.code, "claude_code", "Reviewer");
+    let (_, a) = join(&h, &room.code, "claude_code", "Code");
+    let (_, b) = join(&h, &room.code, "claude_code", "Code");
     h.conn()
         .execute("UPDATE members SET launched_by_hub = 1", [])
         .unwrap();
@@ -601,7 +618,6 @@ fn duplicate_denials_are_merged() {
     let list = h.permission_requests(&code).unwrap();
     assert_eq!(list.len(), 3);
     assert_eq!(list[0].rule, "Bash(npx tsc:*)");
-    assert_eq!(list[0].role.as_deref(), Some("Coder"));
     assert_eq!(list[0].provider, "claude_code");
     assert!(list.windows(2).all(|w| w[0].id < w[1].id));
     assert_eq!(h.room_info(&code).unwrap().pending_permissions, 3);
@@ -700,7 +716,7 @@ fn allow_once_writes_rule_and_wakes_only_that_agent() {
         h.decide_permission(id, "invalid", None, None)
             .unwrap_err()
             .to_string(),
-        "Decision must be once, always, always_role, or deny"
+        "Decision must be once, always, or deny"
     );
 }
 
@@ -768,92 +784,10 @@ fn allow_always_saves_project_rule_and_user_can_edit_it() {
 }
 
 #[test]
-fn always_for_role_applies_only_to_agents_holding_that_role() {
-    let (h, code, a, b) = setup();
-    let (_, c) = join(&h, &code, "claude_code", "Coder");
-    let project = project_of(&h, a);
-    let id = h
-        .add_permission_requests(a, &[bash("git commit -m x")])
-        .unwrap()[0];
-    h.decide_permission(id, "always_role", None, None).unwrap();
-    assert_eq!(status_of(&h, id), "approved_always");
-    let rules = h.permission_rules(project).unwrap();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].role.as_deref(), Some("Coder"));
-    assert!(rules[0].role_id.is_some());
-    // Any coder can use it, not the reviewer.
-    for m in [a, c] {
-        assert_eq!(h.turn_rules(m).unwrap().len(), 1, "member {m}");
-    }
-    assert!(h.turn_rules(b).unwrap().is_empty());
-    // The messages is clear.
-    let said: String = h
-        .conn()
-        .query_row(
-            "SELECT m.body FROM messages m JOIN inbox i ON i.message_id = m.id WHERE i.member_id=?1 ORDER BY m.id DESC LIMIT 1",
-            [a],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(said.contains("for role Coder"), "{said}");
-    // The reviewer asks for the same rule card as usual.
-    let idb = h
-        .add_permission_requests(b, &[bash("git commit -m y")])
-        .unwrap()[0];
-    let cards = h.permission_requests(&code).unwrap();
-    let card = cards.iter().find(|p| p.id == idb).unwrap();
-    assert_eq!(card.rule, "Bash(git commit:*)");
-    // For the whole project: adding new lines, and the reviewer.
-    h.decide_permission(idb, "always", None, None).unwrap();
-    assert_eq!(h.permission_rules(project).unwrap().len(), 2);
-    assert!(!h.turn_rules(b).unwrap().is_empty());
-    // There's no line-up for the whole project.
-    let idc = h
-        .add_permission_requests(c, &[bash("git commit -m z")])
-        .unwrap()[0];
-    h.decide_permission(idc, "always_role", Some("Bash(git commit:*)"), None)
-        .unwrap();
-    assert_eq!(h.permission_rules(project).unwrap().len(), 2);
-    // A role turn loses the old rule in the next turn.
-    h.revoke_rule(h.permission_rules(project).unwrap()[1].id)
-        .unwrap();
-    h.assign_role(a, Some("Reviewer")).unwrap();
-    assert!(h.turn_rules(a).unwrap().is_empty());
-    assert_eq!(h.turn_rules(c).unwrap().len(), 1);
-}
-
-#[test]
-fn always_for_role_needs_claude_and_a_role() {
-    let (h, code, a, _b) = setup();
-    let (_, g) = join(&h, &code, "antigravity", "Coder");
-    let id = h.add_permission_requests(g, &[bash("npm test")]).unwrap()[0];
-    let e = h
-        .decide_permission(id, "always_role", None, None)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("Antigravity"), "{e}");
-    assert_eq!(status_of(&h, id), "pending");
-    h.assign_role(a, None).unwrap();
-    let id = h.add_permission_requests(a, &[bash("npm test")]).unwrap()[0];
-    let e = h
-        .decide_permission(id, "always_role", None, None)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("no role assigned"), "{e}");
-    assert_eq!(status_of(&h, id), "pending");
-    // The danger order is only allowed once.
-    let (_, d) = join(&h, &code, "claude_code", "Coder");
-    let id = h
-        .add_permission_requests(d, &[bash("rm -rf build")])
-        .unwrap()[0];
-    assert!(h.decide_permission(id, "always_role", None, None).is_err());
-}
-
-#[test]
 fn antigravity_issue_decisions_distinguish_denial_from_authorized_retry() {
     for decision in ["deny", "once"] {
         let (h, code, _, _) = setup();
-        let (key, member) = join(&h, &code, "antigravity", "Coder");
+        let (key, member) = join(&h, &code, "antigravity", "Code");
         let id = h
             .add_permission_requests(member, &[bash("gh issue create --body-file draft.md")])
             .unwrap()[0];
@@ -1520,7 +1454,7 @@ fn antigravity_approves_literal_markdown_in_github_reply_once() {
     let room = h
         .create_room("Agy", "Reply", Some("/tmp/agy"), "review")
         .unwrap();
-    let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
     let cmd = r#"/opt/homebrew/bin/gh api -X POST repos/example/demo/pulls/1/comments/2/replies -f body="Updated \`日本語\` in commit abc123""#;
     let id = h.add_permission_requests(agy, &[bash(cmd)]).unwrap()[0];
     let requests = h.permission_requests(&room.code).unwrap();
@@ -1544,8 +1478,8 @@ fn antigravity_rules_convert_and_dangerous_is_deny_only() {
     let room = h
         .create_room("Agy", "Test a request", Some("C:/code/agy"), "review")
         .unwrap();
-    let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
-    let (_, claude) = join(&h, &room.code, "claude_code", "Reviewer");
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
+    let (_, claude) = join(&h, &room.code, "claude_code", "Code");
     let rid = h
         .add_permission_requests(agy, &[bash("rm -rf dist")])
         .unwrap()[0];
@@ -1598,7 +1532,7 @@ fn preexisting_agy_rule_is_reported_and_shared_rule_not_unwritten() {
     let room = h
         .create_room("Agy", "Test a request", Some("C:/code/agy2"), "review")
         .unwrap();
-    let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
     let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
     h.decide_permission(id, "always", None, None).unwrap();
     let r = h.turn_rules(agy).unwrap().remove(0);
@@ -1627,7 +1561,7 @@ fn permission_mode_change_retires_only_this_rooms_once_rules() {
     let other = h
         .create_room("Other", "", Some("C:/code/perm"), "review")
         .unwrap();
-    let (_, c) = join(&h, &other.code, "claude_code", "Coder");
+    let (_, c) = join(&h, &other.code, "claude_code", "Code");
     h.conn()
         .execute("UPDATE members SET launched_by_hub=1 WHERE id=?1", [c])
         .unwrap();
@@ -1692,7 +1626,7 @@ fn written_once_agy_rules_lists_leftovers() {
     let room = h
         .create_room("Agy", "Test a request", Some("C:/code/agy3"), "review")
         .unwrap();
-    let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
     let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
     h.decide_permission(id, "once", None, None).unwrap();
     assert!(h.written_once_agy_rules().unwrap().is_empty());
@@ -1791,7 +1725,7 @@ fn room_without_project_cannot_store_rules() {
     let room = h
         .create_room("Empty", "Test a request", None, "review")
         .unwrap();
-    let (_, a) = join(&h, &room.code, "claude_code", "Coder");
+    let (_, a) = join(&h, &room.code, "claude_code", "Code");
     let id = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
     assert!(h.decide_permission(id, "once", None, None).is_err());
     h.decide_permission(id, "deny", None, None).unwrap();
@@ -1944,11 +1878,10 @@ fn claude_review_requires_complete_bounded_changes() {
 #[tokio::test]
 async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
     let (h, code, member, other) = setup();
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     h.begin_task_turn(other, &h.turn_start(other).unwrap())
         .unwrap();
     let input = json!({"command": "npm test"});
@@ -1978,13 +1911,12 @@ async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
 
 #[tokio::test]
 async fn manual_edit_approval_expires_with_its_waiter() {
-    let (h, code, member, other) = setup();
+    let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let key = key_of(&h, member);
     let input =
         json!({"file_path": "C:/code/perm/ui.txt", "old_string":"before", "new_string":"after"});
@@ -2030,10 +1962,10 @@ async fn manual_edit_approval_expires_with_its_waiter() {
             assert_eq!(status_of(&h, id), "expired");
             assert!(h.decide_permission(id, "once", None, None).is_err());
         } else {
-            h.set_writer(&code, Some(other)).unwrap();
+            set_turn_access(&h, member, crate::agents::TurnAccess::Read);
             assert!(h.decide_permission(id, "once", None, None).is_err());
             assert_eq!(status_of(&h, id), "pending");
-            h.set_writer(&code, Some(member)).unwrap();
+            set_turn_access(&h, member, crate::agents::TurnAccess::Write);
             h.decide_permission(id, "once", None, None).unwrap();
             assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
             assert_eq!(status_of(&h, id), "approved_once");
@@ -2052,7 +1984,7 @@ async fn manual_edit_approval_expires_with_its_waiter() {
 async fn switching_to_plan_preserves_the_running_manual_approval() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     let input =
         json!({"file_path": "C:/code/perm/ui.txt", "old_string":"before", "new_string":"after"});
     let saved = h
@@ -2067,8 +1999,7 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
     h.decide_permission(saved, "always", None, None).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
         .unwrap();
-    let manual = h.turn_start(member).unwrap();
-    h.begin_task_turn(member, &manual).unwrap();
+    begin_user_turn(&h, member);
 
     h.set_room_permission_mode(&code, RoomPermissionMode::AcceptEdits)
         .unwrap();
@@ -2091,8 +2022,7 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
     h.decide_permission(id, "once", None, None).unwrap();
     assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
 
-    let accept_edits = h.turn_start(member).unwrap();
-    h.begin_task_turn(member, &accept_edits).unwrap();
+    begin_user_turn(&h, member);
     assert_eq!(
         h.active_permission_mode(member),
         Some(RoomPermissionMode::AcceptEdits)
@@ -2304,7 +2234,7 @@ async fn failed_commit_keeps_the_waiter_for_the_next_decision() {
 
 #[test]
 fn commit_failure_preserves_the_waiter_and_defers_wake_until_fallback() {
-    for decision in ["deny", "once", "always", "always_role"] {
+    for decision in ["deny", "once", "always"] {
         let (h, _, member, _) = setup();
         let h = std::sync::Arc::new(h);
         let id = h
@@ -2387,13 +2317,7 @@ fn provider_edit_decision_expires_when_its_waiter_disconnects() {
     for decision in ["once", "deny"] {
         let (h, code, _, _) = setup();
         let member = h
-            .launch_agent(
-                &code,
-                crate::agents::Provider::Codex,
-                "Reviewer",
-                None,
-                None,
-            )
+            .launch_test_agent(&code, crate::agents::Provider::Codex, &["Code"])
             .unwrap();
         let (id, rx) = {
             let conn = h.conn();
@@ -2618,28 +2542,6 @@ async fn denial_decided_in_turn_is_not_reopened_after_the_turn() {
     assert_eq!(pending, 1);
 }
 
-#[tokio::test]
-async fn in_turn_check_honours_role_scoped_rules() {
-    let (h, code, a, b) = setup();
-    let h = std::sync::Arc::new(h);
-    let id = h
-        .add_permission_requests(a, &[bash("cargo build")])
-        .unwrap()[0];
-    h.decide_permission(id, "always_role", None, None).unwrap();
-    // The second coder is now, not a new card.
-    let (kc, _) = join(&h, &code, "claude_code", "Coder");
-    assert!(matches!(
-        ask(&h, &kc, "cargo build --release", 10).await.unwrap(),
-        PromptOutcome::Allow
-    ));
-    // The reviewer has to ask.
-    let kb = key_of(&h, b);
-    assert!(matches!(
-        ask(&h, &kb, "cargo build --release", 10).await.unwrap(),
-        PromptOutcome::Deny(_)
-    ));
-}
-
 #[test]
 fn strix_dir_paths() {
     let f = Some("C:/code/app");
@@ -2666,7 +2568,7 @@ async fn only_the_writer_edits_files() {
     let (ka, kb) = (key_of(&h, a), key_of(&h, b));
     let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
     let wait = std::time::Duration::from_millis(10);
-    h.set_writer(&code, Some(b)).unwrap();
+    h.set_test_writer(&code, Some(b)).unwrap();
     // Not the writer: Rejected project file repair promptly, with the writer's name attached; no card.
     match h
         .ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait)
@@ -2674,7 +2576,7 @@ async fn only_the_writer_edits_files() {
         .unwrap()
     {
         PromptOutcome::Deny(msg) => {
-            assert!(msg.contains("Only ") && msg.contains("@role"), "{msg}")
+            assert_eq!(msg, not_code_label_message())
         }
         o => panic!("{o:?}"),
     }
@@ -2700,7 +2602,7 @@ async fn only_the_writer_edits_files() {
         .request_permission(&ka, "Edit", "src/x.rs", None)
         .unwrap_err()
         .to_string();
-    assert!(e.contains("can edit project files"), "{e}");
+    assert_eq!(e, not_code_label_message());
     // Please file in .strix/ as with all other requests.
     assert!(
         h.request_permission(&ka, "Write", ".strix/canvas/A.html", None)
@@ -2726,7 +2628,7 @@ async fn only_the_writer_edits_files() {
         PromptOutcome::Deny(m) if m.contains("has not approved")
     ));
     // Leave a note: anyone can ask.
-    h.set_writer(&code, None).unwrap();
+    h.set_test_writer(&code, None).unwrap();
     assert_eq!(
         h.add_permission_requests(
             a,
@@ -2739,15 +2641,6 @@ async fn only_the_writer_edits_files() {
         .len(),
         1
     );
-    // Pack the context of the next lawsuit file.
-    h.set_writer(&code, Some(b)).unwrap();
-    let pack = h.read(&ka).unwrap();
-    assert!(pack.contains("Leave project files untouched"), "{pack}");
-    assert!(h.read(&kb).unwrap().contains("Designated writer: you"));
-    // The writer switches to observation only: leave the writer, the whole room is reported.
-    h.assign_role(b, None).unwrap();
-    assert!(h.read(&ka).unwrap().contains("Designated writer: none"));
-    assert!(h.set_writer(&code, Some(b)).is_err());
 }
 
 #[tokio::test]
@@ -2756,7 +2649,7 @@ async fn only_claude_agents_ask_in_turn() {
     let room = h
         .create_room("Q", "Test a request", Some("C:/code/q"), "review")
         .unwrap();
-    let (key, _) = join(&h, &room.code, "antigravity", "Coder");
+    let (key, _) = join(&h, &room.code, "antigravity", "Code");
     let r = h
         .ask_permission_in_turn(
             &key,
@@ -2835,51 +2728,26 @@ fn ensure_label(conn: &Connection, room_id: i64, name: &str, writes_code: i64) -
 }
 
 #[test]
-fn write_policy_handles_roles_and_labels_rooms() {
+fn write_policy_follows_the_code_label() {
     let (h, code, a, b) = setup();
     let rid = rid_of(&h, &code);
 
-    // The room behind the role, not picking a writer: both are fully recorded, not a review writer.
+    // Both members hold Code: both write, and both are review writers.
     {
         let conn = h.conn();
-        assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-        assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
-        assert!(!h.is_review_writer(&conn, rid, a).unwrap());
-        assert!(!h.is_review_writer(&conn, rid, b).unwrap());
-    }
-
-    // In a role-based room, only b can write. Agent a should mention the writer's role.
-    h.set_writer(&code, Some(b)).unwrap();
-    {
-        let conn = h.conn();
-        assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+        assert_eq!(h.write_policy(&conn, a).unwrap(), WritePolicy::Full);
+        assert_eq!(h.write_policy(&conn, b).unwrap(), WritePolicy::Full);
+        assert!(h.is_review_writer(&conn, rid, a).unwrap());
         assert!(h.is_review_writer(&conn, rid, b).unwrap());
-        match h.write_policy(&conn, rid, a).unwrap() {
-            WritePolicy::StrixOnly { reason } => {
-                assert!(
-                    reason.contains("Only ") && reason.contains("@role"),
-                    "{reason}"
-                );
-            }
-            other => panic!("Expected StrixOnly for agent a, got {other:?}"),
-        }
-        assert!(!h.is_review_writer(&conn, rid, a).unwrap());
     }
 
-    // Leave the notebook: return Full for both.
-    h.set_writer(&code, None).unwrap();
+    // Only the member that holds Code writes; the other one may only write under `.strix/`.
+    h.set_test_writer(&code, Some(b)).unwrap();
     {
         let conn = h.conn();
-        assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-        assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
-    }
-
-    // Room labeled: not yet labeled Code -> StrixOnly, notice not to mention `hub_handoff`.
-    {
-        let conn = h.conn();
-        conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
-            .unwrap();
-        match h.write_policy(&conn, rid, a).unwrap() {
+        assert_eq!(h.write_policy(&conn, b).unwrap(), WritePolicy::Full);
+        assert!(h.is_review_writer(&conn, rid, b).unwrap());
+        match h.write_policy(&conn, a).unwrap() {
             WritePolicy::StrixOnly { reason } => {
                 assert_eq!(reason, not_code_label_message());
                 assert!(!reason.contains("hub_handoff"), "{reason}");
@@ -2891,29 +2759,24 @@ fn write_policy_handles_roles_and_labels_rooms() {
             other => panic!("Expected StrixOnly without the Code label, got {other:?}"),
         }
         assert!(!h.is_review_writer(&conn, rid, a).unwrap());
+    }
 
-        // Label with no code authorization (`writes_code = 0`): still StrixOnly.
+    // A label with no code authorization (`writes_code = 0`) still leaves the member StrixOnly.
+    {
+        let conn = h.conn();
         let non_code_id = ensure_label(&conn, rid, "NonCodeTest", 0);
+        conn.execute("DELETE FROM member_labels WHERE member_id = ?1", [b])
+            .unwrap();
         conn.execute(
             "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
             params![b, non_code_id],
         )
         .unwrap();
         assert!(matches!(
-            h.write_policy(&conn, rid, b).unwrap(),
+            h.write_policy(&conn, b).unwrap(),
             WritePolicy::StrixOnly { .. }
         ));
         assert!(!h.is_review_writer(&conn, rid, b).unwrap());
-
-        // Label Code (`writes_code = 1`) for `a`: Full and `is_review_writer` = true in review mode.
-        let code_id = ensure_label(&conn, rid, "Code", 1);
-        conn.execute(
-            "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
-            params![a, code_id],
-        )
-        .unwrap();
-        assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-        assert!(h.is_review_writer(&conn, rid, a).unwrap());
 
         // Auto mode is not a review writer.
         conn.execute("UPDATE rooms SET mode = 'auto' WHERE id = ?1", [rid])
@@ -2926,22 +2789,13 @@ fn write_policy_handles_roles_and_labels_rooms() {
 async fn labels_room_enforces_code_label_on_edits() {
     let (h, code, a, b) = setup();
     let rid = rid_of(&h, &code);
-    {
-        let conn = h.conn();
-        conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
-            .unwrap();
-        conn.execute(
+    h.set_test_writer(&code, Some(b)).unwrap();
+    h.conn()
+        .execute(
             "UPDATE members SET folder = 'C:/code/perm' WHERE room_id = ?1",
             [rid],
         )
         .unwrap();
-        let code_id = ensure_label(&conn, rid, "Code", 1);
-        conn.execute(
-            "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
-            params![b, code_id],
-        )
-        .unwrap();
-    }
     let h = std::sync::Arc::new(h);
     let (ka, kb) = (key_of(&h, a), key_of(&h, b));
     let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
@@ -3232,11 +3086,10 @@ async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once
 #[tokio::test]
 async fn manual_edit_summary_error_denies_logs_once_and_marks_turn_denied() {
     let (h, code, member, _) = setup();
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let input = json!({"file_path": "C:/code/perm/private-208.rs"});
     let capture = DenialCapture::start();
     let outcome = h
@@ -3273,13 +3126,12 @@ async fn manual_edit_summary_error_denies_logs_once_and_marks_turn_denied() {
 
 #[tokio::test]
 async fn live_approval_rechecks_write_policy_after_user_allows() {
-    let (h, code, member, other) = setup();
+    let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
-    h.set_writer(&code, Some(member)).unwrap();
+    h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
         .unwrap();
-    h.begin_task_turn(member, &h.turn_start(member).unwrap())
-        .unwrap();
+    begin_user_turn(&h, member);
     let key = key_of(&h, member);
     let input = json!({
         "file_path": "C:/code/perm/private-208.txt",
@@ -3298,10 +3150,10 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
     let id = pending_card(&h, member).await;
     // Approve while member is writer, then revoke write access before the waiter resumes.
     h.decide_permission(id, "once", None, None).unwrap();
-    h.set_writer(&code, Some(other)).unwrap();
+    set_turn_access(&h, member, crate::agents::TurnAccess::Read);
     let outcome = waiter.await.unwrap();
     assert!(
-        matches!(outcome, PromptOutcome::Deny(ref msg) if msg.contains("Only ")),
+        matches!(outcome, PromptOutcome::Deny(ref msg) if *msg == not_code_label_message()),
         "{outcome:?}"
     );
     assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
@@ -3371,31 +3223,8 @@ fn add_requests_in_handles_empty_input_all_covered_compound_and_large_payload() 
 }
 
 #[test]
-fn permission_requests_caps_at_max_listed_in_ascending_order_and_scopes_role_rules() {
-    let (h, code, a, b) = setup();
-    // Create a role-scoped always rule for member `a` (Coder), not member `b` (Reviewer).
-    let seed = h.add_permission_requests(a, &[bash("git status")]).unwrap()[0];
-    h.decide_permission(seed, "always_role", None, None)
-        .unwrap();
-    h.conn()
-        .execute(
-            "UPDATE permission_rules SET created_at = created_at - 30",
-            [],
-        )
-        .unwrap();
-
-    let card_a = h
-        .add_permission_requests(a, &[bash("git status --short")])
-        .unwrap()[0];
-    let card_b = h
-        .add_permission_requests(b, &[bash("git status --short")])
-        .unwrap()[0];
-    let views = h.permission_requests(&code).unwrap();
-    let view_a = views.iter().find(|v| v.id == card_a).unwrap();
-    let view_b = views.iter().find(|v| v.id == card_b).unwrap();
-    assert_eq!(view_a.already_allowed, vec!["Bash(git status:*)"]);
-    assert!(view_b.already_allowed.is_empty());
-
+fn permission_requests_caps_at_max_listed_in_ascending_order() {
+    let (h, code, a, _) = setup();
     // Insert enough cards to exceed MAX_LISTED (200) and verify only the newest 200 return in ascending order.
     let extra = (0..205)
         .map(|i| bash(&format!("echo item-{i}")))

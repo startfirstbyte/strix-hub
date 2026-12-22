@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { roleColor, timeOf, type Attachment, type Message, type MessageSkill, type PermissionRequest, type PlanView } from "../../../lib/api";
+import { timeOf, type Attachment, type Message, type MessageSkill, type PermissionRequest, type PlanView } from "../../../lib/api";
 import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
@@ -78,8 +78,7 @@ const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOp
   return (
     <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} onOpenSkill={onOpenSkill} meta={<>
       <ProviderBadge name={m.from} />
-      <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
-      {m.role && <span>{m.from}</span>}
+      <b>{m.from}</b>
     </>}>
       <MessageAttachments items={atts} onOpen={onOpenFile} />
     </AgentMessage>

@@ -65,7 +65,7 @@ impl Hub {
         let conn = self.conn();
         let latest: Option<(i64, String, Option<i64>)> = conn
             .query_row(
-                "SELECT id, name, master_member_id FROM rooms WHERE flow = 'labels' ORDER BY id DESC LIMIT 1",
+                "SELECT id, name, master_member_id FROM rooms ORDER BY id DESC LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -192,8 +192,8 @@ impl Hub {
                 }
             };
             tx.execute(
-                "INSERT INTO rooms(id, code, project_id, name, goal, mode, flow, permission_mode, last_opened_at)
-                 VALUES (?1, ?2, ?3, 'New room', '', 'review', 'labels', 'auto', unixepoch())",
+                "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at)
+                 VALUES (?1, ?2, ?3, 'New room', '', 'review', 'auto', unixepoch())",
                 params![next_id(&tx, "rooms")?, code, project_id],
             )?;
             let rid = tx.last_insert_rowid();
@@ -218,15 +218,7 @@ impl Hub {
 
     pub(crate) fn set_master(&self, code: &str, member_id: i64) -> Result<()> {
         let conn = self.conn();
-        let (rid, flow): (i64, String) = conn
-            .query_row("SELECT id, flow FROM rooms WHERE code = ?1", [code], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?
-            .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
-        if flow != "labels" {
-            bail!("Assign the Master role in this role-based room");
-        }
+        let rid = room_id(&conn, code)?;
         let m = member_by_id(&conn, member_id)?;
         if m.room_id != rid || m.status == "removed" {
             bail!("The member is not in this room");
@@ -248,6 +240,49 @@ impl Hub {
         Ok(())
     }
 
+    /// Just for testing: replace the labels of a member with the built-in or custom labels named
+    /// in `labels`. Name `Code` to make the member the writer.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn set_test_labels(&self, member_id: i64, labels: &[&str]) -> Result<()> {
+        let label_ids = {
+            let conn = self.conn();
+            labels
+                .iter()
+                .map(|name| {
+                    conn.query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
+                        r.get(0)
+                    })
+                    .map_err(|e| anyhow!("Label {name}: {e}"))
+                })
+                .collect::<Result<Vec<i64>>>()?
+        };
+        self.update_member_labels(member_id, &label_ids, None, None)
+    }
+
+    /// Just for testing: make `writer` the only member that writes code (it gets `Code`, every
+    /// other member gets `Code review`), or with `None` give every member `Code`.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn set_test_writer(&self, code: &str, writer: Option<i64>) -> Result<()> {
+        let members: Vec<i64> = {
+            let conn = self.conn();
+            let rid = room_id(&conn, code)?;
+            conn.prepare("SELECT id FROM members WHERE room_id = ?1 AND status != 'removed'")?
+                .query_map([rid], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for id in members {
+            let label = if writer.is_some_and(|w| w != id) {
+                "Code review"
+            } else {
+                "Code"
+            };
+            self.set_test_labels(id, &[label])?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_member_labels(
         &self,
         member_id: i64,
@@ -259,9 +294,6 @@ impl Hub {
         let m = member_by_id(&conn, member_id)?;
         if m.status == "removed" {
             bail!("{} has left the room", m.label);
-        }
-        if m.flow != "labels" {
-            bail!("This room uses roles and does not support labels");
         }
         let provider = crate::agents::Provider::parse(&m.app)?;
         let (cur_model, cur_effort): (Option<String>, Option<String>) = conn.query_row(
@@ -434,8 +466,8 @@ fn insert_room_provider(
     let key = format!("mk_{}", random_code(10));
     let session = crate::agents::initial_cli_session(item.provider);
     conn.execute(
-        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
         params![next_id(conn, "members")?, rid, app, label, item.model, item.effort, folder, key, session],
     )?;
     let mid = conn.last_insert_rowid();

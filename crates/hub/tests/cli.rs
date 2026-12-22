@@ -42,12 +42,11 @@ fn help_usage_and_exit_codes() {
         ("show", true, "Unknown command"),
         ("serve --help", true, "Unknown command"),
         ("say r", true, "Unknown command"),
-        ("room new --name", false, "Missing value for --name"),
         ("room new x --folder", false, "Missing value for --folder"),
         (
             "allow 1 invalid",
             false,
-            "Usage: strix allow <id> [once|always|role] [--rule <rule>]",
+            "Usage: strix allow <id> [once|always] [--rule <rule>]",
         ),
         ("master r x", false, "invalid digit found in string"),
     ] {
@@ -127,13 +126,6 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
     let port = server.local_addr().unwrap().port().to_string();
     for (args, method, path, response, expected) in [
         (
-            "room new goal --auto --name Demo",
-            "POST",
-            "rooms",
-            r#"{"code":"r","name":"Demo"}"#,
-            "Created room r (Demo).\n",
-        ),
-        (
             "rooms",
             "GET",
             "rooms",
@@ -151,23 +143,10 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "show labels",
             "GET",
             "rooms/labels",
-            r#"{"room":{"name":"Demo","mode":"auto","flow":"labels"},"members":[
+            r#"{"room":{"name":"Demo","mode":"auto"},"members":[
                 {"id":1,"label":"Claude","status":"working","master":true,"labels":[{"name":"Code"},{"name":"Design"}]},
                 {"id":2,"label":"Codex","status":"custom","labels":[]}]}"#,
-            "Demo (auto, labels)\n  #1 Claude (Master)  labels: Code, Design  Working\n  #2 Codex  labels: none  custom\n",
-        ),
-        (
-            "show roles",
-            "GET",
-            "rooms/roles",
-            r#"{"room":{"name":"Demo","mode":"review","flow":"roles"},"members":[
-                {"id":1,"label":"Claude","status":"waiting","role":"Coder"},
-                {"id":2,"label":"Codex","asleep":true},
-                {"id":3,"label":"Agy","status":"offline","labels":[{"name":"Code"}]}],
-                "handoffs":[
-                {"id":4,"status":"proposed","to_role":"Tester","brief":"Run it"},
-                {"id":5,"status":"approved","from":"Coder","to_role":"Tester","brief":"Done"}]}"#,
-            "Demo (review)\n  #1 Claude  vai: Coder  Waiting\n  #2 Codex  vai: none  sleeping (you can close the window)\n  #3 Agy  labels: Code  Disconnected\n  Pending approval #4: ? assigned to Tester: Run it\n",
+            "Demo (auto)\n  #1 Claude (Master)  labels: Code, Design  Working\n  #2 Codex  labels: none  custom\n",
         ),
         ("tasks r", "GET", "rooms/r/tasks", "[]", "No plans yet\n"),
         (
@@ -193,11 +172,7 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
         ),
         ("label 2 none", "POST", "members/2/labels", "{}", "ok\n"),
         ("master r 2", "POST", "rooms/r/master", "{}", "ok\n"),
-        ("role 2 quan-sat", "POST", "members/2/role", "{}", "ok\n"),
         ("remove 2", "POST", "members/2/remove", "{}", "ok\n"),
-        ("writer r none", "POST", "rooms/r/writer", "{}", "ok\n"),
-        ("approve 1", "POST", "handoffs/1", "{}", "ok\n"),
-        ("decline 2", "POST", "handoffs/2", "{}", "ok\n"),
         (
             "perms r",
             "GET",
@@ -210,12 +185,10 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "GET",
             "rooms/pending/permissions",
             r#"[{"id":1,"status":"approved","command":"ls"},
-                {"id":2,"status":"pending","from":"Claude","role":"Coder","command":"a && b","rule":"A\nB"},
+                {"id":2,"status":"pending","from":"Claude","command":"a && b","rule":"A\nB"},
                 {"id":3,"status":"pending","command":"rm x","dangerous":true,"rule":"R"}]"#,
-            "#2 Claude (Coder): a && b\n    rule: A, B\n#3 ? (no role assigned): rm x  [UNSAFE: allow once only]\n    rule: R\n",
+            "#2 Claude: a && b\n    rule: A, B\n#3 ?: rm x  [UNSAFE: allow once only]\n    rule: R\n",
         ),
-        ("role 2 Coder", "POST", "members/2/role", "{}", "ok\n"),
-        ("writer r 2", "POST", "rooms/r/writer", "{}", "ok\n"),
         ("deny 2", "POST", "permissions/2", "{}", "ok\n"),
         (
             "env r",
@@ -225,14 +198,14 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "Folder: (none)\nGit status unavailable (not a repository or the first poll is pending)\nAgents: 0 online / 0\n",
         ),
         (
-            "allow 1 role --rule abc",
+            "allow 1 always --rule abc",
             "POST",
             "permissions/1",
             "{}",
             "ok\n",
         ),
         (
-            "allow 1 --rule a role --rule b",
+            "allow 1 --rule a always --rule b",
             "POST",
             "permissions/1",
             "{}",
@@ -277,24 +250,15 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
         let (line, body) = answer(&server, &mut child, args, response);
         assert_eq!(line, format!("{method} /api/{path} HTTP/1.1\r\n"), "{args}");
         let expected_body = match args {
-            "room new goal --auto --name Demo" => {
-                Some(serde_json::json!({"name":"Demo","mode":"auto","goal":"goal","folder":null}))
-            }
             "say r hello --there" => Some(serde_json::json!({"text":"hello --there"})),
-            "allow 1 role --rule abc" => {
-                Some(serde_json::json!({"decision":"always_role","rule":"abc"}))
+            "allow 1 always --rule abc" => {
+                Some(serde_json::json!({"decision":"always","rule":"abc"}))
             }
-            "allow 1 --rule a role --rule b" => {
+            "allow 1 --rule a always --rule b" => {
                 Some(serde_json::json!({"decision":"once","rule":"a"}))
             }
             "label 2 none" => Some(serde_json::json!({"label_ids":[]})),
             "master r 2" => Some(serde_json::json!({"member_id":2})),
-            "role 2 quan-sat" => Some(serde_json::json!({"role":null})),
-            "role 2 Coder" => Some(serde_json::json!({"role":"Coder"})),
-            "writer r none" => Some(serde_json::json!({"member_id":null})),
-            "writer r 2" => Some(serde_json::json!({"member_id":2})),
-            "approve 1" => Some(serde_json::json!({"approve":true})),
-            "decline 2" => Some(serde_json::json!({"approve":false})),
             "deny 1 no thanks" => Some(serde_json::json!({"decision":"deny","note":"no thanks"})),
             "deny 2" => Some(serde_json::json!({"decision":"deny","note":null})),
             "pr r 1" => Some(serde_json::json!({"pr":"1"})),
@@ -311,6 +275,59 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
         assert_eq!(out.stdout, expected.as_bytes(), "{args}");
         assert!(out.stderr.is_empty());
     }
+}
+
+#[test]
+fn room_new_reads_the_defaults_then_creates_the_room_and_posts_the_goal() {
+    let home = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port().to_string();
+    let mut child = cli(
+        home.path(),
+        &["room", "new", "Ship", "it", "--folder", "/work/shop"],
+    )
+    .env("STRIX_PORT", &port)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let defaults = r#"{"providers":[
+        {"provider":"claude","enabled":true,"master":true,"label_ids":[1]},
+        {"provider":"codex","enabled":false,"master":false,"label_ids":[]}]}"#;
+    let (line, _) = answer(&server, &mut child, "room new", defaults);
+    assert_eq!(line, "GET /api/room-defaults HTTP/1.1\r\n");
+    let (line, body) = answer(
+        &server,
+        &mut child,
+        "room new",
+        r#"{"code":"r","name":"New room"}"#,
+    );
+    assert_eq!(line, "POST /api/rooms HTTP/1.1\r\n");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "folder": "/work/shop",
+            "providers": [{"provider":"claude","enabled":true,"master":true,"label_ids":[1]}],
+        })
+    );
+    let (line, body) = answer(&server, &mut child, "room new", r#"{"id":3}"#);
+    assert_eq!(line, "POST /api/rooms/r/messages HTTP/1.1\r\n");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"text":"Ship it"})
+    );
+    let (line, _) = answer(
+        &server,
+        &mut child,
+        "room new",
+        r#"{"room":{"code":"r","name":"Ship it"}}"#,
+    );
+    assert_eq!(line, "GET /api/rooms/r HTTP/1.1\r\n");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    assert_eq!(out.stdout, b"Created room r (Ship it).\n");
+    assert!(out.stderr.is_empty());
 }
 
 #[test]

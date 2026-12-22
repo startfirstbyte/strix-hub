@@ -22,21 +22,18 @@ use tokio_util::sync::CancellationToken;
 const HELP: &str = "strix: a local meeting room for agents
 
   strix serve                       Run the Hub (default)
-  strix room new [<goal>] [--team] [--folder ...] [--name ...] [--auto]
+  strix room new [<goal>] [--folder ...]
   strix rooms                       List open rooms
-  strix show <code>                   Show members, labels or roles, and handoff proposals
+  strix show <code>                   Show members and labels
   strix tasks <code>                  Show plans and tasks in a label-based room
   strix log <code> [--follow]         Read the room transcript
-  strix say <code> <message>         Post to the room. Mention @role to wake only that role
+  strix say <code> <message>         Post to the room. Mention @agent to wake only that agent
   strix labels                      List available labels
   strix label <member ID> <labels>  Assign comma-separated labels or none
   strix master <code> <member ID>   Select the Master in a label-based room
-  strix role <member-id> <role>      Assign a role. Use quan-sat for observer mode
   strix remove <member ID>      Remove a member
-  strix writer <code> <id|none>       Choose the designated writer (none allows everyone to write)
-  strix approve|decline <id>        Decide a handoff proposal
   strix perms <code>                  List pending agent permission requests
-  strix allow <id> [once|always|role] [--rule <rule>]  Allow once by default. Use role to grant persistent access for that role
+  strix allow <id> [once|always] [--rule <rule>]  Allow once by default. Use always to grant persistent access to the project
   strix deny <id> [reason]           Deny a permission request
   strix env <code> [--refresh]        Show the room folder, Git branch, agents, and PRs
   strix pr <code> <PR number or URL>   Track a PR in the room
@@ -79,33 +76,16 @@ fn main() -> Result<()> {
                 json!({"member_id": member_id}),
             )
         }
-        Command::Role { id, role } => {
-            let role = (role != "quan-sat").then_some(role);
-            post(&format!("/members/{id}/role"), json!({"role": role}))
-        }
         Command::Remove { id } => {
             call::<serde::de::IgnoredAny>("POST", &format!("/members/{id}/remove"), None)?;
             println!("ok");
             Ok(())
         }
-        Command::Writer { code, id } => {
-            let member: Option<i64> = match id.as_str() {
-                "none" => None,
-                id => Some(id.parse()?),
-            };
-            post(
-                &format!("/rooms/{code}/writer"),
-                json!({"member_id": member}),
-            )
-        }
-        Command::Approve { id } => handoff(&id, true),
-        Command::Decline { id } => handoff(&id, false),
         Command::Perms { code } => perms(&code),
         Command::Allow { id, scope, rule } => {
             let scope = match scope {
                 Scope::Once => "once",
                 Scope::Always => "always",
-                Scope::Role => "always_role",
             };
             post(
                 &format!("/permissions/{id}"),
@@ -167,12 +147,7 @@ fn rooms() -> Result<()> {
 fn show(code: &str) -> Result<()> {
     let r: Details = call("GET", &format!("/rooms/{code}"), None)?;
     let room = r.room.unwrap_or_default();
-    let flow = room.flow.as_deref().unwrap_or("roles");
-    if flow == "labels" {
-        println!("{} ({}, {})", room.name, room.mode, flow);
-    } else {
-        println!("{} ({})", room.name, room.mode);
-    }
+    println!("{} ({})", room.name, room.mode);
     for m in r.members {
         let status = if m.asleep {
             "sleeping (you can close the window)"
@@ -181,36 +156,15 @@ fn show(code: &str) -> Result<()> {
         };
         let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
         let master_tag = if m.master { " (Master)" } else { "" };
-        if flow == "labels" || !label_names.is_empty() {
-            let labels_text = if label_names.is_empty() {
-                "none".to_string()
-            } else {
-                label_names.join(", ")
-            };
-            println!(
-                "  #{} {}{}  labels: {}  {}",
-                m.id, m.label, master_tag, labels_text, status
-            );
+        let labels_text = if label_names.is_empty() {
+            "none".to_string()
         } else {
-            println!(
-                "  #{} {}  vai: {}  {}",
-                m.id,
-                m.label,
-                m.role.as_deref().unwrap_or("none"),
-                status
-            );
-        }
-    }
-    for h in r.handoffs {
-        if h.status == "proposed" {
-            println!(
-                "  Pending approval #{}: {} assigned to {}: {}",
-                h.id,
-                h.from.as_deref().unwrap_or("?"),
-                h.to_role,
-                h.brief
-            );
-        }
+            label_names.join(", ")
+        };
+        println!(
+            "  #{} {}{}  labels: {}  {}",
+            m.id, m.label, master_tag, labels_text, status
+        );
     }
     Ok(())
 }
@@ -261,10 +215,9 @@ fn perms(code: &str) -> Result<()> {
         }
         n += 1;
         println!(
-            "#{} {} ({}): {}{}\n    rule: {}",
+            "#{} {}: {}{}\n    rule: {}",
             p.id,
             p.from.as_deref().unwrap_or("?"),
-            p.role.as_deref().unwrap_or("no role assigned"),
             p.command,
             if p.dangerous {
                 "  [UNSAFE: allow once only]"
@@ -301,10 +254,6 @@ fn canvas(code: &str) -> Result<()> {
         println!("{}: {}", p.name, boards.join(", "));
     }
     Ok(())
-}
-
-fn handoff(id: &str, approve: bool) -> Result<()> {
-    post(&format!("/handoffs/{id}"), json!({"approve":approve}))
 }
 
 fn print_env(e: &Environment) {
@@ -405,10 +354,9 @@ fn log(code: &str, follow: bool) -> Result<()> {
             None,
         )? {
             after = m.id;
-            let who = match (m.role.as_deref(), m.kind.as_str()) {
-                (Some(r), _) => format!("{r} ({})", m.from),
-                (None, "event") => "Hub".into(),
-                _ => m.from.to_string(),
+            let who = match m.kind.as_str() {
+                "event" => "Hub",
+                _ => m.from.as_str(),
             };
             println!("#{} {who}: {}", m.id, m.body);
         }
@@ -421,7 +369,6 @@ fn log(code: &str, follow: bool) -> Result<()> {
 
 fn status_vi(s: &str) -> &str {
     match s {
-        "waiting_role" => "Waiting for a role",
         "waiting" => "Waiting",
         "working" => "Working",
         "offline" => "Disconnected",
@@ -431,53 +378,37 @@ fn status_vi(s: &str) -> &str {
 
 fn room_new(args: RoomNewArgs) -> Result<()> {
     let goal = args.goal.join(" ");
-    if args.team {
-        let folder = match args.folder.flatten() {
-            Some(f) => f,
-            None => std::env::current_dir()
-                .map_err(|e| anyhow!("Could not resolve the current directory: {e}"))?
-                .to_string_lossy()
-                .into_owned(),
-        };
-        let defaults: Defaults = call("GET", "/room-defaults", None)?;
-        let providers: Vec<_> = defaults
-            .providers
-            .into_iter()
-            .filter(|p| p.enabled)
-            .collect();
-        let mut r: Room = call(
-            "POST",
-            "/rooms",
-            Some(json!({"folder": folder, "providers": providers})),
-        )?;
-        let goal = goal.trim();
-        if !goal.is_empty() {
-            let code = &r.code;
-            call::<serde::de::IgnoredAny>(
-                "POST",
-                &format!("/rooms/{code}/messages"),
-                Some(json!({"text": goal})),
-            )?;
-            let detail: Details = call("GET", &format!("/rooms/{code}"), None)?;
-            if let Some(room) = detail.room {
-                r = room;
-            }
-        }
-        println!("Created room {} ({}).", r.code, r.name);
-        return Ok(());
-    }
-
-    let mode = if args.auto { "auto" } else { "review" };
-    let r: Room = call(
+    let folder = match args.folder.flatten() {
+        Some(f) => f,
+        None => std::env::current_dir()
+            .map_err(|e| anyhow!("Could not resolve the current directory: {e}"))?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let defaults: Defaults = call("GET", "/room-defaults", None)?;
+    let providers: Vec<_> = defaults
+        .providers
+        .into_iter()
+        .filter(|p| p.enabled)
+        .collect();
+    let mut r: Room = call(
         "POST",
         "/rooms",
-        Some(json!({
-            "name": args.name.flatten().unwrap_or_default(),
-            "goal": goal,
-            "folder": args.folder.flatten(),
-            "mode": mode,
-        })),
+        Some(json!({"folder": folder, "providers": providers})),
     )?;
+    let goal = goal.trim();
+    if !goal.is_empty() {
+        let code = &r.code;
+        call::<serde::de::IgnoredAny>(
+            "POST",
+            &format!("/rooms/{code}/messages"),
+            Some(json!({"text": goal})),
+        )?;
+        let detail: Details = call("GET", &format!("/rooms/{code}"), None)?;
+        if let Some(room) = detail.room {
+            r = room;
+        }
+    }
     println!("Created room {} ({}).", r.code, r.name);
     Ok(())
 }
@@ -543,20 +474,16 @@ mod tests {
         Ok(args)
     }
     #[test]
-    fn parse_room_new_handles_team_and_roles_flags() {
+    fn parse_room_new_handles_folder_and_goal() {
         let a =
             parse_room_new(&["--team", "--folder", "/tmp/proj", "build", "a", "screen"]).unwrap();
-        assert!(a.team);
         assert_eq!(a.folder.flatten().as_deref(), Some("/tmp/proj"));
         assert_eq!(a.goal.join(" "), "build a screen");
 
-        let b = parse_room_new(&["build the API", "--name", "API", "--auto"]).unwrap();
-        assert!(!b.team);
-        assert!(b.auto);
-        assert_eq!(b.name.flatten().as_deref(), Some("API"));
+        let b = parse_room_new(&["build the API"]).unwrap();
         assert_eq!(b.goal.join(" "), "build the API");
 
-        assert!(parse_room_new(&["--team", "--folder"]).is_err());
+        assert!(parse_room_new(&["--folder"]).is_err());
     }
 
     #[test]

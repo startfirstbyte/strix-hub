@@ -260,7 +260,6 @@ fn apply_turn_decision(
                     "event",
                     &body,
                     None,
-                    "labels",
                     Some(ctx.task_id),
                 )?;
                 woken.extend(deliver_assignment(tx, ctx.room_id, msg_id, ctx.member_id)?);
@@ -296,12 +295,9 @@ fn apply_turn_decision(
         TaskTurnDecision::Ask { note } => {
             // `reply` I'm sure there's a decision to be made. `Ask`.
             let mentions = text::mentions(ctx.reply.unwrap_or_default());
-            let mentions_other_provider = room_members(tx, ctx.room_id)?.into_iter().any(|rm| {
-                rm.id != ctx.member_id
-                    && !rm.observer
-                    && rm.role.is_some()
-                    && mentioned(&mentions, &rm)
-            });
+            let mentions_other_provider = room_members(tx, ctx.room_id)?
+                .into_iter()
+                .any(|rm| rm.id != ctx.member_id && !rm.observer && mentioned(&mentions, &rm));
             apply(Event::Wait(
                 ask_waiting_on(mentions_other_provider),
                 note.as_deref(),
@@ -413,21 +409,16 @@ impl Hub {
             let updated_task =
                 crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
                     .remove(&member_id);
-            let member_meta: Option<(i64, String, String, String)> = conn
+            let member_meta: Option<(i64, String, String)> = conn
                 .query_row(
-                    "SELECT m.room_id, r.flow, m.label, m.status
-                     FROM members m JOIN rooms r ON r.id = m.room_id
-                     WHERE m.id = ?1",
+                    "SELECT room_id, label, status FROM members WHERE id = ?1",
                     [member_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((room_id, flow, member_label, member_status)) = member_meta else {
+            let Some((room_id, member_label, member_status)) = member_meta else {
                 return Ok(());
             };
-            if flow != "labels" {
-                return Ok(());
-            }
 
             let tx = conn.unchecked_transaction()?;
             if !stopped
@@ -538,8 +529,7 @@ impl Hub {
                     continue;
                 }
                 let body = format!("Resuming task #{tid} for @{mlabel} ({lname}): {title}");
-                let msg_id =
-                    insert_message(&tx, rid, None, "event", &body, None, "labels", Some(tid))?;
+                let msg_id = insert_message(&tx, rid, None, "event", &body, None, Some(tid))?;
                 for id in deliver_assignment(&tx, rid, msg_id, mid)? {
                     if !woken.contains(&id) {
                         woken.push(id);

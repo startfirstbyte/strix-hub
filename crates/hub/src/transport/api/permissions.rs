@@ -17,7 +17,7 @@ pub(super) async fn permissions(State(h): State<Arc<Hub>>, Path(code): Path<Stri
 
 #[derive(Deserialize)]
 pub(super) struct PermissionDecision {
-    /// Once, always, always_role or deny
+    /// Once, always or deny
     decision: String,
     /// User rule corrected; empty = use the proposed rule
     rule: Option<String>,

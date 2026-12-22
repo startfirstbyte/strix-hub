@@ -10,83 +10,8 @@ use serde_json::json;
 use super::ApiResult;
 use crate::hub::Hub;
 
-#[derive(Deserialize)]
-pub(super) struct Role {
-    /// role name; empty = Just observe
-    role: Option<String>,
-}
-
-pub(super) async fn assign_role(
-    State(h): State<Arc<Hub>>,
-    Path(id): Path<i64>,
-    Json(r): Json<Role>,
-) -> ApiResult {
-    h.assign_role(id, r.role.as_deref())?;
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-pub(super) struct Decision {
-    approve: bool,
-}
-
-pub(super) async fn decide_handoff(
-    State(h): State<Arc<Hub>>,
-    Path(id): Path<i64>,
-    Json(d): Json<Decision>,
-) -> ApiResult {
-    h.decide_handoff(id, d.approve)?;
-    Ok(Json(json!({"ok": true})))
-}
-
 pub(super) async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.remove_member(id)?;
-    Ok(Json(json!({"ok": true})))
-}
-
-pub(super) async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
-    Ok(Json(json!(h.roles()?)))
-}
-
-#[derive(Deserialize)]
-pub(super) struct NewRole {
-    name: String,
-    instructions: String,
-}
-
-pub(super) async fn create_role(State(h): State<Arc<Hub>>, Json(r): Json<NewRole>) -> ApiResult {
-    Ok(Json(
-        json!({"id": h.create_role(&r.name, &r.instructions)?}),
-    ))
-}
-
-pub(super) async fn role_library(State(h): State<Arc<Hub>>) -> ApiResult {
-    Ok(Json(json!(h.role_library()?)))
-}
-
-#[derive(Deserialize)]
-pub(super) struct FromLibrary {
-    id: String,
-}
-
-pub(super) async fn add_library_role(
-    State(h): State<Arc<Hub>>,
-    Json(r): Json<FromLibrary>,
-) -> ApiResult {
-    Ok(Json(json!({"id": h.add_library_role(&r.id)?})))
-}
-
-#[derive(Deserialize)]
-pub(super) struct RoleText {
-    instructions: String,
-}
-
-pub(super) async fn update_role(
-    State(h): State<Arc<Hub>>,
-    Path(id): Path<i64>,
-    Json(r): Json<RoleText>,
-) -> ApiResult {
-    h.update_role(id, &r.instructions)?;
     Ok(Json(json!({"ok": true})))
 }
 

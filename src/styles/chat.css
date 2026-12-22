@@ -8,8 +8,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 body.resizing * { cursor: col-resize !important; }
 body.resizing iframe { pointer-events: none !important; }
 .room-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; width: 100%; }
-.room-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.room-head.is-labels .room-crumb { max-width: min(52ch, calc(50% - 96px)); }
+.room-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; max-width: min(52ch, calc(50% - 96px)); }
 .room-crumb :is(.crumb-folder, .crumb-title, .crumb-sep) {
   font-size: 15px; font-weight: 400; color: var(--ink); line-height: 1.3;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -43,7 +42,7 @@ body.resizing iframe { pointer-events: none !important; }
 .me.with-table .bubble { width: 100%; }
 .them { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
-.meta b { font-weight: 600; }
+.meta b { font-weight: 600; color: var(--ink-2); }
 .them .meta { align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
 .prov-badge {
   width: 22px; height: 22px; border-radius: 6px; flex: none; display: inline-grid; place-items: center;
@@ -152,7 +151,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 /* The agent's turn progression: step card + tool line. position: relative to .sr not jumping out of the coil. */
 .act { position: relative; display: flex; flex-direction: column; gap: 2px; max-width: 68ch; min-width: 0; }
 .act-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
-.act-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.act-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; color: var(--ink-2); }
 .act-steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .act-step { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); }
 .act-step.is-in_progress { color: var(--ink); font-weight: 600; }
@@ -168,8 +167,9 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   font-size: 14px; color: var(--muted); text-align: left; white-space: nowrap;
 }
 .act-line:hover { background: var(--sunk); color: var(--ink); }
-/* detail only takes up the remaining space (base 0), so the tool name and role name are cut only when they don't fit themselves. */
+/* detail only takes up the remaining space (base 0), so the tool name and agent name are cut only when they don't fit themselves. */
 .act-who, .act-tool { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act-who { color: var(--ink-2); }
 .act-detail { flex: 1 1 0; max-width: max-content; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .act-time { flex: none; font-variant-numeric: tabular-nums; }
 .act-count { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }

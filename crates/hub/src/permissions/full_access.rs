@@ -102,31 +102,6 @@ impl Hub {
         }
     }
 
-    pub(crate) fn revoke_ineligible_full_access(
-        &self,
-        conn: &Connection,
-        room_id: i64,
-    ) -> Result<()> {
-        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
-        let Some(grant) = grants.get_mut(&room_id) else {
-            return Ok(());
-        };
-        let eligible = eligible_writers(conn, room_id)?;
-        if eligible.is_empty() {
-            grants.remove(&room_id);
-            return Ok(());
-        }
-        grant.turns.retain(|member_id, turn| {
-            if eligible.contains(member_id) {
-                true
-            } else {
-                turn.cancel();
-                false
-            }
-        });
-        Ok(())
-    }
-
     /// Job and mode changes are serialized on the database lock held by the caller.
     pub(crate) fn begin_full_access_turn(
         &self,
@@ -184,7 +159,6 @@ fn eligible_writers(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
          WHERE r.id = ?1 AND r.status = 'open'
            AND m.launched_by_hub = 1 AND m.observer = 0 AND m.status <> 'removed'
            AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
-           AND (r.flow = 'labels' OR r.writer_member_id IS NULL OR r.writer_member_id = m.id)
          ORDER BY m.id",
     )?;
     Ok(stmt

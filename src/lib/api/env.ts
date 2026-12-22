@@ -20,7 +20,6 @@ export interface Pr {
 export interface EnvMember {
   id: number;
   label: string;
-  role: string | null;
   status: string;
   folder: string | null;
   branch: string | null;

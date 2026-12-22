@@ -954,7 +954,7 @@ mod tests {
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         let id = hub
-            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
         let key = hub.agent_job(id).unwrap().unwrap().key;
         let view = || hub.members(&room.code).unwrap().remove(0);
@@ -1017,7 +1017,7 @@ mod tests {
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         let id = hub
-            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
         let key = hub.agent_job(id).unwrap().unwrap().key;
         assert!(hub.snapshot_activity(id).is_none());

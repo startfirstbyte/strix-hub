@@ -496,9 +496,7 @@ fn agents_are_offered_only_skills_that_are_on_in_list_order() {
 
 fn member_key(hub: &Hub) -> String {
     let room = hub.create_room("", "Skills", None, "review").unwrap();
-    hub.add_test_member(&room.code, "claude_code", None)
-        .unwrap()
-        .1
+    hub.add_test_member(&room.code, "claude_code").unwrap().1
 }
 
 #[test]
@@ -764,11 +762,11 @@ fn skill_count(hub: &Hub) -> i64 {
         .unwrap()
 }
 
-/// A member that holds a role in a new room: the member id and key.
+/// A member that holds a label in a new room: the member id and key.
 fn proposer(hub: &Hub) -> (i64, String) {
     let code = hub.create_room("", "Work", None, "review").unwrap().code;
-    let (id, key) = hub.add_test_member(&code, "claude_code", None).unwrap();
-    hub.assign_role(id, Some("Coder")).unwrap();
+    let (id, key) = hub.add_test_member(&code, "claude_code").unwrap();
+    hub.set_test_labels(id, &["Code"]).unwrap();
     (id, key)
 }
 
@@ -829,7 +827,9 @@ fn a_proposal_needs_when_to_use_and_writes_nothing_when_invalid() {
 fn observers_cannot_propose_skills() {
     let hub = hub();
     let (id, key) = proposer(&hub);
-    hub.assign_role(id, None).unwrap();
+    hub.conn()
+        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [id])
+        .unwrap();
     let before = skill_count(&hub);
     let error = hub
         .propose_skill(&key, &described("Triage", "When triaging.", "Ask first."))

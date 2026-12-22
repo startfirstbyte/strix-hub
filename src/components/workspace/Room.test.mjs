@@ -39,8 +39,8 @@ test("permission mode preserves drafts on failure and confirms a successful retr
       assert.equal(command, "api");
       if (path === "/rooms/demo" || path === "/rooms/other") {
         return Promise.resolve({
-          room: { name: "Demo", folder: null, flow: "roles", permission_mode: path === "/rooms/demo" ? demoMode : "manual" },
-          members: [], handoffs: [], permission_mode_limits: {},
+          room: { name: "Demo", folder: null, permission_mode: path === "/rooms/demo" ? demoMode : "manual" },
+          members: [], permission_mode_limits: {},
         });
       }
       if (method === "POST") {
@@ -80,7 +80,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
   const menu = () => document.querySelector('[aria-haspopup="menu"]');
   const send = () => document.querySelector('[aria-label="Send"]');
   const openRoom = (code) => act(async () => root.render(createElement(QueryClientProvider, { client },
-    createElement(Room, { code, key: code, onOpenRoles() {} }),
+    createElement(Room, { code, key: code }),
   )));
   try {
     await openRoom("demo");
@@ -169,8 +169,8 @@ test("Room portals controls into the shared header and resets expanded Canvas on
       assert.equal(command, "api");
       if (path === "/rooms/demo") {
         return Promise.resolve({
-          room: { name: "Demo", folder: "project", flow: "roles", permission_mode: "auto" },
-          members: [], handoffs: [], permission_mode_limits: {},
+          room: { name: "Demo", folder: "project", permission_mode: "auto" },
+          members: [], permission_mode_limits: {},
         });
       }
       if (path === "/rooms/demo/canvas") {
@@ -198,7 +198,7 @@ test("Room portals controls into the shared header and resets expanded Canvas on
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "demo", header, onOpenRoles() {} }),
+      createElement(Room, { code: "demo", header }),
     )));
     assert.ok(header.querySelector(".room-head"));
     assert.equal(rootEl.querySelector(".room-head"), null);
@@ -279,9 +279,9 @@ test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from t
   }
   const login = ".strix/canvas/Flow/Login.html";
   const messages = [
-    { id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: `Please review ${login}` },
+    { id: 1, from: "You", kind: "chat", created_at: 1, body: `Please review ${login}` },
     {
-      id: 2, from: "Codex", kind: "chat", role: null, created_at: 2,
+      id: 2, from: "Codex", kind: "chat", created_at: 2,
       body: `Done: \`${login}\` and [the other one](.strix/canvas/Flow/Other.html).`,
     },
   ];
@@ -292,8 +292,8 @@ test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from t
       assert.equal(command, "api");
       if (path === "/rooms/demo") {
         return Promise.resolve({
-          room: { name: "Demo", folder: "C:\\proj", flow: "roles", permission_mode: "auto" },
-          members: [], handoffs: [], permission_mode_limits: {},
+          room: { name: "Demo", folder: "C:\\proj", permission_mode: "auto" },
+          members: [], permission_mode_limits: {},
         });
       }
       if (path === "/rooms/demo/canvas") {
@@ -333,7 +333,7 @@ test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from t
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "demo", header, onOpenRoles() {} }),
+      createElement(Room, { code: "demo", header }),
     )));
     assert.equal(rootEl.querySelector(".canvas"), null);
     const user = rootEl.querySelector(".me .msg-body");
@@ -366,7 +366,7 @@ test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from t
   }
 });
 
-test("Labels room renders compact breadcrumb header and the provider menu", async (t) => {
+test("Room renders compact breadcrumb header and the provider menu", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -401,12 +401,12 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", role: null, status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
       launched: true, model: "gpt-5.4", effort: "high", wake_error: null, writer: true,
       asleep: false, master: true, labels: [labels[0], labels[1]],
     },
     {
-      id: 11, label: "Antigravity", app: "antigravity", role: null, status: "offline", observer: false,
+      id: 11, label: "Antigravity", app: "antigravity", status: "offline", observer: false,
       launched: true, model: "gemini-4-neon-high", effort: null, wake_error: null, writer: false,
       asleep: false, master: false, labels: [labels[2]],
     },
@@ -421,11 +421,11 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
         return Promise.resolve({
           room: {
             id: 1, code: "lab", name: "Compact room header", goal: "", mode: "review",
-            permission_mode: "manual", flow: "labels", project: "strix", folder: "/repo/strix",
+            permission_mode: "manual", project: "strix", folder: "/repo/strix",
             pending_permissions: 0, project_id: 1, pinned: false,
           },
           members,
-          handoffs: [],
+          
           permission_mode_limits: {},
         });
       }
@@ -471,7 +471,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
           id: 12,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          role: null, status: "waiting", observer: false, launched: true,
+          status: "waiting", observer: false, launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
           asleep: false, master: false,
           labels: labels.filter((l) => body.label_ids.includes(l.id)),
@@ -509,7 +509,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "lab", header, onOpenRoles() {}, onOpenConnections() {} }),
+      createElement(Room, { code: "lab", header, onOpenConnections() {} }),
     )));
 
     // Compact breadcrumb header & no separate provider strip/grid.
@@ -678,7 +678,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", role: null, status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
       launched: true, model: "gpt-5.1-codex-max", effort: "high", wake_error: null, writer: true,
       asleep: false, master: true, labels: [labels[0], labels[1]],
     },
@@ -692,11 +692,11 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
         return Promise.resolve({
           room: {
             id: 1, code: "lab", name: "Regression room", goal: "", mode: "review",
-            permission_mode: "manual", flow: "labels", project: "strix", folder: "/repo/strix",
+            permission_mode: "manual", project: "strix", folder: "/repo/strix",
             pending_permissions: 0, project_id: 1, pinned: false,
           },
           members,
-          handoffs: [],
+          
           permission_mode_limits: {},
         });
       }
@@ -713,7 +713,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
           id: ++nextId,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          role: null, status: "waiting", observer: false, launched: true,
+          status: "waiting", observer: false, launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
           asleep: false, master: false, labels: [],
         };
@@ -751,7 +751,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "lab", header, onOpenRoles() {}, onOpenConnections() {} }),
+      createElement(Room, { code: "lab", header, onOpenConnections() {} }),
     )));
 
     const trigger = () => header.querySelector(".header-providers .prov-stack");
@@ -876,15 +876,15 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
       assert.equal(command, "api");
       if (path === "/rooms/demo") {
         return Promise.resolve({
-          room: { name: "Demo", folder: "/repo/strix", flow: "roles", permission_mode: mode },
+          room: { name: "Demo", folder: "/repo/strix", permission_mode: mode },
           base_permission_mode: "auto",
           full_access_session: fullAccessSession,
           full_access_eligible_member_ids: [7, 8],
           members: [
-            { id: 7, label: "Codex", app: "codex", role: "Coder", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
-            { id: 8, label: "Claude", app: "claude_code", role: "Coder", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: false, labels: [] },
+            { id: 7, label: "Codex", app: "codex", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
+            { id: 8, label: "Claude", app: "claude_code", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: false, labels: [] },
           ],
-          handoffs: [],
+          
           permission_mode_limits: {},
         });
       }
@@ -932,7 +932,7 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "demo", key: "demo", onOpenRoles() {} }),
+      createElement(Room, { code: "demo", key: "demo" }),
     )));
     await clickFullAccessAndConfirm();
     assert.match(document.querySelector('[role="alert"]').textContent, /Full access unavailable/);

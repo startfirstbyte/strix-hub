@@ -8,7 +8,7 @@ status: stable
 
 # Screen Transition
 
-Changing between top-level screens (Lobby, room, Connections, Roles) or between two rooms animates the `.main` area. The sidebar and header stay still.
+Changing between top-level screens (Lobby, room, Connections, Skills) or between two rooms animates the `.main` area. The sidebar and header stay still.
 
 ## Behavior
 

@@ -39,8 +39,6 @@ pub(super) struct CanvasComment {
     file: String,
     selector: Option<String>,
     text: String,
-    /// Comment receiving role; default Designer
-    role: Option<String>,
 }
 
 pub(super) async fn canvas_comment(
@@ -48,13 +46,6 @@ pub(super) async fn canvas_comment(
     Path(code): Path<String>,
     Json(c): Json<CanvasComment>,
 ) -> ApiResult {
-    let id = h.canvas_comment(
-        &code,
-        &c.page,
-        &c.file,
-        c.selector.as_deref(),
-        &c.text,
-        c.role.as_deref(),
-    )?;
+    let id = h.canvas_comment(&code, &c.page, &c.file, c.selector.as_deref(), &c.text)?;
     Ok(Json(json!({"id": id})))
 }

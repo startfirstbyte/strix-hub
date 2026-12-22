@@ -417,9 +417,6 @@ impl Hub {
         if m.observer {
             bail!("Observers cannot send files to the room");
         }
-        if m.role_name.is_none() {
-            bail!("You have no role yet. The Hub will wake you when the user assigns one.");
-        }
         let Some(project) = self.project_folder(m.room_id)? else {
             bail!("The room has no project folder");
         };
@@ -698,7 +695,7 @@ impl Hub {
         read_canvas(&f, page, file)
     }
 
-    /// User comment on canvas: message to `@vai`, accompanied by location.
+    /// User comment on canvas: a message to the agent that owns the design, with its location.
     pub fn canvas_comment(
         &self,
         code: &str,
@@ -706,7 +703,6 @@ impl Hub {
         file: &str,
         selector: Option<&str>,
         comment: &str,
-        role: Option<&str>,
     ) -> Result<i64> {
         if !safe_segment(page) || !safe_segment(file) {
             bail!("Invalid canvas page or filename");
@@ -715,20 +711,17 @@ impl Hub {
         if comment.is_empty() {
             bail!("Comment is empty");
         }
-        let (rid, flow, master_member_id): (i64, String, Option<i64>) = {
+        let (rid, master_member_id): (i64, Option<i64>) = {
             let conn = self.conn();
             conn.query_row(
-                "SELECT id, flow, master_member_id FROM rooms WHERE code = ?1",
+                "SELECT id, master_member_id FROM rooms WHERE code = ?1",
                 [code],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("Room {code} does not exist"))?
         };
-        let explicit_role = role.map(str::trim).filter(|r| !r.is_empty());
-        let target: String = if let Some(r) = explicit_role {
-            r.to_string()
-        } else if flow == "labels" {
+        let target: Option<String> = {
             let conn = self.conn();
             let members: Vec<(i64, String)> = conn
                 .prepare(
@@ -754,18 +747,16 @@ impl Hub {
                 }
             }
             if let Some(label) = design_member {
-                label
+                Some(label)
             } else if let Some(master_id) = master_member_id
                 && let Some((_, master_label)) = members.iter().find(|(mid, _)| *mid == master_id)
             {
-                master_label.clone()
+                Some(master_label.clone())
             } else if members.len() == 1 {
-                members[0].1.clone()
+                Some(members[0].1.clone())
             } else {
-                DEFAULT_CANVAS_ROLE.to_string()
+                None
             }
-        } else {
-            DEFAULT_CANVAS_ROLE.to_string()
         };
         let dir = match self.project_folder(rid)? {
             Some(f) => canvas_dir_name(&f),
@@ -775,10 +766,10 @@ impl Hub {
             Some(s) => format!("{dir}/{page}/{file}, {s}"),
             None => format!("{dir}/{page}/{file}"),
         };
-        self.post_user(
-            code,
-            &format!("@{} [{place}] {comment}", target.replace(' ', "")),
-        )
+        let mention = target
+            .map(|label| format!("@{} ", label.replace(' ', "")))
+            .unwrap_or_default();
+        self.post_user(code, &format!("{mention}[{place}] {comment}"))
     }
 }
 

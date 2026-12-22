@@ -2,7 +2,6 @@ import { call, enc } from "./client.ts";
 import type { Member } from "./members.ts";
 import type { PermissionModeMessages, RoomPermissionMode } from "./permissions.ts";
 import type { Provider } from "./providers.ts";
-import type { Handoff } from "./tasks.ts";
 
 export type Mode = "review" | "auto";
 
@@ -13,7 +12,6 @@ export interface RoomInfo {
   goal: string;
   mode: Mode;
   permission_mode: RoomPermissionMode | null;
-  flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
   /** The project folder no longer exists on disk. Rooms without a folder report false. */
@@ -48,7 +46,6 @@ export interface RoomDetail {
   full_access_session?: boolean;
   full_access_eligible_member_ids?: number[];
   members: Member[];
-  handoffs: Handoff[];
   permission_mode_limits: PermissionModeMessages;
   memory_pause?: MemoryPause | null;
   queued?: QueuedRequest[];
@@ -110,8 +107,6 @@ export interface RoomUsage {
 
 export const roomsApi = {
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
-  createRoom: (goal: string, folder: string | null, mode: Mode) =>
-    call<RoomInfo>("POST", "/rooms", { goal, folder, mode }),
   roomDefaults: () => call<RoomDefaults>("GET", "/room-defaults"),
   createLabelsRoom: (folder: string, providers: NewRoomProvider[]) =>
     call<RoomInfo>("POST", "/rooms", { folder, providers }),

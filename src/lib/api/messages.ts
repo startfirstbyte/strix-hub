@@ -14,7 +14,6 @@ export interface Message {
   id: number;
   kind: "chat" | "event" | "handoff";
   from: string;
-  role: string | null;
   body: string;
   reply_to: number | null;
   created_at: number;

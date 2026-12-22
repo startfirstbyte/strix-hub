@@ -7,7 +7,6 @@ pub(crate) struct Room {
     pub(crate) name: String,
     pub(crate) project: Option<String>,
     pub(crate) mode: String,
-    pub(crate) flow: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -15,7 +14,6 @@ pub(crate) struct Room {
 pub(crate) struct Details {
     pub(crate) room: Option<Room>,
     pub(crate) members: Vec<Member>,
-    pub(crate) handoffs: Vec<Handoff>,
 }
 
 #[derive(Default, Deserialize)]
@@ -27,18 +25,7 @@ pub(crate) struct Member {
     pub(crate) status: String,
     pub(crate) labels: Vec<Label>,
     pub(crate) master: bool,
-    pub(crate) role: Option<String>,
     pub(crate) branch: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct Handoff {
-    pub(crate) status: String,
-    pub(crate) id: i64,
-    pub(crate) from: Option<String>,
-    pub(crate) to_role: String,
-    pub(crate) brief: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -62,7 +49,6 @@ pub(crate) struct Permission {
     pub(crate) status: String,
     pub(crate) id: i64,
     pub(crate) from: Option<String>,
-    pub(crate) role: Option<String>,
     pub(crate) command: String,
     pub(crate) dangerous: bool,
     pub(crate) rule: String,
@@ -142,7 +128,6 @@ pub(crate) struct PullRequest {
 #[serde(default)]
 pub(crate) struct Message {
     pub(crate) id: i64,
-    pub(crate) role: Option<String>,
     pub(crate) kind: String,
     pub(crate) from: String,
     pub(crate) body: String,

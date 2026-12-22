@@ -25,7 +25,7 @@ mod usage;
 
 pub(crate) use briefing::*;
 pub(crate) use members::{
-    RoomMember, check_single_master, find_member, member_by_id, remove_window_members, room_members,
+    RoomMember, find_member, member_by_id, remove_window_members, room_members,
 };
 pub(crate) use messages::*;
 pub(crate) use projects::ProjectChange;
@@ -55,11 +55,6 @@ pub(crate) const MAX_MESSAGE_TOKENS: usize = 1500;
 /// Strix posts the turn's final reply and truncates it at this limit. Keep it below
 /// [`CONTEXT_BUDGET_TOKENS`] so another agent can receive the message.
 pub(crate) const MAX_REPLY_TOKENS: usize = 6000;
-/// `roles.template_id` of the Master role: the user-talking tip, one person per room.
-pub(crate) const MASTER_TEMPLATE: &str = "master";
-/// Open the first round of the handover event.
-const HANDOFF_EVENT_PREFIX: &str = "Assigned work to @";
-const LEGACY_HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
 /// Fallback and minimum message budget for a fresh session.
 pub(crate) const CONTEXT_BUDGET_TOKENS: usize = 32_000;
 /// Fallback and minimum message budget for a resumed session.
@@ -168,13 +163,10 @@ pub(crate) struct Member {
     pub(crate) room_id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
-    pub(crate) role_id: Option<i64>,
-    pub(crate) role_name: Option<String>,
     pub(crate) observer: bool,
     pub(crate) read_upto: Option<i64>,
     pub(crate) key: String,
     pub(crate) status: String,
-    pub(crate) flow: String,
     pub(crate) is_master: bool,
     pub(crate) session_context_window: Option<i64>,
     /// You need to get the full context packet at the next reading (column `summary_seen_version` = -1).
@@ -237,7 +229,6 @@ pub struct RoomInfo {
     pub(crate) goal: String,
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
-    pub(crate) flow: String,
     pub(crate) project: Option<String>,
     /// Project number (to get the project permission rule); None if the room does not have a directory yet.
     pub(crate) project_id: Option<i64>,
@@ -253,7 +244,7 @@ pub struct RoomInfo {
 impl RoomInfo {
     fn select_sql() -> String {
         format!(
-            "SELECT r.id, r.code, r.name, r.goal, r.mode, r.flow,
+            "SELECT r.id, r.code, r.name, r.goal, r.mode,
                     p.name, p.folder, r.project_id, r.pinned,
                     (SELECT count(*) FROM permission_requests
                      WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode
@@ -262,7 +253,7 @@ impl RoomInfo {
     }
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let folder: Option<String> = row.get(7)?;
+        let folder: Option<String> = row.get(6)?;
         Ok(Self {
             folder_missing: folder.as_deref().is_some_and(|f| !Path::new(f).is_dir()),
             id: row.get(0)?,
@@ -270,13 +261,12 @@ impl RoomInfo {
             name: row.get(2)?,
             goal: row.get(3)?,
             mode: row.get(4)?,
-            flow: row.get(5)?,
-            project: row.get(6)?,
+            project: row.get(5)?,
             folder,
-            project_id: row.get(8)?,
-            pinned: row.get(9)?,
-            pending_permissions: row.get(10)?,
-            permission_mode: row.get(11)?,
+            project_id: row.get(7)?,
+            pinned: row.get(8)?,
+            pending_permissions: row.get(9)?,
+            permission_mode: row.get(10)?,
         })
     }
 }
@@ -286,7 +276,9 @@ pub struct MessageView {
     pub(crate) id: i64,
     pub kind: String,
     pub(crate) from: String,
-    pub role: Option<String>,
+    /// The sender is an agent, so `from` is its label.
+    #[serde(skip)]
+    pub from_agent: bool,
     pub body: String,
     pub(crate) reply_to: Option<i64>,
     pub(crate) created_at: i64,
@@ -318,7 +310,6 @@ pub struct MemberView {
     pub id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
-    pub(crate) role: Option<String>,
     pub status: String,
     pub(crate) observer: bool,
     /// The Strix will open and run this agent on its own.
@@ -339,17 +330,8 @@ pub struct MemberView {
     pub(crate) activity: Option<crate::activity::Activity>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct HandoffView {
-    pub(crate) id: i64,
-    pub(crate) from: Option<String>,
-    pub(crate) to_role: String,
-    pub(crate) brief: String,
-    pub(crate) status: String,
-}
-
 /// A member row before its labels and provider state are filled in.
-type MemberRow = (MemberView, String, Option<i64>, Option<i64>, Option<String>);
+type MemberRow = (MemberView, Option<i64>);
 
 impl Hub {
     pub fn new(conn: Connection, base_url: impl Into<String>) -> Self {
@@ -413,16 +395,6 @@ pub(crate) fn random_code(n: usize) -> String {
     (0..n)
         .map(|_| CHARS[rng.random_range(0..CHARS.len())] as char)
         .collect()
-}
-
-pub(crate) fn app_display(app: &str) -> &str {
-    match app {
-        "codex" => "Codex",
-        "claude_code" => "Claude Code",
-        "gemini_cli" => "Gemini",
-        "antigravity" => "Antigravity",
-        other => other,
-    }
 }
 
 pub(crate) fn provider_display(app: &str) -> &str {

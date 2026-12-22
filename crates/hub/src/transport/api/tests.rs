@@ -1465,7 +1465,6 @@ async fn labels_and_room_defaults_api() {
             }),
         );
         assert_eq!(st, 200);
-        assert_eq!(r1["flow"], "labels");
         assert_eq!(r1["name"], "New room");
         let r1_code = r1["code"].as_str().unwrap().to_string();
         let r1_id = r1["id"].as_i64().unwrap();
@@ -1540,20 +1539,6 @@ async fn labels_and_room_defaults_api() {
             json!({ "provider": "claude" }),
         );
         assert_eq!(st, 400);
-
-        // Creating a normal role room is still compatible with POST /rooms and POST /rooms/{code}/agents
-        let (st, r_roles) = post(
-            "/rooms",
-            json!({ "name": "Role-based room", "goal": "test", "folder": folder }),
-        );
-        assert_eq!(st, 200);
-        assert_eq!(r_roles["flow"], "roles");
-        let roles_code = r_roles["code"].as_str().unwrap().to_string();
-        let (st, _) = post(
-            &format!("/rooms/{roles_code}/agents"),
-            json!({ "provider": "claude", "role": "Coder" }),
-        );
-        assert_eq!(st, 200);
 
         // 7. POST /members/{id}/labels: empty model/effort remains; null is deleted
         let (st, _) = post(
@@ -1941,7 +1926,7 @@ async fn room_usage_route_lists_models_and_unmeasured_runs() {
         "http://127.0.0.1:7777",
     ));
     let code = hub.create_room("Usage", "", None, "review").unwrap().code;
-    let (room, key) = hub.add_test_member(&code, "claude_code", None).unwrap();
+    let (room, key) = hub.add_test_member(&code, "claude_code").unwrap();
     let member = hub.member(&key).unwrap().id;
     {
         let conn = hub.conn();
@@ -1991,7 +1976,7 @@ async fn room_usage_route_lists_models_and_unmeasured_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn roles_members_and_agent_lifecycle_routes() {
+async fn members_and_agent_lifecycle_routes() {
     let proj = tempfile::tempdir().unwrap();
     let hub = Arc::new(Hub::new(
         crate::db::open_in_memory().unwrap(),
@@ -2010,11 +1995,6 @@ async fn roles_members_and_agent_lifecycle_routes() {
             .http_status_as_error(false)
             .build()
             .into();
-        let get = |path: &str| -> (u16, serde_json::Value) {
-            let mut r = client.get(&format!("http://{addr}{path}")).call().unwrap();
-            let status = r.status().as_u16();
-            (status, r.body_mut().read_json().unwrap())
-        };
         let post = |path: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
             let mut r = client
                 .post(&format!("http://{addr}{path}"))
@@ -2034,58 +2014,13 @@ async fn roles_members_and_agent_lifecycle_routes() {
             (status, r.body_mut().read_json().unwrap())
         };
 
-        let (st, created_role) = post(
-            "/roles",
-            json!({ "name": "QA", "instructions": "Verify regressions." }),
-        );
-        assert_eq!(st, 200);
-        let role_id = created_role["id"].as_i64().unwrap();
-
-        let (st, updated) = post(
-            &format!("/roles/{role_id}"),
-            json!({ "instructions": "Verify regressions thoroughly." }),
-        );
-        assert_eq!((st, updated), (200, json!({ "ok": true })));
-
-        let (st, all_roles) = get("/roles");
-        assert_eq!(st, 200);
-        assert!(
-            all_roles.as_array().unwrap().iter().any(
-                |r| r["id"] == role_id && r["instructions"] == "Verify regressions thoroughly."
-            )
-        );
-
-        let (st, library) = get("/roles/library");
-        assert_eq!(st, 200);
-        let lib_id = library.as_array().unwrap()[0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let (st, added_lib) = post("/roles/library", json!({ "id": lib_id }));
-        assert_eq!(st, 200);
-        assert!(added_lib["id"].as_i64().is_some());
-
         let (st, launched) = post(
             &format!("/rooms/{code}/agents"),
-            json!({ "provider": "claude", "role": "QA" }),
+            json!({ "provider": "claude" }),
         );
         assert_eq!(st, 200);
         let member_id = launched["id"].as_i64().unwrap();
 
-        assert_eq!(
-            post(
-                &format!("/rooms/{code}/writer"),
-                json!({ "member_id": member_id })
-            ),
-            (200, json!({ "ok": true }))
-        );
-        assert_eq!(
-            post(
-                &format!("/members/{member_id}/role"),
-                json!({ "role": "QA" })
-            ),
-            (200, json!({ "ok": true }))
-        );
         assert_eq!(
             post_empty(&format!("/members/{member_id}/restart")),
             (200, json!({ "ok": true }))
@@ -2099,10 +2034,6 @@ async fn roles_members_and_agent_lifecycle_routes() {
             (200, json!({ "ok": true }))
         );
         assert_eq!(post_empty(&format!("/members/{member_id}/resume")).0, 400);
-
-        let (st, err) = post("/handoffs/99999", json!({ "approve": true }));
-        assert_eq!(st, 400);
-        assert!(err["error"].as_str().is_some());
     })
     .await
     .unwrap();

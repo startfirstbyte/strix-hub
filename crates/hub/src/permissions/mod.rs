@@ -141,7 +141,6 @@ pub(crate) struct PermissionRequestView {
     pub(crate) member_id: i64,
     /// The agent's license plate.
     pub(crate) from: String,
-    pub(crate) role: Option<String>,
     pub(crate) provider: String,
     pub(crate) tool_name: String,
     pub(crate) command: String,
@@ -185,9 +184,6 @@ pub(crate) struct PermissionRuleView {
     pub(crate) rule: String,
     pub(crate) scope: String,
     pub(crate) member_id: Option<i64>,
-    /// The Always rule points to one role; `None` = every agent of the project.
-    pub(crate) role_id: Option<i64>,
-    pub(crate) role: Option<String>,
     pub(crate) preexisting: bool,
     pub(crate) created_at: i64,
 }

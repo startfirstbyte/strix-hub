@@ -16,8 +16,6 @@ pub(crate) const MAX_KIT_BYTES: u64 = 1024 * 1024;
 pub(super) const KIT_META: &str = "strix:kit";
 /// Longest topic group name, in characters.
 pub(super) const MAX_GROUP_CHARS: usize = 60;
-/// Roles receive comments on canvas when the user does not select roles.
-pub(crate) const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CanvasFile {

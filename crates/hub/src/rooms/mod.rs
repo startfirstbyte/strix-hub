@@ -1,5 +1,4 @@
-//! Room attachments, canvas files, and role library.
+//! Room attachments and canvas files.
 
 pub(crate) mod design_rules;
 pub mod files;
-pub(crate) mod role_library;

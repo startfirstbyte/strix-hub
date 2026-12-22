@@ -67,7 +67,7 @@ async function renderChat(t, overrides = {}, opener = null) {
     client.clear();
   });
   const props = {
-    code: "demo", members: [], handoffs: [], files: [], permissions: [],
+    code: "demo", members: [], files: [], permissions: [],
     onPermissionDecided: async () => true,
     onChatEvent() {}, onOpenFile() {}, onOpenPath() {},
     ...overrides,
@@ -84,7 +84,7 @@ const button = (name) => Array.from(document.querySelectorAll("button")).find((b
 
 test("renders a queued message once above the composer, then restores it to history", async (t) => {
   const message = {
-    id: 1, kind: "chat", from: "You", role: null, body: "Công việc đến đâu rồi?",
+    id: 1, kind: "chat", from: "You", body: "Công việc đến đâu rồi?",
     reply_to: null, created_at: 1,
   };
   const request = {
@@ -105,11 +105,11 @@ test("renders a queued message once above the composer, then restores it to hist
 
 test("a linked interruption offers to copy the original request for review", async (t) => {
   const request = {
-    id: 1, kind: "chat", from: "You", role: null, body: "@Claude Status?",
+    id: 1, kind: "chat", from: "You", body: "@Claude Status?",
     reply_to: null, created_at: 1,
   };
   const notice = {
-    id: 2, kind: "event", from: "Hub", role: null, body: "Claude was interrupted by a Hub restart.",
+    id: 2, kind: "event", from: "Hub", body: "Claude was interrupted by a Hub restart.",
     reply_to: request.id, created_at: 2,
   };
   t.mock.method(hub, "messages", async () => [request, notice]);
@@ -216,76 +216,9 @@ test("new timeline entries scroll into view until the reader scrolls up", async 
   assert.equal(scrolls.mock.callCount(), before);
 });
 
-test("typing updates the composer without re-reading timeline handoffs", async (t) => {
-  t.mock.method(hub, "messages", async () => []);
-  let reads = 0;
-  await renderChat(t, {
-    handoffs: [{
-      id: 7, from: "Codex", to_role: "Reviewer", brief: "Check the diff",
-      get status() { reads++; return "proposed"; },
-    }],
-  });
-  const beforeTyping = reads;
-  assert.ok(beforeTyping > 0);
-  const input = document.querySelector("textarea");
-  const send = document.querySelector('button[aria-label="Send"]');
-  assert.ok(send.disabled);
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-    setter.call(input, "Hello");
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
-  assert.equal(send.disabled, false);
-  assert.equal(reads, beforeTyping);
-});
-
-test("locks handoff buttons while deciding, unlocks them on failure and dismisses the error", async (t) => {
-  t.mock.method(hub, "messages", async () => []);
-  const decisions = [];
-  t.mock.method(hub, "decideHandoff", (id, approve) => {
-    const decision = Promise.withResolvers();
-    decisions.push({ id, approve, ...decision });
-    return decision.promise;
-  });
-  const events = [];
-  await renderChat(t, {
-    handoffs: [{ id: 7, from: "Codex", to_role: "Reviewer", brief: "Check the diff", status: "proposed" }],
-    onChatEvent: (event) => events.push(event),
-  });
-  const accept = () => button("Hand off");
-  const decline = () => button("Don't hand off");
-
-  // Separate acts let React flush between the two clicks, as it does between real click events.
-  await act(async () => accept().click());
-  await act(async () => accept().click());
-  await act(async () => decline().click());
-  assert.deepEqual(decisions.map(({ id, approve }) => [id, approve]), [[7, true]]);
-  assert.ok(accept().disabled);
-  assert.ok(decline().disabled);
-
-  await act(async () => decisions[0].reject(new Error("Handoff failed")));
-  assert.equal(accept().disabled, false);
-  assert.equal(decline().disabled, false);
-  assert.match(document.querySelector('[role="alert"]').textContent, /Handoff failed/);
-  assert.deepEqual(events, []);
-
-  const focus = t.mock.method(document.querySelector("textarea"), "focus", () => {});
-  await act(async () => document.querySelector('[aria-label="Dismiss error"]').click());
-  assert.equal(focus.mock.callCount(), 1);
-  assert.equal(document.querySelector('[role="alert"]'), null);
-  assert.doesNotMatch(text(), /Handoff failed/);
-
-  // A successful retry keeps the buttons locked until the reloaded room drops the card.
-  await act(async () => decline().click());
-  await act(async () => decisions[1].resolve({}));
-  assert.equal(decisions.length, 2);
-  assert.ok(accept().disabled);
-  assert.ok(decline().disabled);
-  assert.deepEqual(events, [{ kind: "handoffDecided" }]);
-});
-
 test("renders every load error and removes them once cleared", async (t) => {
   t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => []);
   const loadErrors = ["Could not refresh the room: Error: offline", "Could not load files: Error: offline"];
   const { render } = await renderChat(t, { loadErrors });
   const alerts = () => Array.from(document.querySelectorAll('[role="alert"]'), (node) => node.textContent);
@@ -339,7 +272,7 @@ test("only user messages use bubbles and provider controls follow the reply", as
   t.mock.method(hub, "messages", () => read.promise);
   await renderChat(t);
   await act(async () => read.resolve(names.map((from, id) => ({
-    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: "**hello**",
+    id: id + 1, from, kind: "chat", created_at: id + 1, body: "**hello**",
   }))));
   assert.ok(document.querySelector(".me .bubble"));
   assert.equal(document.querySelector(".them .bubble"), null);
@@ -360,9 +293,9 @@ test("a reply shows the skills the agent used before its time, and a reply witho
   t.mock.method(hub, "messages", () => read.promise);
   await renderChat(t);
   await act(async () => read.resolve([
-    { id: 1, from: "Claude", kind: "chat", role: null, created_at: 1, body: "Done.",
+    { id: 1, from: "Claude", kind: "chat", created_at: 1, body: "Done.",
       skills: [{ skill_id: 4, revision: 3, name: "Reply style" }, { skill_id: 5, revision: 1, name: "Code review" }] },
-    { id: 2, from: "Codex", kind: "chat", role: null, created_at: 2, body: "Plain reply." },
+    { id: 2, from: "Codex", kind: "chat", created_at: 2, body: "Plain reply." },
   ]));
   const [withSkills, without] = [...document.querySelectorAll(".them")];
   const tags = [...withSkills.querySelectorAll(".reply-footer .skill-used-tag")];
@@ -383,7 +316,7 @@ test("both senders render safe Markdown tables and only table users get a raw to
   await renderChat(t);
   const body = "<script>alert(1)</script>\n\n| A | B |\n|---|---|\n| <img src=x onerror=alert(1)> | **bold** |";
   await act(async () => read.resolve(["You", "You", "Claude"].map((from, id) => ({
-    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: id ? body : "short",
+    id: id + 1, from, kind: "chat", created_at: id + 1, body: id ? body : "short",
   }))));
   assert.equal(document.querySelector(".me:not(.with-table) button"), null);
   assert.equal(document.querySelectorAll(".md-frame table strong").length, 2);
@@ -405,7 +338,7 @@ test("user messages without tables preserve literal Markdown, whitespace and lin
   await renderChat(t);
   const body = "# Heading\n\n1. *literal*  [link](https://x.y)\n  end";
   await act(async () => read.resolve(["You", "Codex"].map((from, id) => ({
-    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body,
+    id: id + 1, from, kind: "chat", created_at: id + 1, body,
   }))));
   const user = document.querySelector(".me");
   assert.equal(user.querySelector(".msg-body")?.textContent, body);
@@ -422,11 +355,11 @@ test("artboard paths in messages become chips that open Canvas, and a web link n
   const login = ".strix/canvas/Home/Login.html";
   await act(async () => read.resolve([
     {
-      id: 1, from: "You", kind: "chat", role: null, created_at: 1,
+      id: 1, from: "You", kind: "chat", created_at: 1,
       body: `Look at ${login}, then C:\\proj\\.strix\\canvas\\Home\\Other.html but not C:\\other\\.strix\\canvas\\Home\\X.html.`,
     },
     {
-      id: 2, from: "Codex", kind: "chat", role: null, created_at: 2,
+      id: 2, from: "Codex", kind: "chat", created_at: 2,
       body: `Plain ${login} and \`${login}\` and [the design](${login}) and [see ${login}](https://example.com/x).`,
     },
   ]));
@@ -454,8 +387,8 @@ test("artboard paths stay plain text outside a room", async (t) => {
   t.mock.method(hub, "messages", () => read.promise);
   await renderChat(t);
   await act(async () => read.resolve([
-    { id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: "See .strix/canvas/Home/Login.html" },
-    { id: 2, from: "Codex", kind: "chat", role: null, created_at: 2, body: "`.strix/canvas/Home/Login.html`" },
+    { id: 1, from: "You", kind: "chat", created_at: 1, body: "See .strix/canvas/Home/Login.html" },
+    { id: 2, from: "Codex", kind: "chat", created_at: 2, body: "`.strix/canvas/Home/Login.html`" },
   ]));
   assert.equal(document.querySelector(".me .msg-body").textContent, "See .strix/canvas/Home/Login.html");
   assert.equal(document.querySelector(".them code.inline-code").textContent, ".strix/canvas/Home/Login.html");
@@ -477,7 +410,7 @@ test("expanding and closing a table leaves the message formatted", async (t) => 
   t.mock.method(hub, "messages", () => read.promise);
   await renderChat(t);
   await act(async () => read.resolve([{
-    id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: "| A | B |\n|---|---|\n| a | b |",
+    id: 1, from: "You", kind: "chat", created_at: 1, body: "| A | B |\n|---|---|\n| a | b |",
   }]));
   await act(async () => button("Expand").click());
   assert.ok(document.querySelector("dialog[open] table"));
@@ -492,7 +425,7 @@ test("a diagram in a user message stays code and is never drawn", async (t) => {
   t.mock.method(hub, "messages", () => read.promise);
   await renderChat(t);
   const body = "| A | B |\n|---|---|\n| x | y |\n\n```mermaid\nflowchart LR\n  A --> B\n```";
-  await act(async () => read.resolve([{ id: 1, from: "You", kind: "chat", role: null, created_at: 1, body }]));
+  await act(async () => read.resolve([{ id: 1, from: "You", kind: "chat", created_at: 1, body }]));
   const user = document.querySelector(".me.with-table");
   assert.equal(user.querySelector(".md-graph"), null);
   assert.match(user.querySelector(".code-block").textContent, /flowchart LR/);
@@ -500,7 +433,7 @@ test("a diagram in a user message stays code and is never drawn", async (t) => {
 });
 
 const longHistory = () => Array.from({ length: 1000 }, (_, i) => ({
-  id: i + 1, kind: "chat", from: "Claude", role: null, body: `**DONE** message ${i + 1}.`, reply_to: null, created_at: i + 1,
+  id: i + 1, kind: "chat", from: "Claude", body: `**DONE** message ${i + 1}.`, reply_to: null, created_at: i + 1,
 }));
 
 /** Scrolls the chat and lets the virtualizer react, as a browser does after moving `scrollTop`. */
@@ -547,7 +480,7 @@ test("a long chat renders a message again only when that message changes", async
   viewportHeight = 100_000;
   t.after(() => { viewportHeight = VIEWPORT_HEIGHT; });
   const message = (id) => ({
-    id, kind: "chat", from: id % 2 ? "You" : "Claude", role: null, body: `**DONE** message ${id}`,
+    id, kind: "chat", from: id % 2 ? "You" : "Claude", body: `**DONE** message ${id}`,
     reply_to: null, created_at: id,
   });
   const history = Array.from({ length: 200 }, (_, i) => message(i + 1));
@@ -579,10 +512,10 @@ test("a long chat renders a message again only when that message changes", async
     return format.apply(this, args);
   });
   const member = (activity) => ({
-    id: 1, label: "Claude", app: "claude", role: null, status: "working", observer: false, launched: true,
+    id: 1, label: "Claude", app: "claude", status: "working", observer: false, launched: true,
     model: null, effort: null, wake_error: null, writer: true, asleep: false, master: true, labels: [], activity,
   });
-  const { client, render } = await renderChat(t, { isLabels: true, members: [member(null)] });
+  const { client, render } = await renderChat(t, { members: [member(null)] });
   const changes = {};
   const talkRenders = {};
   const measure = async (name, change) => {
@@ -730,7 +663,7 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
       id: 1,
       from: "Claude",
       kind: "chat",
-      role: null,
+      
       created_at: 1,
       body: "Done.",
       skills: [{ skill_id: 4, revision: 2, name: "Release notes format", documents: ["release-template.md"] }],

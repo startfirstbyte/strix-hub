@@ -18,7 +18,7 @@ fn agents_can_find_attachments_by_name_and_from_another_folder() {
     h.post_user_with_attachments(&room.code, "", &[a.id])
         .unwrap();
     let join = |folder: &str| {
-        let (id, key) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+        let (id, key) = h.add_test_member(&room.code, "claude_code").unwrap();
         h.conn()
             .execute(
                 "UPDATE members SET folder = ?2 WHERE id = ?1",
@@ -65,10 +65,8 @@ fn attach_is_atomic_with_its_message() {
     let room = h
         .create_room("", "file", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
-    let (a, ak) = h.add_test_member(&room.code, "claude_code", None).unwrap();
-    let (b, bk) = h.add_test_member(&room.code, "claude_code", None).unwrap();
-    h.assign_role(a, Some("Coder")).unwrap();
-    h.assign_role(b, Some("Reviewer")).unwrap();
+    let (_, ak) = h.add_test_member(&room.code, "claude_code").unwrap();
+    let (bid, bk) = h.add_test_member(&room.code, "claude_code").unwrap();
     h.read(&ak).unwrap();
     h.read(&bk).unwrap();
     let file = proj.path().join("ghi-chu.txt");
@@ -106,7 +104,7 @@ fn attach_is_atomic_with_its_message() {
     assert_eq!(count("SELECT count(*) FROM messages"), msgs);
     assert_eq!(count("SELECT count(*) FROM inbox"), inbox);
     assert_eq!(count("SELECT count(*) FROM attachments"), 0);
-    assert!(!h.has_wake(b).unwrap());
+    assert!(!h.has_wake(bid).unwrap());
 
     h.conn().execute_batch("DROP TRIGGER fail_att").unwrap();
     h.attach(&ak, path, Some("please review")).unwrap();
@@ -540,10 +538,8 @@ fn removing_an_unsent_upload_only_deletes_the_file_it_created() {
 
     // The agent in the twin project room sent the correct file that hasn't been sent: remove the chip without deleting the file.
     let shared = up(&room.code, "shared.txt", b"shared");
-    let (_, key) = h.add_test_member(&twin.code, "claude_code", None).unwrap();
+    let (_, key) = h.add_test_member(&twin.code, "claude_code").unwrap();
     let key = key.as_str();
-    h.assign_role(h.member(key).unwrap().id, Some("Coder"))
-        .unwrap();
     h.attach(key, &shared.path, None).unwrap();
     h.delete_unsent_file(&room.code, shared.id).unwrap();
     assert!(proj.path().join(&shared.path).is_file());
@@ -600,11 +596,7 @@ async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
         h.upload_user_file(code, name, None, name.as_bytes())
             .unwrap()
     };
-    let agent = |code: &str| {
-        let (id, key) = h.add_test_member(code, "claude_code", None).unwrap();
-        h.assign_role(id, Some("Coder")).unwrap();
-        key
-    };
+    let agent = |code: &str| h.add_test_member(code, "claude_code").unwrap().1;
     let exists = |path: &str| proj.path().join(path).is_file();
 
     let unsent = up(&room.code, "unsent.txt");
@@ -788,7 +780,6 @@ fn canvas_comment_and_attach_work_in_labels_rooms() {
             "Main.html",
             Some(".btn"),
             "make it larger",
-            None,
         )
         .unwrap();
     let msg = h.messages(&r1.code, msg_id - 1).unwrap().remove(0);
@@ -803,14 +794,7 @@ fn canvas_comment_and_attach_work_in_labels_rooms() {
         .id;
     h.update_member_labels(agy_id, &[], None, None).unwrap();
     let msg_id2 = h
-        .canvas_comment(
-            &r1.code,
-            "home",
-            "Main.html",
-            None,
-            "change the color",
-            Some("  "),
-        )
+        .canvas_comment(&r1.code, "home", "Main.html", None, "change the color")
         .unwrap();
     let msg2 = h.messages(&r1.code, msg_id2 - 1).unwrap().remove(0);
     assert!(msg2.body.starts_with("@Claude "), "{:?}", msg2.body);
@@ -851,7 +835,7 @@ fn canvas_comment_and_attach_work_in_labels_rooms() {
         )
         .unwrap();
     let msg_id3 = h
-        .canvas_comment(&r2.code, "home", "Main.html", None, "center it", None)
+        .canvas_comment(&r2.code, "home", "Main.html", None, "center it")
         .unwrap();
     let msg3 = h.messages(&r2.code, msg_id3 - 1).unwrap().remove(0);
     assert!(msg3.body.starts_with("@Antigravity "), "{:?}", msg3.body);
@@ -913,11 +897,8 @@ fn project_attachments_keep_originals_and_route_file_mentions_to_master() {
     let room = hub
         .create_room("", "Project", root.to_str(), "review")
         .unwrap();
-    let (_, key) = hub
-        .add_test_member(&room.code, "claude_code", None)
-        .unwrap();
-    let master = hub.member(&key).unwrap();
-    hub.assign_role(master.id, Some("Master")).unwrap();
+    let (master_id, _) = hub.add_test_member(&room.code, "claude_code").unwrap();
+    hub.set_master(&room.code, master_id).unwrap();
 
     assert!(hub.link_project_file(&room.code, ".env", false).is_err());
     assert!(
@@ -948,12 +929,15 @@ fn project_attachments_keep_originals_and_route_file_mentions_to_master() {
     assert_eq!(sent.body, body);
     assert_eq!(sent.attachments.len(), 2);
     assert!(sent.attachments.iter().all(|attachment| attachment.linked));
-    let (wake, role): (bool, Option<i64>) = hub.conn().query_row(
-        "SELECT i.wake, m.to_role_id FROM inbox i JOIN messages m ON i.message_id=m.id WHERE i.member_id=?1 AND m.id=?2",
-        [master.id,id], |row| Ok((row.get(0)?,row.get(1)?))
-    ).unwrap();
+    let wake: bool = hub
+        .conn()
+        .query_row(
+            "SELECT wake FROM inbox WHERE member_id = ?1 AND message_id = ?2",
+            [master_id, id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert!(wake);
-    assert_eq!(role, None);
 
     std::fs::write(root.join(path), b"updated").unwrap();
     assert_eq!(hub.attachment_content(link.id).unwrap().2, b"updated");

@@ -5,8 +5,7 @@ export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "full_acce
 
 export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
 
-/** `always_role`: always permitted, but only with the agent holding the role of the requesting agent (only Claude). */
-export type PermissionDecision = "once" | "always" | "always_role" | "deny";
+export type PermissionDecision = "once" | "always" | "deny";
 
 /** A proposed rule on the request card (`agy_rule` is the copy to be written for Antigravity). */
 export interface PermissionRuleOption {
@@ -25,7 +24,6 @@ export interface PermissionRequest {
   id: number;
   member_id: number;
   from: string;
-  role: string | null;
   provider: Provider;
   tool_name: string;
   command: string;
@@ -55,9 +53,6 @@ export interface PermissionRule {
   rule: string;
   scope: "once" | "always";
   member_id: number | null;
-  /** The rule points to one role; null = every agent of the project. */
-  role_id: number | null;
-  role: string | null;
   preexisting: boolean;
   created_at: number;
 }

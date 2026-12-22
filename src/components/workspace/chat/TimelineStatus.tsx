@@ -1,19 +1,14 @@
 import type { Member } from "../../../lib/api";
 
-function emptyHint(isLabels: boolean, master?: Member) {
-  if (isLabels) {
-    if (master) return `Describe what you need. ${master.label} plans and splits the work.`;
-    return "Describe what you need.";
-  }
-  if (master) return "Describe what you need. Master answers and brings in other agents.";
-  return "Add a Master agent first with the button at the top right, then describe what you need.";
+function emptyHint(master?: Member) {
+  if (master) return `Describe what you need. ${master.label} plans and splits the work.`;
+  return "Describe what you need.";
 }
 
-export default function TimelineStatus({ loading, failed, empty, isLabels, master }: {
+export default function TimelineStatus({ loading, failed, empty, master }: {
   loading: boolean;
   failed: boolean;
   empty: boolean;
-  isLabels?: boolean;
   master?: Member;
 }) {
   if (loading && failed) return null;
@@ -22,7 +17,7 @@ export default function TimelineStatus({ loading, failed, empty, isLabels, maste
   return (
     <div className="empty" style={{ height: 240 }}>
       <p>No messages yet.</p>
-      <p className="small">{emptyHint(!!isLabels, master)}</p>
+      <p className="small">{emptyHint(master)}</p>
     </div>
   );
 }

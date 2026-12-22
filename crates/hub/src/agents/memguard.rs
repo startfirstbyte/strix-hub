@@ -506,7 +506,7 @@ mod tests {
                     crate::permissions::RoomPermissionMode::AcceptEdits,
                 )
                 .unwrap();
-                hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+                hub.launch_test_agent(&room.code, Provider::Claude, &["Code"])
                     .unwrap();
                 hub.post_user(&room.code, "@Coder start").unwrap();
                 room.code
@@ -612,7 +612,7 @@ mod tests {
         )
         .unwrap();
         let member = hub
-            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
         hub.post_user(&room.code, "@Coder start").unwrap();
         hub.conn()

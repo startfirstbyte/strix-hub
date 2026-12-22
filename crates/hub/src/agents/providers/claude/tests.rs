@@ -22,10 +22,8 @@ fn job_in(dir: &Path, session: Option<&str>) -> AgentJob {
         member_id: 3,
         room_id: 1,
         room_code: "abcd".into(),
-        flow: "roles".into(),
         key: "mk_3".into(),
         label: "Claude Code 1".into(),
-        role: "Coder".into(),
         labels: Vec::new(),
         is_master: false,
         provider: Provider::Claude,
@@ -67,7 +65,6 @@ fn labels_read_turn_exposes_only_read_tools_in_each_base_mode() {
     let dir = tempfile::tempdir().unwrap();
     let projects = dir.path().join("projects");
     let mut job = job_in(dir.path(), None);
-    job.flow = "labels".into();
     job.turn_access = Some(crate::agents::TurnAccess::Read);
     job.can_write = false;
     job.mode = "auto".into();
@@ -415,7 +412,7 @@ fn claude_stream_json_is_read_from_the_result_event() {
         .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
     let id = hub
-        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
         .unwrap();
     let job = hub.agent_job(id).unwrap().unwrap();
     assert_eq!(
@@ -485,10 +482,8 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
         member_id: 7,
         room_id: 1,
         room_code: "abcd".into(),
-        flow: "roles".into(),
         key: "mk_7".into(),
         label: "Claude Code 1".into(),
-        role: "Coder".into(),
         labels: Vec::new(),
         is_master: false,
         provider: Provider::Claude,
@@ -565,10 +560,8 @@ fn claude_allowed_tools_include_approved_rules() {
         member_id: 1,
         room_id: 1,
         room_code: "abcd".into(),
-        flow: "roles".into(),
         key: "mk_123".into(),
         label: "Claude Code 1".into(),
-        role: "Coder".into(),
         labels: Vec::new(),
         is_master: false,
         provider: Provider::Claude,

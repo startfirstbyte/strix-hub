@@ -25,12 +25,11 @@ fn find_target_provider(
     let match_in = |text: &str| -> Option<String> {
         let mentions = text::mentions(text);
         for name in &mentions {
-            if let Some(rm) = members.iter().find(|rm| {
-                rm.id != owner_id
-                    && !rm.observer
-                    && rm.role.as_deref().is_some_and(|r| text::same_name(name, r))
-            }) {
-                return rm.role.clone();
+            if let Some(rm) = members
+                .iter()
+                .find(|rm| rm.id != owner_id && !rm.observer && text::same_name(name, &rm.label))
+            {
+                return Some(rm.label.clone());
             }
         }
         None
@@ -388,16 +387,8 @@ impl Hub {
                     )?;
                     let body =
                         format!("Retrying task #{task_id} for @{m_label} ({label_name}): {title}");
-                    let msg_id = insert_message(
-                        &tx,
-                        room_id,
-                        None,
-                        "event",
-                        &body,
-                        None,
-                        "labels",
-                        Some(task_id),
-                    )?;
+                    let msg_id =
+                        insert_message(&tx, room_id, None, "event", &body, None, Some(task_id))?;
                     deliver_assignment(&tx, room_id, msg_id, member_id)?
                 }
                 "cancel" => {

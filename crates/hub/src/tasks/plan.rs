@@ -329,9 +329,6 @@ impl Hub {
         software_tasks: Option<&[SoftwareTask]>,
     ) -> Result<String> {
         let m = self.member(key)?;
-        if m.flow != "labels" {
-            bail!("Tasks can only be created in label-based rooms");
-        }
         if !m.is_master {
             bail!("Only the Master can create tasks");
         }

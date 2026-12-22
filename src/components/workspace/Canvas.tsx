@@ -46,7 +46,6 @@ export default function CanvasPanel(props: {
   code: string;
   version: number;
   full: boolean;
-  isLabels?: boolean;
   members?: Member[];
   /** An artboard to show: each new object selects it, also when it names the board shown before. */
   reveal?: CanvasRef | null;
@@ -154,7 +153,7 @@ export default function CanvasPanel(props: {
     return () => { stale = true; };
   }, [reveal]);
 
-  const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
+  const askMention = askDesignerTarget(props.members);
 
   function sendAsk() {
     const { draft } = ask;
@@ -274,7 +273,7 @@ export default function CanvasPanel(props: {
               <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
                 <input className="field canvas-ask" autoFocus value={ask.draft.text}
                   onChange={(e) => setAsk({ open: true, draft: { text: e.target.value } })}
-                  placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"}
+                  placeholder={`Ask ${askMention}`}
                   onKeyDown={(e) => { if (e.key === "Escape") setAsk((latest) => ({ ...latest, open: false })); }} />
                 <button className="pri" disabled={askSubmission.pending || !ask.draft.text.trim()}>Send</button>
               </form>

@@ -13,17 +13,17 @@ sources:
 
 # Permissions and Approval
 
-The write policy determines which members may write files. A permission request appears as a card where the user decides whether an agent can perform an operation. An approved rule can be reused within its assigned scope, such as a project or role.
+The write policy determines which members may write files. A permission request appears as a card where the user decides whether an agent can perform an operation. An approved rule can be reused within its assigned scope, such as a project.
 
-## Write Access in Labels and Roles Rooms
+## Write Access
 
-In `labels` rooms the Hub captures turn access at admission. The executing task grants write access when its label has `writes_code = 1` or is built-in Testing or Design. For these turns, `write_policy` grants write access while the task is running and has no `waiting_on` value. A user chat turn with no executing task has write access for the turn. Member labels prioritize task assignment. In `roles` rooms, `write_policy` uses `writer_member_id`. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).
+The Hub captures turn access at admission. The executing task grants write access when its label has `writes_code = 1` or is built-in Testing or Design. For these turns, `write_policy` grants write access while the task is running and has no `waiting_on` value. A user chat turn with no executing task has write access for the turn. Member labels prioritize task assignment. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).
 
 ## Room Permission Mode
 
-The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. A room upgraded from schema v19 uses its existing provider rules until the user selects a mode. Each turn takes a snapshot after acquiring an execution slot, including on a resumed session. Room handoffs use the workflow mode.
+The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. A room upgraded from schema v19 uses its existing provider rules until the user selects a mode. Each turn takes a snapshot after acquiring an execution slot, including on a resumed session.
 
-A Full access confirmation is stored in Hub memory for all eligible writers in the room. Enabling it requires a key that the desktop app keeps in memory, so a Hub started with `strix serve` cannot enable it. Agents receive a separate token, new at each Hub start, that opens `/mcp` only. An agent that can read the Strix data directory can still read the user token and call other `/api` routes, including approval decisions. A turn stopped by revoking the grant is not run again; send a new message to continue. The room's stored mode remains the fallback on revoke or Hub restart. Removing a member's writer eligibility cancels that member's running Full access turn, and removing all eligible writers clears the room grant. In label rooms, any eligible provider can use a confirmed room grant during a write turn, regardless of member labels. Read turns and isolated Antigravity sessions stay on the room's base mode. Before launching a Full access process, the Hub rechecks that the room grant and turn are still current.
+A Full access confirmation is stored in Hub memory for all eligible writers in the room. Enabling it requires a key that the desktop app keeps in memory, so a Hub started with `strix serve` cannot enable it. Agents receive a separate token, new at each Hub start, that opens `/mcp` only. An agent that can read the Strix data directory can still read the user token and call other `/api` routes, including approval decisions. A turn stopped by revoking the grant is not run again; send a new message to continue. The room's stored mode remains the fallback on revoke or Hub restart. Removing a member's writer eligibility cancels that member's running Full access turn, and removing all eligible writers clears the room grant. Any eligible provider can use a confirmed room grant during a write turn, regardless of member labels. Read turns and isolated Antigravity sessions stay on the room's base mode. Before launching a Full access process, the Hub rechecks that the room grant and turn are still current.
 
 | Choice | Behavior |
 | --- | --- |
@@ -46,7 +46,7 @@ Claude Auto approvals, Claude Manual edits, Codex App Server approvals, and Anti
 
 Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
 
-Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. The worker can retrieve omitted messages through history and read text uploads shared in the room by turn admission. The upload directory remains unavailable for listing, edits, and deletions. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In label rooms, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks.
+Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. The worker can retrieve omitted messages through history and read text uploads shared in the room by turn admission. The upload directory remains unavailable for listing, edits, and deletions. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In a room, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks.
 
 Auto has provider limits that the composer menu does not list. Web search stays available in Auto without a card for Codex, limited to its cached index. agy reviews web requests itself. Claude Code asks before each search. MCP servers that an Antigravity plugin adds are not covered by the deny list. [Antigravity execution modes](https://antigravity.google/docs/cli/modes/#requirements-and-limitations).
 

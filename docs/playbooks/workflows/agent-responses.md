@@ -20,4 +20,4 @@ status: stable
 
 ## Strix Room Replies
 
-Strix passes the response guidance to Claude, Codex, and Antigravity in both role and label rooms. When using a status marker, put `DONE`, `ASK`, or `BLOCKED` at the start of the first line, then state the conclusion. Use `ASK` when the answer is needed to continue. A label-room agent still follows the turn instructions for `hub_task_update`. [Shared turn prompt](../../../crates/hub/src/agents/mod.rs) · [Task lifecycle](../../domain/work-planning.md).
+Strix passes the response guidance to Claude, Codex, and Antigravity in every room. When using a status marker, put `DONE`, `ASK`, or `BLOCKED` at the start of the first line, then state the conclusion. Use `ASK` when the answer is needed to continue. A label-room agent still follows the turn instructions for `hub_task_update`. [Shared turn prompt](../../../crates/hub/src/agents/mod.rs) · [Task lifecycle](../../domain/work-planning.md).

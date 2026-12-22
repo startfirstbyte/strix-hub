@@ -187,7 +187,6 @@ fn note_quota_wait(
         "event",
         &format!("{prefix} no other member can take it over. {next}"),
         None,
-        "labels",
         Some(task_id),
     )?;
     Ok(())
@@ -316,16 +315,7 @@ fn dispatch_task(
             "\nContinue the unfinished work from @{previous}. Review `git status` and `git diff` in the project before making changes."
         )?;
     }
-    let msg_id = insert_message(
-        conn,
-        room_id,
-        None,
-        "event",
-        &body,
-        None,
-        "labels",
-        Some(task.id),
-    )?;
+    let msg_id = insert_message(conn, room_id, None, "event", &body, None, Some(task.id))?;
     deliver_assignment(conn, room_id, msg_id, member.id)
 }
 
@@ -398,7 +388,7 @@ impl Hub {
             let now: i64 = conn.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
             let rooms: Vec<(i64, bool)> = conn
                 .prepare(
-                    "SELECT DISTINCT r.id, r.status = 'open' AND r.flow = 'labels'
+                    "SELECT DISTINCT r.id, r.status = 'open'
                      FROM members m JOIN rooms r ON r.id = m.room_id
                      WHERE m.quota_until <= ?1",
                 )?
@@ -506,7 +496,7 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
             )
             .collect();
         let body = format!("{PLAN_REPORT_PREFIX}{pid} {heading}: {}", parts.join(", "));
-        let msg_id = insert_message(conn, room_id, None, "event", &body, None, "labels", None)?;
+        let msg_id = insert_message(conn, room_id, None, "event", &body, None, None)?;
         let delivered = deliver(conn, room_id, None, msg_id, |rm| master_id == Some(rm.id))?;
         for id in delivered {
             if !woken.contains(&id) {

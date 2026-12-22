@@ -1,4 +1,4 @@
-//! Plans and tasks for label-based rooms (`flow = 'labels'`, #63).
+//! Plans and tasks for label-based rooms (#63).
 //! The Master breaks requests into tasks through `hub_tasks`. The Hub dispatches ready
 //! tasks to the assigned providers, records turn activity on each task, and notifies
 //! the Master when the plan completes or is blocked.

@@ -31,8 +31,8 @@ pub(crate) use sync::lock_or_recover;
 pub(crate) use agents::{activity, cli_shim};
 pub use agents::{login, memguard, proctree, runner};
 pub use projects::{git, watch};
+pub(crate) use rooms::design_rules;
 pub use rooms::files;
-pub(crate) use rooms::{design_rules, role_library};
 pub use storage::db;
 pub(crate) use transport::mcp;
 pub use transport::{api, app, app_with_agent_token, auth};
@@ -254,7 +254,7 @@ mod tests {
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         first
-            .launch_agent(&room.code, agents::Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room.code, agents::Provider::Claude, &["Code"])
             .unwrap();
         first
             .conn()

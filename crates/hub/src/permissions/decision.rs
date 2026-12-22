@@ -21,7 +21,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 enum Decision {
     Once,
     Always,
-    AlwaysRole,
     Deny,
 }
 
@@ -30,9 +29,8 @@ impl Decision {
         match s {
             "once" => Ok(Self::Once),
             "always" => Ok(Self::Always),
-            "always_role" => Ok(Self::AlwaysRole),
             "deny" => Ok(Self::Deny),
-            _ => bail!("Decision must be once, always, always_role, or deny"),
+            _ => bail!("Decision must be once, always, or deny"),
         }
     }
 }
@@ -115,8 +113,6 @@ struct RequestRow {
     status: RequestStatus,
     stale: bool,
     project_id: Option<i64>,
-    role_id: Option<i64>,
-    role: Option<String>,
     wake_after: Option<i64>,
     provider_approval: bool,
     tool_name: String,
@@ -172,9 +168,7 @@ fn decide_provider_action(
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
         }
-        if let WritePolicy::StrixOnly { reason } =
-            hub.write_policy(conn, request.room_id, request.member_id)?
-        {
+        if let WritePolicy::StrixOnly { reason } = hub.write_policy(conn, request.member_id)? {
             bail!("{reason}");
         }
         (
@@ -277,11 +271,11 @@ fn load_pending(tx: &Transaction<'_>, id: i64) -> Result<RequestRow> {
     let r = tx
         .query_row(
             "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
-                    pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
+                    pr.created_at < unixepoch() - ?2, rm.project_id, m.wake_after,
                     json_extract(pr.input_json, '$.provider_approval') IS 1,
                     pr.tool_name, rm.permission_mode, pr.task_id
              FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
-             JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
+             JOIN members m ON m.id = pr.member_id
              WHERE pr.id = ?1",
             params![id, REQUEST_TTL_SECS],
             |r| {
@@ -295,13 +289,11 @@ fn load_pending(tx: &Transaction<'_>, id: i64) -> Result<RequestRow> {
                     status: r.get(6)?,
                     stale: r.get::<_, i64>(7)? != 0,
                     project_id: r.get(8)?,
-                    role_id: r.get(9)?,
-                    role: r.get(10)?,
-                    wake_after: r.get(11)?,
-                    provider_approval: r.get(12)?,
-                    tool_name: r.get(13)?,
-                    permission_mode: r.get(14)?,
-                    task_id: r.get(15)?,
+                    wake_after: r.get(9)?,
+                    provider_approval: r.get(10)?,
+                    tool_name: r.get(11)?,
+                    permission_mode: r.get(12)?,
+                    task_id: r.get(13)?,
                 })
             },
         )
@@ -426,7 +418,6 @@ struct Grant {
     // Keep selected rules on the request and provider-specific rules on the project.
     rules: Vec<String>,
     stored: Vec<String>,
-    role_id: Option<i64>,
     once: bool,
 }
 
@@ -437,8 +428,7 @@ impl Grant {
         rules: Vec<String>,
         waiting: bool,
     ) -> Result<Self> {
-        let for_role = decision == Decision::AlwaysRole;
-        let always = decision == Decision::Always || for_role;
+        let always = decision == Decision::Always;
         let agy = r.provider == Provider::Antigravity.app();
         if rules.is_empty() {
             bail!("Select a permission rule");
@@ -469,18 +459,6 @@ impl Grant {
                 );
             }
         }
-        if for_role && agy {
-            bail!(
-                "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
-            );
-        }
-        let role_id = if for_role {
-            Some(r.role_id.ok_or_else(|| {
-                anyhow!("The agent has no role assigned. Assign a role before granting Always for a role or choose Always for the project")
-            })?)
-        } else {
-            None
-        };
         if dangerous && agy {
             bail!(
                 "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
@@ -490,7 +468,6 @@ impl Grant {
         Ok(Self {
             rules,
             stored,
-            role_id,
             once,
         })
     }
@@ -528,26 +505,23 @@ impl Grant {
             .ok_or_else(|| anyhow!("Select a project folder before saving a permission rule"))?;
 
         let once = self.once;
-        let role_id = self.role_id;
         let scope = if once { "once" } else { "always" };
         for s in &self.stored {
-            // An existing project grant also covers a role-specific request.
             let existing: Option<i64> = if once {
                 None
             } else {
                 tx.query_row(
-                    "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'
-                       AND (role_id IS NULL OR role_id = ?4)",
-                    params![project, r.provider, s, role_id],
+                    "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'",
+                    params![project, r.provider, s],
                     |x| x.get(0),
                 )
                 .optional()?
             };
             if existing.is_none() {
                 tx.execute(
-                    "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, role_id, created_from_request)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![project, r.provider, s, scope, once.then_some(r.member_id), role_id, id],
+                    "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, created_from_request)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![project, r.provider, s, scope, once.then_some(r.member_id), id],
                 )?;
             }
         }
@@ -571,17 +545,13 @@ impl Grant {
         r: &RequestRow,
         waiting: bool,
     ) -> Result<Option<InTurnAnswer>> {
-        let role_suffix = match (&r.role, self.role_id) {
-            (Some(name), Some(_)) => format!(" (always allowed for role {name})"),
-            _ => String::new(),
-        };
         let retry = if r.provider == Provider::Antigravity.app() {
             "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
         } else {
             "retry the blocked step"
         };
         let grant_body = format!(
-            "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
+            "Granted permission for `{}`, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
             rules_text(&self.stored)
         );
         let comma = self.rules.iter().find(|x| x.contains(',')).cloned();
@@ -607,9 +577,8 @@ impl Grant {
                 outcome: PromptOutcome::Allow,
                 mark_answered: !self.once,
                 event: format!(
-                    "Granted permission for `{}`{} during the active turn.",
-                    rules_text(&self.stored),
-                    role_suffix
+                    "Granted permission for `{}` during the active turn.",
+                    rules_text(&self.stored)
                 ),
                 fallback,
             }));
@@ -737,7 +706,7 @@ impl Hub {
             } else {
                 match decision {
                     Decision::Deny => deny(&tx, id, &r, note, waiting)?,
-                    Decision::Once | Decision::Always | Decision::AlwaysRole => {
+                    Decision::Once | Decision::Always => {
                         approve(&tx, id, &r, decision, rule, note, waiting)?
                     }
                 }

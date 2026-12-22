@@ -23,17 +23,6 @@ CREATE TABLE projects (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
--- Four default roles. Users can add roles from templates or create their own.
-CREATE TABLE roles (
-  id          INTEGER PRIMARY KEY,
-  name        TEXT NOT NULL UNIQUE,
-  icon        TEXT NOT NULL,                -- Name of an icon in the icon set
-  color       TEXT,                         -- Color token such as 'arch'
-  template_id TEXT,                         -- Source template. NULL indicates a custom role.
-  instructions TEXT NOT NULL,
-  edited      INTEGER NOT NULL DEFAULT 0    -- 1 = customized from the template
-);
-
 CREATE TABLE rooms (
   id          INTEGER PRIMARY KEY,
   code        TEXT NOT NULL UNIQUE,         -- Code at the end of the /r/<code> link
@@ -44,7 +33,6 @@ CREATE TABLE rooms (
   mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
   permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits')),
   plan_follow_up_required INTEGER NOT NULL DEFAULT 0 CHECK (plan_follow_up_required IN (0,1)), -- Legacy Plan mode field
-  writer_member_id INTEGER,                 -- Only this member can write files
   status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   closed_at   INTEGER,                      -- Used by the closed-room retention setting
   pinned      INTEGER NOT NULL DEFAULT 0,
@@ -54,7 +42,6 @@ CREATE TABLE rooms (
   summary_version INTEGER NOT NULL DEFAULT 0,  -- Legacy summary field
   secretary_member_id INTEGER,              -- Legacy secretary member ID
   turn_limit_per_hour INTEGER NOT NULL DEFAULT 30, -- The Hub pauses and asks the user when this limit is exceeded
-  flow        TEXT NOT NULL DEFAULT 'roles' CHECK (flow IN ('roles','labels')),
   master_member_id INTEGER,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
@@ -70,7 +57,6 @@ CREATE TABLE members (
   model       TEXT,                         -- Model reported by the agent
   folder      TEXT,                         -- Working directory of the session
   session_key TEXT NOT NULL,                -- Identifies a returning member by app, folder, and session
-  role_id     INTEGER REFERENCES roles(id), -- NULL = no assigned role
   observer    INTEGER NOT NULL DEFAULT 0,   -- Read-only observer
   launched_by_hub INTEGER NOT NULL DEFAULT 0,
   wake_mode   TEXT NOT NULL DEFAULT 'resume' CHECK (wake_mode IN ('resume','listen')),
@@ -106,8 +92,6 @@ CREATE TABLE messages (
   member_id   INTEGER REFERENCES members(id),  -- NULL = user or system
   kind        TEXT NOT NULL DEFAULT 'chat'
               CHECK (kind IN ('chat','event','handoff')),
-  role_name   TEXT,                         -- Role at send time, preserved across role changes
-  to_role_id  INTEGER REFERENCES roles(id), -- Direct message addressed to a role with @mention
   reply_to_id INTEGER REFERENCES messages(id),
   body        TEXT NOT NULL,
   tokens      INTEGER,                      -- Estimated tokens. Reject messages over 1,500 tokens.
@@ -128,18 +112,7 @@ CREATE TABLE inbox (
 CREATE INDEX idx_inbox_pending ON inbox(member_id) WHERE delivered_at IS NULL;
 CREATE INDEX idx_inbox_turn_read ON inbox(member_id) WHERE turn_read_mark IS NOT NULL;
 
-CREATE TABLE handoffs (
-  id          INTEGER PRIMARY KEY,
-  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  message_id  INTEGER NOT NULL REFERENCES messages(id),
-  from_member_id INTEGER REFERENCES members(id),
-  to_role_id  INTEGER NOT NULL REFERENCES roles(id),
-  brief       TEXT NOT NULL,
-  status      TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','approved','declined')),
-  decided_at  INTEGER
-);
-
--- Work labels for provider-based task assignment (flow = 'labels')
+-- Work labels for provider-based task assignment
 CREATE TABLE labels (
   id          INTEGER PRIMARY KEY,
   name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -260,61 +233,6 @@ CREATE TABLE task_deps (
   PRIMARY KEY (task_id, depends_on)
 );
 
--- Legacy Memo data for room decisions, constraints, and open questions
-CREATE TABLE room_notes (
-  id          INTEGER PRIMARY KEY,
-  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('decision','constraint','question')),
-  text        TEXT NOT NULL,
-  member_id   INTEGER REFERENCES members(id),
-  resolved    INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
-);
-
--- File write or command execution requests awaiting user approval
-CREATE TABLE approvals (
-  id          INTEGER PRIMARY KEY,
-  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-  tool        TEXT NOT NULL,                -- For example Edit or Bash
-  target      TEXT NOT NULL,                -- File path or command
-  reason      TEXT NOT NULL,                -- Reason this action was considered dangerous
-  status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','allowed','denied')),
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  decided_at  INTEGER
-);
-CREATE INDEX idx_approvals_pending ON approvals(room_id) WHERE status = 'pending';
-
--- Legacy digests and answers from the former secretary
-CREATE TABLE digests (
-  id          INTEGER PRIMARY KEY,
-  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('digest','answer')),
-  question    TEXT,                         -- User question when kind = 'answer'
-  body        TEXT NOT NULL,
-  from_msg_id INTEGER,                      -- Start of the message range used to compose the digest
-  upto_msg_id INTEGER,
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
-);
-CREATE INDEX idx_digests_room ON digests(room_id, id);
-
--- Legacy Memo data for project memory
-CREATE TABLE project_memory (
-  id          INTEGER PRIMARY KEY,
-  project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('decision','constraint','fact')),
-  text        TEXT NOT NULL,
-  status      TEXT NOT NULL DEFAULT 'proposed'
-              CHECK (status IN ('proposed','active','remove_proposed')),
-  source_room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,      -- Room where the entry originated
-  source_note_id INTEGER REFERENCES room_notes(id) ON DELETE SET NULL,
-  proposed_by INTEGER REFERENCES members(id) ON DELETE SET NULL,       -- NULL = user
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  accepted_at INTEGER,
-  updated_at  INTEGER
-);
-CREATE INDEX idx_memory_project ON project_memory(project_id, status);
-
 CREATE TABLE room_digests (
   room_id        INTEGER PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
   decisions      TEXT NOT NULL,
@@ -401,7 +319,7 @@ CREATE TABLE permission_requests (
 );
 CREATE INDEX idx_permreq_room ON permission_requests(room_id, status);
 
--- Approved rules. 'always' applies to the project or agents assigned to role_id.
+-- Approved rules. 'always' applies to the whole project.
 -- 'once' applies only to one agent's next turn.
 CREATE TABLE permission_rules (
   id          INTEGER PRIMARY KEY,
@@ -410,7 +328,6 @@ CREATE TABLE permission_rules (
   rule        TEXT NOT NULL,                -- Provider-specific rule string. Antigravity reads it from settings.json.
   scope       TEXT NOT NULL CHECK (scope IN ('once','always')),
   member_id   INTEGER REFERENCES members(id) ON DELETE SET NULL,  -- Agent allowed to use the rule when scope = 'once'
-  role_id     INTEGER REFERENCES roles(id) ON DELETE CASCADE,     -- For scope = 'always', NULL means the whole project. Otherwise, only this role.
   preexisting INTEGER NOT NULL DEFAULT 0,   -- The rule predates Strix's settings change and must be preserved
   written     INTEGER NOT NULL DEFAULT 0,   -- For Antigravity, the rule is present in settings.json
   used        INTEGER NOT NULL DEFAULT 0,   -- For scope = 'once', whether the rule has been consumed
@@ -437,19 +354,6 @@ CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
   INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.id, old.body);
 END;
 
--- Legacy full-text index for project_memory
-CREATE VIRTUAL TABLE project_memory_fts USING fts5(text, content='project_memory', content_rowid='id',
-  tokenize='unicode61 remove_diacritics 2');
-CREATE TRIGGER project_memory_ai AFTER INSERT ON project_memory BEGIN
-  INSERT INTO project_memory_fts(rowid, text) VALUES (new.id, new.text);
-END;
-CREATE TRIGGER project_memory_ad AFTER DELETE ON project_memory BEGIN
-  INSERT INTO project_memory_fts(project_memory_fts, rowid, text) VALUES ('delete', old.id, old.text);
-END;
-CREATE TRIGGER project_memory_au AFTER UPDATE OF text ON project_memory BEGIN
-  INSERT INTO project_memory_fts(project_memory_fts, rowid, text) VALUES ('delete', old.id, old.text);
-  INSERT INTO project_memory_fts(rowid, text) VALUES (new.id, new.text);
-END;
 CREATE TABLE turn_usage (
   id INTEGER PRIMARY KEY,
   member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,

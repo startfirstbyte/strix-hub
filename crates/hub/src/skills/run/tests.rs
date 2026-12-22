@@ -40,9 +40,8 @@ impl Session {
             .unwrap()
             .code;
         let id = hub
-            .launch_agent(&room, Provider::Claude, "Coder", None, None)
+            .launch_test_agent(&room, Provider::Claude, &["Code"])
             .unwrap();
-        hub.set_writer(&room, Some(id)).unwrap();
         hub.conn()
             .execute("UPDATE rooms SET permission_mode='manual'", [])
             .unwrap();
@@ -60,8 +59,10 @@ impl Session {
             .lock()
             .unwrap()
             .insert(id, CancellationToken::new());
-        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
-            .unwrap();
+        // A chat turn the user started may write.
+        let mut turn = hub.turn_start(id).unwrap();
+        turn.woken_by_user = true;
+        hub.begin_task_turn(id, &turn).unwrap();
         let skill_id = match hub
             .create_skill(&SkillDraft {
                 name: "Release".into(),
@@ -279,11 +280,13 @@ async fn unloaded_skills_unknown_scripts_and_read_only_turns_are_refused_without
     assert!(unloaded.to_string().contains("Load skill"), "{unloaded}");
 
     s.hub.load_skill(&s.key, s.skill_id).unwrap();
-    let other = s
-        .hub
-        .launch_agent(&s.room, Provider::Codex, "Reviewer", None, None)
-        .unwrap();
-    s.hub.set_writer(&s.room, Some(other)).unwrap();
+    s.hub
+        .active_turns
+        .lock()
+        .unwrap()
+        .get_mut(&s.id)
+        .unwrap()
+        .access = Some(crate::agents::TurnAccess::Read);
     let read_only = s.run().await.unwrap_err();
     assert!(
         read_only.to_string().contains("write access"),

@@ -17,7 +17,7 @@ The Hub dispatches tasks whose dependencies are satisfied and passes results to 
 
 ## Plans and Dependencies
 
-Only the Master of a `labels` room creates a `Plan`. A `Task` is a unit of work with a target label, status, and result. A dependency, recorded in `task_deps` and expressed as `after`, delays dispatch until preceding tasks are complete.[^tasks]
+Only the Master of a room creates a `Plan`. A `Task` is a unit of work with a target label, status, and result. A dependency, recorded in `task_deps` and expressed as `after`, delays dispatch until preceding tasks are complete.[^tasks]
 
 ## Assignment and Quota
 

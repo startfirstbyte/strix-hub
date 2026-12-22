@@ -331,9 +331,6 @@ pub(crate) fn label_turn_access(
     turn: &TurnStart,
 ) -> Result<Option<super::TurnAccess>> {
     use super::TurnAccess;
-    if job.flow != "labels" {
-        return Ok(None);
-    }
     let Some(task) = turn.exec_task_id else {
         // A granted permission is useless on a read-only turn, so the retry turn may write.
         return Ok(Some(if turn.woken_by_user || turn.woken_by_grant {

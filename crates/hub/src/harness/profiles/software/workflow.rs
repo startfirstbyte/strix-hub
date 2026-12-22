@@ -26,7 +26,6 @@ fn record_notice(conn: &Connection, task: i64, notice: &str) -> Result<i64> {
         "event",
         &format!("Task #{task}: {notice}"),
         None,
-        "labels",
         Some(task),
     )
 }

@@ -3,20 +3,14 @@ use crate::hub::{Hub, member_by_id};
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// "Always" rules of the room's project for `provider`, project-wide or for the agent's role.
-pub(super) fn always_rules(
-    conn: &Connection,
-    room_id: i64,
-    provider: &str,
-    role_id: Option<i64>,
-) -> Result<Vec<String>> {
+/// "Always" rules of the room's project for `provider`.
+pub(super) fn always_rules(conn: &Connection, room_id: i64, provider: &str) -> Result<Vec<String>> {
     Ok(conn
         .prepare(
             "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
-               AND (pr.role_id IS NULL OR pr.role_id = ?3)",
+             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
         )?
-        .query_map(params![room_id, provider, role_id], |r| r.get(0))?
+        .query_map(params![room_id, provider], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -25,10 +19,9 @@ impl Hub {
     pub(crate) fn permission_rules(&self, project_id: i64) -> Result<Vec<PermissionRuleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT pr.id, pr.project_id, pr.provider, pr.rule, pr.scope, pr.member_id, pr.preexisting, pr.created_at,
-                    pr.role_id, ro.name
-             FROM permission_rules pr LEFT JOIN roles ro ON ro.id = pr.role_id
-             WHERE pr.project_id=?1 AND pr.scope='always' ORDER BY pr.id",
+            "SELECT id, project_id, provider, rule, scope, member_id, preexisting, created_at
+             FROM permission_rules
+             WHERE project_id=?1 AND scope='always' ORDER BY id",
         )?;
         let rows = stmt
             .query_map([project_id], |r| {
@@ -41,8 +34,6 @@ impl Hub {
                     member_id: r.get(5)?,
                     preexisting: r.get::<_, i64>(6)? != 0,
                     created_at: r.get(7)?,
-                    role_id: r.get(8)?,
-                    role: r.get(9)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -86,15 +77,14 @@ impl Hub {
     }
 
     /// Rules for the agent's next turn: the "always" rule of that room project according to the provider
-    /// of the agent (both the project, or in the proper role the agent is holding), plus the "once" rule has not yet
-    /// I'm using the right agent.
+    /// of the agent, plus the "once" rule that agent has not used yet.
     pub(crate) fn turn_rules(&self, member_id: i64) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
-        let (provider, project, role): (String, Option<i64>, Option<i64>) = conn
+        let (provider, project): (String, Option<i64>) = conn
             .query_row(
-                "SELECT m.app, r.project_id, m.role_id FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.id=?1",
+                "SELECT m.app, r.project_id FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.id=?1",
                 [member_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("Member {member_id} does not exist"))?;
@@ -102,12 +92,12 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT id, provider, rule, scope, preexisting, written FROM permission_rules
              WHERE provider = ?1
-               AND ((scope = 'always' AND project_id = ?2 AND (role_id IS NULL OR role_id = ?4))
+               AND ((scope = 'always' AND project_id = ?2)
                     OR (scope = 'once' AND used = 0 AND member_id = ?3))
              ORDER BY id",
         )?;
         let rows = stmt
-            .query_map(params![provider, project, member_id, role], |r| {
+            .query_map(params![provider, project, member_id], |r| {
                 Ok(TurnRule {
                     id: r.get(0)?,
                     provider: r.get(1)?,

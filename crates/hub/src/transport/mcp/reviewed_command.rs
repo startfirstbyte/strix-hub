@@ -134,7 +134,7 @@ mod tests {
                 .unwrap()
                 .code;
             let id = hub
-                .launch_agent(&room, Provider::Antigravity, "Coder", None, None)
+                .launch_test_agent(&room, Provider::Antigravity, &["Code"])
                 .unwrap();
             hub.conn()
                 .execute("UPDATE rooms SET permission_mode='auto'", [])
@@ -162,9 +162,10 @@ mod tests {
         }
 
         fn begin(&self) {
-            self.hub
-                .begin_task_turn(self.id, &self.hub.turn_start(self.id).unwrap())
-                .unwrap();
+            // A chat turn the user started may write.
+            let mut turn = self.hub.turn_start(self.id).unwrap();
+            turn.woken_by_user = true;
+            self.hub.begin_task_turn(self.id, &turn).unwrap();
         }
 
         fn request(&self, command: &str) -> CommandReq {
@@ -317,13 +318,19 @@ mod tests {
         assert!(writer_folder(&s.hub, s.id).is_err());
         s.begin();
         assert!(writer_folder(&s.hub, s.id).is_ok());
-        let other = s
-            .hub
-            .launch_agent(&s.room, Provider::Claude, "Reviewer", None, None)
-            .unwrap();
-        s.hub.set_writer(&s.room, Some(other)).unwrap();
+        let set_access = |access| {
+            s.hub
+                .active_turns
+                .lock()
+                .unwrap()
+                .get_mut(&s.id)
+                .unwrap()
+                .access = Some(access);
+        };
+        set_access(crate::agents::TurnAccess::Read);
         assert!(writer_folder(&s.hub, s.id).is_err());
-        s.hub.set_writer(&s.room, Some(s.id)).unwrap();
+        set_access(crate::agents::TurnAccess::Write);
+        assert!(writer_folder(&s.hub, s.id).is_ok());
         s.hub
             .conn()
             .execute("UPDATE members SET cli_session_id='isolated:test'", [])

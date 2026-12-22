@@ -359,19 +359,18 @@ impl Hub {
         let members: Vec<Value> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, ro.name, m.status, m.folder, m.git_branch, m.app, m.slept_at IS NOT NULL FROM members m
-                 LEFT JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
+                "SELECT m.id, m.label, m.status, m.folder, m.git_branch, m.app, m.slept_at IS NOT NULL FROM members m
+                 WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
             stmt.query_map([rid], |r| {
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?,
                     "label": r.get::<_, String>(1)?,
-                    "role": r.get::<_, Option<String>>(2)?,
-                    "status": r.get::<_, String>(3)?,
-                    "folder": r.get::<_, Option<String>>(4)?,
-                    "branch": r.get::<_, Option<String>>(5)?,
-                    "app": r.get::<_, String>(6)?,
-                    "asleep": r.get::<_, bool>(7)?,
+                    "status": r.get::<_, String>(2)?,
+                    "folder": r.get::<_, Option<String>>(3)?,
+                    "branch": r.get::<_, Option<String>>(4)?,
+                    "app": r.get::<_, String>(5)?,
+                    "asleep": r.get::<_, bool>(6)?,
                 }))
             })?
             .collect::<Result<_, _>>()?
@@ -380,11 +379,7 @@ impl Hub {
             .iter()
             .filter(|m| {
                 // The sleeper window was told to close: not counting as being connected.
-                m["asleep"] != true
-                    && matches!(
-                        m["status"].as_str(),
-                        Some("waiting" | "working" | "waiting_role")
-                    )
+                m["asleep"] != true && matches!(m["status"].as_str(), Some("waiting" | "working"))
             })
             .count();
         Ok(json!({
