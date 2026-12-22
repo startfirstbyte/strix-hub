@@ -599,6 +599,48 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     ));
 }
 
+/// Admit the member's next turn after a permission decision woke it, with no task in play.
+async fn turn_after_permission_decision(
+    decision: &str,
+) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
+    let h = hub();
+    let (room, master, _, _, _) = setup_room_with_worker(&h, "codex");
+    h.grant_full_access(&room).unwrap();
+    let denial = crate::permissions::Denial {
+        tool_name: "Bash".into(),
+        input: serde_json::json!({"command": "git push --force"}),
+    };
+    let id = h.add_permission_requests(master, &[denial]).unwrap()[0];
+    h.decide_permission(id, decision, None, None).unwrap();
+    let sem = tokio::sync::Semaphore::new(1);
+    let running = std::sync::Mutex::default();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (_permit, job, turn) =
+        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(!turn.woken_by_user, "{decision}");
+    assert_eq!(turn.exec_task_id, None, "{decision}");
+    (job, turn)
+}
+
+#[tokio::test]
+async fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
+    let (job, turn) = turn_after_permission_decision("once").await;
+    assert!(turn.woken_by_grant);
+    assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
+    assert!(job.can_write);
+}
+
+#[tokio::test]
+async fn denial_wake_stays_a_read_turn() {
+    let (job, turn) = turn_after_permission_decision("deny").await;
+    assert!(!turn.woken_by_grant);
+    assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Read));
+    assert!(!job.can_write);
+}
+
 #[tokio::test]
 async fn task_label_controls_write_access_for_member_without_code_label() {
     for (label, access) in [

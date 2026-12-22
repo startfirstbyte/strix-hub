@@ -252,17 +252,21 @@ pub(crate) enum PromptOutcome {
 /// Recognize permission notices, including those already stored in room history.
 pub(crate) fn is_permission_notice(body: &str) -> bool {
     body.contains(" requested permission: ")
-        || body.starts_with("Granted permission for `")
+        || is_grant_notice(body)
         || body.starts_with("Allowed once `")
         || body.starts_with("User denied permission for `")
         || body.starts_with("Permission request #")
         || (body.starts_with("Permission for `") && body.ends_with("retry the blocked step."))
         || body.contains(" xin quyền: ")
-        || body.starts_with("Đã cấp quyền `")
         || body.starts_with("Đã cho phép một lần `")
         || body.starts_with("Người dùng từ chối quyền `")
         || body.starts_with("Yêu cầu quyền #")
         || (body.starts_with("Quyền `") && body.ends_with("chạy lại bước bị chặn."))
+}
+
+/// Recognize the grant notice that wakes the requesting member to retry the blocked step.
+pub(crate) fn is_grant_notice(body: &str) -> bool {
+    body.starts_with("Granted permission for `") || body.starts_with("Đã cấp quyền `")
 }
 
 /// Write a line of events into the room and let it wake up a member alone.
