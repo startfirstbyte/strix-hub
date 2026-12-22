@@ -326,6 +326,8 @@ pub(crate) struct TurnStart {
     pub(super) wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
     pub(crate) woken_by_user: bool,
+    /// A Hub grant notice woke the member to retry the step the permission unblocked.
+    pub(crate) woken_by_grant: bool,
     pub(crate) is_plan_report_only: bool,
     /// Open task seen at turn start; only `exec_task_id` drives state and write access.
     pub(crate) task_id: Option<i64>,
@@ -419,6 +421,12 @@ impl Hub {
             })?
             .collect::<Result<_, _>>()?;
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
+        // Only the Hub writes events without a sender, so an agent cannot forge a grant wake.
+        let woken_by_grant = wake_rows.iter().any(|w| {
+            w.sender_id.is_none()
+                && w.kind == "event"
+                && crate::permissions::is_grant_notice(&w.body)
+        });
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
             summarize_wakes(conn, member_id, &wake_rows)?;
         let task_id = if is_plan_report_only {
@@ -461,6 +469,7 @@ impl Hub {
             wakes,
             plan_mark,
             woken_by_user,
+            woken_by_grant,
             is_plan_report_only,
             task_id,
             exec_task_id,

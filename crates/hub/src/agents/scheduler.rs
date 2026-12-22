@@ -335,7 +335,8 @@ pub(crate) fn label_turn_access(
         return Ok(None);
     }
     let Some(task) = turn.exec_task_id else {
-        return Ok(Some(if turn.woken_by_user {
+        // A granted permission is useless on a read-only turn, so the retry turn may write.
+        return Ok(Some(if turn.woken_by_user || turn.woken_by_grant {
             TurnAccess::Write
         } else {
             TurnAccess::Read
