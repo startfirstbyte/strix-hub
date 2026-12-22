@@ -1075,6 +1075,9 @@ fn migrates_v16_database_drops_window_members() {
                  INSERT INTO settings(key, value) VALUES ('replace:rk_abc', '1'), ('khac', 'giu');",
             )
             .unwrap();
+        // Migration 019 adds this column, so the v17 hook must not read it.
+        conn.execute_batch("ALTER TABLE members DROP COLUMN session_context_window")
+            .unwrap();
         conn.pragma_update(None, "user_version", 16).unwrap();
     }
     let conn = open(&path).unwrap();

@@ -560,6 +560,24 @@ struct BriefingMessages {
     called: HashSet<i64>,
 }
 
+/// Undelivered messages that wake `m` although it already read past them, for example a user
+/// request forwarded from a removed Master.
+fn missed_wake_messages(conn: &Connection, m: &Member, after: i64) -> Result<Vec<MessageView>> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT message_id FROM inbox
+             WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL AND message_id <= ?2
+             ORDER BY message_id",
+        )?
+        .query_map(params![m.id, after], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut missed = Vec::with_capacity(ids.len());
+    for id in ids {
+        missed.extend(load_messages(conn, m.room_id, id - 1, id, None, 1)?);
+    }
+    Ok(missed)
+}
+
 fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> {
     let after = m.read_upto.unwrap_or(0);
     let mut msgs = load_messages(
@@ -570,6 +588,8 @@ fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> 
         m.read_upto.map(|_| m.id),
         -1,
     )?;
+    let missed = missed_wake_messages(conn, m, after)?;
+    msgs.splice(0..0, missed);
     // A fresh session also needs the member's own replies, subject to a separate budget.
     let own: HashSet<i64> = match m.read_upto {
         Some(_) => HashSet::new(),
@@ -593,8 +613,8 @@ fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> 
     let called: HashSet<i64> = conn
         .prepare(
             "SELECT message_id FROM inbox
-             WHERE member_id = ?1 AND wake = 1 AND message_id > ?2
-               AND (?3 OR delivered_at IS NULL)",
+             WHERE member_id = ?1 AND wake = 1
+               AND (delivered_at IS NULL OR (?3 AND message_id > ?2))",
         )?
         .query_map(params![m.id, after, m.read_upto.is_some()], |r| r.get(0))?
         .collect::<Result<_, _>>()?;

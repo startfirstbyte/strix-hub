@@ -2808,6 +2808,50 @@ fn removing_master_forwards_pending_user_requests_and_notices_when_empty() {
 }
 
 #[test]
+fn removing_a_mentioned_member_notices_its_pending_user_requests() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, m) = seat(&h, &code, "Master");
+    let (ck, c) = seat(&h, &code, "Coder");
+    drain(&h, &[&mk, &ck]);
+
+    let request = h.post_user(&code, "@Antigravity fix the build").unwrap();
+    assert_eq!(woken(&h, &[m, c]), [false, true]);
+    // The Master also receives this one, so it needs no notice.
+    let shared = h
+        .post_user(&code, "@Claude @Antigravity compare notes")
+        .unwrap();
+    h.remove_member(c).unwrap();
+
+    let notices: Vec<Option<i64>> = h
+        .messages(&code, request)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.body.contains("No agent received this request."))
+        .map(|msg| msg.reply_to)
+        .collect();
+    assert_eq!(notices, [Some(request)], "shared request #{shared}");
+}
+
+#[test]
+fn a_forwarded_request_is_shown_to_a_master_that_already_read_past_it() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (mk, m) = seat(&h, &code, "Master");
+    let (ck, _) = seat(&h, &code, "Coder");
+    drain(&h, &[&mk, &ck]);
+
+    let request = h.post_user(&code, "build the release report").unwrap();
+    h.post_user(&code, "@Antigravity check the logs").unwrap();
+    let line = format!("#{request} User: build the release report");
+    assert!(h.read(&ck).unwrap().contains(&line), "read as context");
+    h.remove_member(m).unwrap();
+
+    assert_eq!(h.read(&ck).unwrap().matches(&line).count(), 1);
+    assert!(!h.read(&ck).unwrap().contains(&line), "shown only once");
+}
+
+#[test]
 fn briefing_clips_oversized_wake_message_instead_of_omitting_it() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;

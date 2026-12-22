@@ -336,26 +336,11 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<RemovalOutcome> {
             });
         }
     }
-    let has_remaining: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM members WHERE room_id = ?1 AND status != 'removed')",
-        [m.room_id],
-        |r| r.get(0),
-    )?;
-    if !has_remaining && !pending_user_msgs.is_empty() {
-        tracing::debug!(
-            target: super::LOG_TARGET,
-            room = m.room_id,
-            member = m.id,
-            unreceived = pending_user_msgs.len(),
-            "No remaining members to receive pending user requests"
-        );
-        return Ok(RemovalOutcome {
-            new_master_label: None,
-            woken_member: None,
-            unreceived_user_msgs: pending_user_msgs,
-        });
-    }
-    Ok(RemovalOutcome::default())
+    // Nobody takes over a request addressed to a departed member, so the room reports it.
+    Ok(RemovalOutcome {
+        unreceived_user_msgs: pending_user_msgs,
+        ..RemovalOutcome::default()
+    })
 }
 
 /// Migration v17: for all former window members (`launched_by_hub = 0`) to leave the room, like
@@ -370,26 +355,20 @@ pub(crate) fn remove_window_members(tx: &rusqlite::Transaction<'_>) -> Result<()
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for room_id in rooms {
-        let ids: Vec<i64> = tx
+        // Read only columns that exist at v17. `Member` needs later ones.
+        let members: Vec<(i64, String)> = tx
             .prepare(
-                "SELECT id FROM members
+                "SELECT id, label FROM members
                  WHERE room_id = ?1 AND launched_by_hub = 0 AND status != 'removed' ORDER BY id",
             )?
-            .query_map([room_id], |r| r.get(0))?
+            .query_map([room_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
-        let members: Vec<Member> = ids
-            .iter()
-            .map(|&id| member_by_id(tx, id))
-            .collect::<Result<_>>()?;
         // Mark removed and drop the previous group's undelivered message, then select the new Master.
-        for m in &members {
-            tx.execute(
-                "UPDATE members SET status = 'removed' WHERE id = ?1",
-                [m.id],
-            )?;
+        for (id, _) in &members {
+            tx.execute("UPDATE members SET status = 'removed' WHERE id = ?1", [id])?;
             tx.execute(
                 "DELETE FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL",
-                [m.id],
+                [id],
             )?;
         }
         // This hook runs at v17, when `rooms.flow` still exists. Roles rooms skip the labels
@@ -399,13 +378,13 @@ pub(crate) fn remove_window_members(tx: &rusqlite::Transaction<'_>) -> Result<()
             [room_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        for m in &members {
-            insert_event(tx, room_id, &format!("{} has left the room.", m.label))?;
+        for (_, label) in &members {
+            insert_event(tx, room_id, &format!("{label} has left the room."))?;
         }
         if flow != "labels" {
             continue;
         }
-        if master.is_some_and(|mm| ids.contains(&mm)) {
+        if members.iter().any(|(id, _)| master == Some(*id)) {
             let next: Option<(i64, String)> = tx
                 .query_row(
                     "SELECT id, label FROM members
@@ -431,8 +410,8 @@ pub(crate) fn remove_window_members(tx: &rusqlite::Transaction<'_>) -> Result<()
                 )?;
             }
         }
-        for m in &members {
-            crate::tasks::cancel_tasks_at_v17(tx, m.id)?;
+        for (id, _) in &members {
+            crate::tasks::cancel_tasks_at_v17(tx, *id)?;
         }
     }
     Ok(())
