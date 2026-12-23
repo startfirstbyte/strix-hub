@@ -335,10 +335,40 @@ fn handle_startup_build_error<G, E: std::fmt::Display>(
     shutdown_app(stop, hub, logging);
 }
 
+/// How long after [`HUB_STOP_WAIT`] a signalled app may still take to close its window.
+#[cfg(unix)]
+const WINDOW_CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// A signal would kill the app without `RunEvent::Exit` and leave its agents running. Listen
+/// from before the Hub starts, and put the app handle in the result once the app is built.
+#[cfg(unix)]
+fn exit_on_stop_signal(stop: CancellationToken) -> Arc<OnceLock<tauri::AppHandle>> {
+    let window = Arc::new(OnceLock::<tauri::AppHandle>::new());
+    let built = window.clone();
+    tauri::async_runtime::spawn(async move {
+        strix::stop_signal().await;
+        tracing::info!("Received a stop signal");
+        // Stops the agents even when the window thread does not answer.
+        stop.cancel();
+        if let Some(app) = built.get() {
+            app.exit(0);
+        }
+        // The signal no longer kills the app by itself, so a stuck window must not keep it open.
+        tokio::time::sleep(HUB_STOP_WAIT + WINDOW_CLOSE_WAIT).await;
+        for session in LOGIN_SESSIONS.drain() {
+            session.cancel();
+        }
+        std::process::exit(0);
+    });
+    window
+}
+
 /// Running the app.
 pub fn run() {
     let mut logging = strix::logging::init_logging(&strix::data_dir(), "app.log");
     let ct = CancellationToken::new();
+    #[cfg(unix)]
+    let window = exit_on_stop_signal(ct.clone());
     let mut hub = match start_hub(ct.clone()) {
         Ok(hub) => Some(hub),
         Err(e) => {
@@ -376,6 +406,8 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    #[cfg(unix)]
+    window.get_or_init(|| app.handle().clone());
     let stop = shutdown.clone();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {

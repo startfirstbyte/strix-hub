@@ -4,8 +4,9 @@
 //! the tree. Each process also has a memory limit.
 //!
 //! On Unix, the process leads its own group. Dropping [`ProcessTree`] kills that group, and while
-//! the main process still runs also the descendants that moved to a group of their own. If the
-//! Hub process is killed, the tree keeps running.
+//! the main process still runs also the descendants that moved to a group of their own, including
+//! those whose parent already exited: Linux keeps them below the main process, and macOS records
+//! them while it runs. If the Hub process is killed, the tree keeps running.
 
 use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
@@ -95,11 +96,14 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     }
     #[cfg(unix)]
     {
-        let child = cmd.process_group(0).spawn()?;
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        adopt_orphans(cmd);
+        let child = cmd.spawn()?;
         let pid = child
             .id()
             .ok_or_else(|| std::io::Error::other("spawned process has no PID"))?;
-        let group = ProcessGroup(pid as libc::pid_t);
+        let group = ProcessGroup::new(pid as libc::pid_t);
         Ok((child, ProcessTree { _group: group }))
     }
 }
@@ -111,24 +115,69 @@ pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, Proce
     win::spawn(cmd, limit, true)
 }
 
+/// Make the process adopt the orphans below it, so that [`descendants`] still finds them.
+#[cfg(target_os = "linux")]
+fn adopt_orphans(cmd: &mut Command) {
+    // SAFETY: Between fork and exec the closure only calls `prctl`, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+}
+
 /// The group a spawned process leads. Dropping it kills every process left in the group.
 #[cfg(unix)]
-struct ProcessGroup(libc::pid_t);
+struct ProcessGroup {
+    leader: libc::pid_t,
+    #[cfg(target_os = "macos")]
+    watch: Option<watch::Watch>,
+}
+
+#[cfg(unix)]
+impl ProcessGroup {
+    fn new(leader: libc::pid_t) -> Self {
+        Self {
+            leader,
+            #[cfg(target_os = "macos")]
+            watch: watch::Watch::start(leader)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "Could not record the processes of a command");
+                })
+                .ok(),
+        }
+    }
+}
 
 #[cfg(unix)]
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         // SAFETY: Signal 0 only checks whether the process exists.
-        let running = unsafe { libc::kill(self.0, 0) } == 0;
+        let running = unsafe { libc::kill(self.leader, 0) } == 0;
         // List them first: descendants of a dead parent can no longer be found.
-        let descendants = if running {
-            descendants(self.0)
+        let below = if running {
+            descendants(self.leader)
         } else {
             Vec::new()
         };
+        #[cfg(target_os = "macos")]
+        let below = {
+            let mut below = below;
+            if let Some(watch) = self.watch.take() {
+                let recorded = watch.finish();
+                // A command that exited by itself ends only its own group.
+                if running {
+                    below.extend(recorded);
+                }
+            }
+            below
+        };
         // SAFETY: A negative PID addresses the process group created for this command.
-        unsafe { libc::kill(-self.0, libc::SIGKILL) };
-        for pid in descendants {
+        unsafe { libc::kill(-self.leader, libc::SIGKILL) };
+        for pid in below {
             // SAFETY: The process descended from this command a moment ago. When it leads no
             // group, the first call fails without effect.
             unsafe {
@@ -570,6 +619,8 @@ async fn wait_with(
     })
 }
 
+#[cfg(target_os = "macos")]
+mod watch;
 #[cfg(windows)]
 mod win;
 
