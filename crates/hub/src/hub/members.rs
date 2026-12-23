@@ -139,6 +139,11 @@ impl Hub {
             bail!("{} has left the room", m.label);
         }
         let tx = conn.unchecked_transaction()?;
+        // Read before the removal drops the unread ones.
+        let asked: Vec<i64> = tx
+            .prepare("SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1")?
+            .query_map([m.id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         let outcome = remove_inner(&tx, &m)?;
         insert_event(&tx, m.room_id, &format!("{} has left the room.", m.label))?;
         if let Some(other_label) = outcome.new_master_label {
@@ -155,7 +160,7 @@ impl Hub {
                 params![m.room_id, msg_id, NO_RECIPIENT_NOTICE],
             )?;
         }
-        let woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
+        let woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id, &asked)?;
         tx.commit()?;
         if let Err(error) = self.end_full_access_without_writers(&conn, m.room_id) {
             tracing::warn!(room = m.room_id, %error, "Could not finish ending Full access");

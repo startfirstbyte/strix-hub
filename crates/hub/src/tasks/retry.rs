@@ -90,7 +90,7 @@ fn wake_assignee(conn: &Connection, failed: &FailedTask<'_>, attempt: &str) -> R
     deliver_assignment(conn, failed.room, message, failed.member)
 }
 
-fn has_unread_wake(conn: &Connection, task: i64, member: i64) -> Result<bool> {
+pub(super) fn has_unread_wake(conn: &Connection, task: i64, member: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM inbox i JOIN messages m ON m.id = i.message_id
          WHERE i.member_id = ?2 AND i.wake = 1 AND i.delivered_at IS NULL AND m.task_id = ?1)",

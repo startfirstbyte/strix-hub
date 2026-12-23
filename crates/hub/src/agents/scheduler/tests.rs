@@ -616,3 +616,58 @@ fn rooms_on_one_working_tree_take_turns_writing() {
         "a nested repository is another working tree"
     );
 }
+
+#[test]
+fn a_stopped_member_does_not_restart_for_another_attempt_at_its_failed_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let claude = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let codex = hub
+        .launch_test_agent(&room.code, Provider::Codex, &["Code"])
+        .unwrap();
+    let master_key: String = hub
+        .conn()
+        .query_row(
+            "SELECT session_key FROM members WHERE id = ?1",
+            [claude],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut cooldown = HashMap::new();
+    let fail_turn = |cooldown: &mut HashMap<i64, Cooldown>| {
+        let started = Instant::now();
+        let (job, turn, cancel, _) = read_turn(&hub, codex);
+        let result = Err(anyhow::anyhow!("stream disconnected"));
+        let result = finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &result);
+        let done = TurnDone {
+            member_id: codex,
+            result,
+            started,
+            inbox_mark: turn.inbox_mark,
+        };
+        note_turn_done(&hub, cooldown, &done);
+    };
+    hub.post_user(&room.code, "@Codex hello").unwrap();
+    fail_turn(&mut cooldown);
+    fail_turn(&mut cooldown);
+    let task = crate::tasks::TaskSpec {
+        ref_id: None,
+        label: "Code".into(),
+        provider: Some("codex".into()),
+        title: "Work".into(),
+        brief: None,
+        after: None,
+    };
+    hub.create_tasks(&master_key, &[task]).unwrap();
+    hub.dispatch_for_test(&room.code);
+    fail_turn(&mut cooldown);
+
+    assert!(is_paused(&hub, &mut cooldown, codex));
+
+    hub.post_agent(&master_key, "@Codex look at this instead", None)
+        .unwrap();
+    assert!(!is_paused(&hub, &mut cooldown, codex));
+}

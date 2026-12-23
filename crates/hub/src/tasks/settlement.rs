@@ -29,6 +29,8 @@ pub(crate) struct TaskTurnInput<'a> {
     /// In turn, the agent called `hub_task_update` for this very thing.
     pub(crate) mcp_updated_this_task: bool,
     pub(crate) woken_by_user: bool,
+    /// The turn was woken to report the outcome of the task.
+    pub(crate) reminded: bool,
     pub(crate) claude_denied: bool,
     /// The final answer of the turn.
     pub(crate) reply: Option<&'a str>,
@@ -45,8 +47,8 @@ pub(crate) enum TaskTurnDecision {
     KeepRunningPendingPermission,
     /// An explicit update stands, and a chat reply alone cannot change the task.
     KeepTaskState,
-    /// Full access was revoked: the task waits for the user's next message.
-    AwaitUser,
+    /// The hub cannot infer an outcome: the task waits for the user's next message.
+    AwaitUser { note: &'static str },
     /// The answer starts with `ASK`: the `running` and wait for the other (see `ask_waiting_on`).
     Ask { note: Option<String> },
     /// The answer starts with `BLOCKED`: the `blocked`.
@@ -58,13 +60,28 @@ pub(crate) enum TaskTurnDecision {
 /// Note of a task whose turn ended because Full access was revoked.
 const REVOKED_NOTE: &str = "Full access was revoked. Check for partial changes, then send the assignee a message to continue.";
 
+/// Note of a task whose assignee was asked for its outcome and gave none.
+const UNREPORTED_NOTE: &str =
+    "The assignee did not report an outcome. Send it a message to continue, or mark the task done.";
+/// Start of the message that asks an assignee for the outcome of its task.
+const REPORT_REMINDER_PREFIX: &str = "Report task #";
+
+fn states_outcome(reply: Option<&str>) -> bool {
+    reply.is_some_and(|reply| {
+        // "DONE." only states an outcome: a reply without a keyword already means done.
+        ["DONE", "DONE.", "ASK", "BLOCKED"]
+            .iter()
+            .any(|keyword| starts_with_keyword(reply, keyword))
+    })
+}
+
 /// Only turns without a user chat wake may infer an outcome from the reply.
 pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.revoked {
         return if input.mcp_updated_this_task {
             TaskTurnDecision::KeepTaskState
         } else {
-            TaskTurnDecision::AwaitUser
+            TaskTurnDecision::AwaitUser { note: REVOKED_NOTE }
         };
     }
     if input.stopped {
@@ -78,7 +95,16 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.has_pending_permission {
         return TaskTurnDecision::KeepRunningPendingPermission;
     }
-    if input.mcp_updated_this_task || input.woken_by_user {
+    if input.mcp_updated_this_task {
+        return TaskTurnDecision::KeepTaskState;
+    }
+    // A turn that was asked for the outcome has to state it.
+    if input.reminded && (input.woken_by_user || !states_outcome(input.reply)) {
+        return TaskTurnDecision::AwaitUser {
+            note: UNREPORTED_NOTE,
+        };
+    }
+    if input.woken_by_user {
         return TaskTurnDecision::KeepTaskState;
     }
     match decide_task_reply(input.reply) {
@@ -315,10 +341,22 @@ fn apply_turn_decision(
                     Stage::Wait(None)
                 };
                 stage_history::record(tx, ctx.task_id, stage);
+                if ctx.prior_waiting_on.is_none() {
+                    woken.extend(remind_to_report(tx, ctx)?);
+                }
             }
         }
-        TaskTurnDecision::AwaitUser => {
-            apply(Event::Wait(WaitingOn::User, Some(REVOKED_NOTE)))?;
+        TaskTurnDecision::AwaitUser { note } => {
+            apply(Event::Wait(WaitingOn::User, Some(note)))?;
+            insert_message(
+                tx,
+                ctx.room_id,
+                None,
+                "event",
+                &format!("Task #{} waits for you. {note}", ctx.task_id),
+                None,
+                Some(ctx.task_id),
+            )?;
         }
         TaskTurnDecision::Ask { note } => {
             // `reply` I'm sure there's a decision to be made. `Ask`.
@@ -378,6 +416,109 @@ fn wake_requeued_task(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i
         Some(ctx.task_id),
     )?;
     deliver_assignment(tx, ctx.room_id, msg_id, ctx.member_id)
+}
+
+/// A chat turn leaves the task as it is. Ask once for its outcome, or nothing wakes the assignee
+/// for it again.
+fn remind_to_report(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i64>> {
+    let stalled: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks
+                       WHERE id = ?1 AND status = 'running' AND waiting_on IS NULL)",
+        [ctx.task_id],
+        |r| r.get(0),
+    )?;
+    if !stalled || retry::has_unread_wake(tx, ctx.task_id, ctx.member_id)? {
+        return Ok(Vec::new());
+    }
+    let body = format!(
+        "{REPORT_REMINDER_PREFIX}{} for @{}: {}. The last turn answered a chat message and left the task open. Call hub_task_update with done, waiting, or blocked, or start the reply with DONE, ASK, or BLOCKED.",
+        ctx.task_id, ctx.member_label, ctx.title
+    );
+    let message = insert_message(
+        tx,
+        ctx.room_id,
+        None,
+        "event",
+        &body,
+        None,
+        Some(ctx.task_id),
+    )?;
+    deliver_assignment(tx, ctx.room_id, message, ctx.member_id)
+}
+
+/// Whether the turn was woken to report the outcome of the task.
+fn asked_to_report(tx: &Connection, wakes: &[i64], task: i64) -> Result<bool> {
+    for message in wakes {
+        let reminder: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages
+                           WHERE id = ?1 AND task_id = ?2 AND member_id IS NULL
+                             AND kind = 'event' AND instr(body, ?3) = 1)",
+            params![message, task, REPORT_REMINDER_PREFIX],
+            |r| r.get(0),
+        )?;
+        if reminder {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The turn of `answerer` took these messages and is over. A task whose assignee asked a question
+/// in one of them, and that nobody else can still answer, waits for the user instead.
+pub(super) fn escalate_unanswered(
+    conn: &Connection,
+    room_id: i64,
+    answerer: i64,
+    messages: &[i64],
+) -> Result<()> {
+    for message in messages {
+        let question: Option<(i64, String, String)> = conn
+            .query_row(
+                "SELECT t.id, m.label, asker.label
+                 FROM messages q
+                 JOIN tasks t ON t.id = q.task_id AND t.member_id = q.member_id
+                 JOIN members asker ON asker.id = t.member_id
+                 JOIN members m ON m.id = ?2
+                 WHERE q.id = ?1 AND t.member_id <> ?2
+                   AND t.status = 'running' AND t.waiting_on = 'provider'
+                   AND NOT EXISTS(SELECT 1 FROM harness_completions c WHERE c.task_id = t.id)
+                   AND NOT EXISTS(
+                       SELECT 1 FROM inbox i JOIN messages a ON a.id = i.message_id
+                       WHERE i.member_id = t.member_id AND i.wake = 1 AND i.delivered_at IS NULL
+                         AND (a.member_id IS NOT NULL OR a.task_id = t.id))
+                   AND NOT EXISTS(
+                       SELECT 1 FROM inbox i JOIN messages other ON other.id = i.message_id
+                       JOIN members r ON r.id = i.member_id
+                       WHERE other.task_id = t.id AND other.member_id = t.member_id
+                         AND i.member_id <> t.member_id AND i.wake = 1 AND r.status <> 'removed'
+                         AND (i.delivered_at IS NULL OR (r.status = 'working' AND r.id <> ?2)))",
+                params![message, answerer],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((task, answerer_label, asker_label)) = question else {
+            continue;
+        };
+        let note = format!(
+            "@{answerer_label} did not answer the question of @{asker_label}. Send @{asker_label} a message to continue."
+        );
+        status::apply(
+            conn,
+            Target::Known(task, TaskStatus::Running),
+            Actor::Turn,
+            Event::Wait(WaitingOn::User, Some(&note)),
+        )?;
+        insert_message(
+            conn,
+            room_id,
+            None,
+            "event",
+            &format!("Task #{task} waits for you. {note}"),
+            None,
+            Some(task),
+        )?;
+    }
+    Ok(())
 }
 
 fn finalize_pending_results(
@@ -508,6 +649,7 @@ impl Hub {
                     has_pending_permission,
                     mcp_updated_this_task: updated_this_task,
                     woken_by_user: turn.woken_by_user,
+                    reminded: asked_to_report(&tx, &turn.wakes, task_id)?,
                     claude_denied,
                     reply,
                 });
@@ -542,6 +684,8 @@ impl Hub {
                     &tx, room_id, member_id, excused,
                 )?);
             }
+
+            escalate_unanswered(&tx, room_id, member_id, &turn.wakes)?;
 
             let dispatch_woken = dispatch_and_report_for(&tx, room_id, Some(member_id))?;
             for id in dispatch_woken {

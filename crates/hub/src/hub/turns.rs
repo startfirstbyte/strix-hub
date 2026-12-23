@@ -313,7 +313,7 @@ pub(crate) struct TurnStart {
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
     pub(crate) message_mark: i64,
     /// The wake-up call is waiting, which is why it's opening.
-    pub(super) wakes: Vec<i64>,
+    pub(crate) wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
     pub(crate) woken_by_user: bool,
     /// A Hub grant notice woke the member to retry the step the permission unblocked.
