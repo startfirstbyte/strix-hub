@@ -94,7 +94,7 @@ async fn live_room_auto_review() -> Result<()> {
         if !ok {
             failures.push(job.provider);
         }
-        hub.settle_inbox(member, turn.inbox_mark)?;
+        hub.settle_inbox(member, &turn)?;
     }
     cancel.cancel();
     anyhow::ensure!(failures.is_empty(), "Failed turns: {failures:?}");

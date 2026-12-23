@@ -2063,7 +2063,7 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
     };
     // The slide starts like agent_loop: inbox locks, rule marks, rule readings.
     let mut job = hub.agent_job(id).unwrap().unwrap();
-    let mark = hub.turn_start(id).unwrap().inbox_mark;
+    let turn = hub.turn_start(id).unwrap();
     let before = hub.max_rule_id().unwrap();
     hub.load_turn_rules(&mut job);
     let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
@@ -2073,7 +2073,7 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
         .unwrap()[0];
     hub.decide_permission(req, "always", None, None).unwrap();
     assert!(hub.read(&key).unwrap().contains("Granted permission for"));
-    hub.settle_inbox(id, mark).unwrap();
+    hub.settle_inbox(id, &turn).unwrap();
     hub.set_agent_status(id, "waiting", None).unwrap();
     assert!(!hub.agents_with_work().unwrap().contains(&id));
     // After the turn: the turn rule does not bring → messages to call the next turn.
@@ -2128,7 +2128,7 @@ fn permission_denial_survives_a_turn_that_skips_read() {
     hub.decide_permission(request, "deny", None, Some(reason))
         .unwrap();
     let turn = hub.turn_start(job.member_id).unwrap();
-    hub.settle_inbox(job.member_id, turn.inbox_mark).unwrap();
+    hub.settle_inbox(job.member_id, &turn).unwrap();
 
     assert!(!hub.has_wake(job.member_id).unwrap());
     assert!(hub.read(&job.key).unwrap().contains(reason));

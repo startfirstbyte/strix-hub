@@ -129,7 +129,7 @@ impl RoomBriefing {
             } else {
                 None
             };
-            settle_inbox_through(conn, member_id, through, mark)?;
+            settle_inbox_through(conn, member_id, through, mark, None)?;
         }
         Ok(())
     }

@@ -636,7 +636,7 @@ fn permission_decision_turn(
     h.decide_permission(id, decision, None, None).unwrap();
     if mid_turn {
         let mark = h.turn_start(master).unwrap().inbox_mark;
-        crate::tasks::settle_inbox_through(&h.conn(), master, mark, None).unwrap();
+        crate::tasks::settle_inbox_through(&h.conn(), master, mark, None, None).unwrap();
         assert!(
             h.notify_rules_granted_mid_turn(master, before, &[])
                 .unwrap()

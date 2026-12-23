@@ -308,7 +308,8 @@ pub(crate) struct TurnStart {
     // Log deduplication is independent of task settlement.
     pub(crate) claude_denial_logged: bool,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
-    /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
+    /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be
+    /// delivered, except for a wake raised after the turn started (see `wakes`).
     pub(crate) inbox_mark: i64,
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
     pub(crate) message_mark: i64,
