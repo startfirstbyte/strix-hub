@@ -61,20 +61,28 @@ pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Mark the member's messages up to `through` as delivered.
+///
+/// A read shows every waiting request and passes `None` as `wakes_at_start`. The end of a turn
+/// passes the wakes the turn started with: a wake raised later, even on an older message, was not
+/// in its view and stays pending.
 pub(crate) fn settle_inbox_through(
     conn: &Connection,
     member_id: i64,
     through: i64,
     turn_read_mark: Option<i64>,
+    wakes_at_start: Option<&[i64]>,
 ) -> Result<()> {
+    let wakes_at_start = wakes_at_start.map(serde_json::to_string).transpose()?;
     conn.execute(
         "UPDATE inbox SET delivered_at = unixepoch(),
              turn_read_mark = CASE WHEN ?3 IS NOT NULL AND wake = 1 AND EXISTS (
                  SELECT 1 FROM messages msg
                  WHERE msg.id = inbox.message_id AND msg.member_id IS NULL AND msg.kind = 'chat'
              ) THEN ?3 END
-         WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL",
-        params![member_id, through, turn_read_mark],
+         WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL
+           AND (?4 IS NULL OR wake = 0 OR message_id IN (SELECT value FROM json_each(?4)))",
+        params![member_id, through, turn_read_mark, wakes_at_start],
     )?;
     Ok(())
 }

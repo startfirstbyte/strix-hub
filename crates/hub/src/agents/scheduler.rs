@@ -112,7 +112,7 @@ impl Hub {
 
     /// Revoking Full access stops the turn, so its messages must not start it again in the
     /// room's mode and repeat partial work. Restart and Resume still redo them.
-    fn settle_stopped_full_access_turn(&self, job: &AgentJob, started: Instant, inbox_mark: i64) {
+    fn settle_stopped_full_access_turn(&self, job: &AgentJob, started: Instant, turn: &TurnStart) {
         let member_id = job.member_id;
         let reopened = crate::lock_or_recover(&self.resumed_at, "resumed_at")
             .get(&member_id)
@@ -125,7 +125,7 @@ impl Hub {
             job.label
         );
         let settled = self
-            .settle_inbox(member_id, inbox_mark)
+            .settle_inbox(member_id, turn)
             .and_then(|()| self.agent_event(member_id, &notice));
         if let Err(e) = settled {
             tracing::warn!(target: super::LOG_TARGET, "Agent #{member_id}: could not settle the stopped turn: {e}");
@@ -320,8 +320,14 @@ impl Hub {
 impl Hub {
     /// After a turn, consider the prefixed messages to be delivered, even if the agent is not.
     /// hub_read: Avoid running around for a while.
-    pub(super) fn settle_inbox(&self, member_id: i64, upto: i64) -> Result<()> {
-        crate::tasks::settle_inbox_through(&self.conn(), member_id, upto, None)
+    pub(super) fn settle_inbox(&self, member_id: i64, turn: &TurnStart) -> Result<()> {
+        crate::tasks::settle_inbox_through(
+            &self.conn(),
+            member_id,
+            turn.inbox_mark,
+            None,
+            Some(&turn.wakes),
+        )
     }
 }
 
@@ -939,13 +945,14 @@ fn settle_turn_inbox(
             id,
             turn.inbox_mark,
             Some(turn.message_mark),
+            Some(&turn.wakes),
         ) {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
         }
     } else if cancelled.is_cancelled()
         && job.permission_mode == Some(RoomPermissionMode::FullAccess)
     {
-        hub.settle_stopped_full_access_turn(job, started, turn.inbox_mark);
+        hub.settle_stopped_full_access_turn(job, started, turn);
     }
 }
 

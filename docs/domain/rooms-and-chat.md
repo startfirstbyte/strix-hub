@@ -28,6 +28,7 @@ The Master coordinates the room and delegates work by label. The room stores the
 - `messages` stores the conversation. `inbox` records delivery to each member and can mark a message as a wake-up. `hub_history` rereads messages while preserving delivery state and read position.[^hub]
 - The briefing never leaves out a message that woke the agent and is still undelivered, even if the agent already read past it. If such messages exceed the message budget, the Hub shortens them and adds the message ID and the `hub_history` call that returns the full text. [Briefing](../../crates/hub/src/hub/briefing.rs).
 - When the Master is removed, its undelivered user requests move to the new Master and wake it. When another member is removed, or nobody remains, a room event replies to each request that no agent received. [Member removal](../../crates/hub/src/hub/members.rs).
+- When a turn succeeds, or revoking Full access stops it, the Hub marks as delivered the messages that were in the inbox when the turn started. A wake raised after that, such as a forwarded request or a repeated final reply, stays pending and gives the agent another turn, even if its message is older. [Inbox settlement](../../crates/hub/src/tasks/dispatch.rs).
 
 ## Posting and Recording Replies
 

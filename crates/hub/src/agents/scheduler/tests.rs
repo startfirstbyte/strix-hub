@@ -617,6 +617,80 @@ fn removing_a_member_mid_turn_reports_the_requests_it_read_and_left_unanswered()
 }
 
 #[test]
+fn a_request_forwarded_during_the_new_masters_turn_waits_for_its_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let claude = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let codex = hub
+        .launch_test_agent(&room.code, Provider::Codex, &["Planning"])
+        .unwrap();
+    hub.set_master(&room.code, claude).unwrap();
+    hub.post_user(&room.code, "please fix the upload bug")
+        .unwrap();
+    // Newer than the request, so the request is older than the turn's inbox mark.
+    hub.post_user(&room.code, "@Codex check the logs").unwrap();
+    let started = Instant::now();
+    let (job, turn, cancel, briefing) = read_turn(&hub, codex);
+    assert!(briefing.contains("please fix the upload bug"), "{briefing}");
+
+    hub.remove_member(claude).unwrap();
+    let done = Ok(Some("The logs are clean.".to_owned()));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &done);
+
+    assert!(hub.agents_with_work_after(0).unwrap().contains(&codex));
+}
+
+#[test]
+fn a_final_reply_wake_raised_during_the_masters_turn_waits_for_its_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let claude = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let codex = hub
+        .launch_test_agent(&room.code, Provider::Codex, &["Planning"])
+        .unwrap();
+    hub.set_master(&room.code, codex).unwrap();
+    let master_key: String = hub
+        .conn()
+        .query_row(
+            "SELECT session_key FROM members WHERE id = ?1",
+            [codex],
+            |row| row.get(0),
+        )
+        .unwrap();
+    hub.post_agent(&master_key, "@Claude check the logs", None)
+        .unwrap();
+    let worker_started = Instant::now();
+    let (worker_job, worker_turn, worker_cancel, _) = read_turn(&hub, claude);
+    // The post wakes nobody. The final reply that repeats it wakes the Master.
+    hub.post_agent(&worker_job.key, "The logs are clean.", None)
+        .unwrap();
+
+    hub.post_user(&room.code, "@Codex any news?").unwrap();
+    let started = Instant::now();
+    let (job, turn, cancel, _) = read_turn(&hub, codex);
+    let reply = Ok(Some("The logs are clean.".to_owned()));
+    finish_scheduled_turn(
+        &hub,
+        &worker_job,
+        &worker_turn,
+        worker_started,
+        &worker_cancel,
+        i64::MAX,
+        &reply,
+    );
+    let done = Ok(Some("Still waiting for the check.".to_owned()));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &done);
+
+    assert!(hub.agents_with_work_after(0).unwrap().contains(&codex));
+}
+
+#[test]
 fn a_draining_turn_does_not_give_a_removed_member_its_requests_back() {
     // The second case keeps the read mark, so only the redelivery itself can refuse.
     for removed_by_the_room in [true, false] {
