@@ -76,8 +76,9 @@ jobs:
             }
 
             function extractSection(text, heading) {
+              // With the "m" flag `$` ends at the first line, so match the end of the text instead.
               const re = new RegExp(
-                `^###\\s+${escapeRegex(heading)}\\s*\\n([\\s\\S]*?)(?=\\n###\\s|$)`,
+                `^###\\s+${escapeRegex(heading)}[^\\S\\n]*\\n([\\s\\S]*?)(?=^###\\s|(?![\\s\\S]))`,
                 "m"
               );
               const m = text.match(re);
@@ -98,7 +99,7 @@ jobs:
             }
 
             // Determine the target branch/ref
-            let ref = extractSection(body, "Branch / Ref");
+            let ref = extractSection(body, "Branch / Ref").split("\n")[0].trim();
             if (!ref) {
               const refMatch = body.match(/^(?:branch|ref):\s*(\S+)\s*$/im);
               if (refMatch) {
@@ -535,8 +536,9 @@ jobs:
 
             function extractSection(text, heading) {
               const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              // With the "m" flag `$` ends at the first line, so match the end of the text instead.
               const re = new RegExp(
-                `^###\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=\\n###\\s|$)`,
+                `^###\\s+${escaped}[^\\S\\n]*\\n([\\s\\S]*?)(?=^###\\s|(?![\\s\\S]))`,
                 "m"
               );
               const m = text.match(re);

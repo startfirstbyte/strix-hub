@@ -23,6 +23,7 @@ pub(crate) use prompts::prompt;
 pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
 pub use scheduler::agent_loop;
+pub(crate) use scheduler::report_unanswered_requests;
 #[cfg(test)]
 pub(crate) use scheduler::{ReadRequests, RunningTurns, admit_agent_turn, label_turn_access};
 use serde::Serialize;
