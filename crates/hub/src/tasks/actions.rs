@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::dispatch::{
     cascade_cancel_dependents, defer_behind_open_task, deliver_assignment, dispatch_and_report,
 };
+use super::handoff;
 use super::retry;
 use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{PlanView, TaskView, UpdateState};
@@ -407,9 +408,12 @@ impl Hub {
                     {
                         woken
                     } else {
-                        let body = format!(
+                        let mut body = format!(
                             "Retrying task #{task_id} for @{m_label} ({label_name}): {title}"
                         );
+                        if let Some(context) = handoff::assignment_context(&tx, task_id)? {
+                            body.push_str(&context);
+                        }
                         let msg_id = insert_message(
                             &tx,
                             room_id,

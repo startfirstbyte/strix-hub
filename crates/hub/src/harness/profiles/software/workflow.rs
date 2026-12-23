@@ -142,6 +142,12 @@ pub(crate) fn follow_up_reviews(
     Ok(woken)
 }
 
+/// Drop the evidence and unfinished reviews of a task whose new assignee has to verify it again.
+pub(crate) fn discard_verification(conn: &Connection, task: i64) -> Result<()> {
+    verification::clear_submission(conn, task)?;
+    verification::reopen_assignment(conn, task)
+}
+
 const AWAITS_REVIEW_DECISION: &str = "t.status = 'running' AND t.waiting_on = 'user'
      AND EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = t.id)
      AND EXISTS (SELECT 1 FROM task_gate_state g WHERE g.task_id = t.id AND g.result = 'wait'

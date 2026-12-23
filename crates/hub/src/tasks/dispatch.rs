@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::assignment;
+use super::handoff;
 use super::retry::MAX_TURN_ATTEMPTS;
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
@@ -432,11 +433,9 @@ fn dispatch_task(
         task.id, member.label, task.label_name, task.title
     );
     if let Some(previous) = previous {
-        use std::fmt::Write;
-        write!(
-            body,
-            "\nContinue the unfinished work from @{previous}. Review `git status` and `git diff` in the project before making changes."
-        )?;
+        body.push_str(&handoff::continue_from(previous));
+    } else if let Some(context) = handoff::assignment_context(conn, task.id)? {
+        body.push_str(&context);
     }
     let msg_id = insert_message(conn, room_id, None, "event", &body, None, Some(task.id))?;
     deliver_assignment(conn, room_id, msg_id, member.id)
@@ -736,26 +735,14 @@ pub(crate) fn block_after_expired_permission(
     dispatch_and_report(conn, room_id)
 }
 
-/// Members leave the labeling room: cancel out any member openings, cancel out dependencies, and report plan results.
+/// A member left the room: move its open tasks, then report questions nobody can answer now.
 pub(crate) fn on_member_removed(
     conn: &Connection,
     room_id: i64,
     member_id: i64,
     asked: &[i64],
 ) -> Result<Vec<i64>> {
-    let open_ids: Vec<i64> = conn
-        .prepare(
-            "SELECT t.id FROM tasks t JOIN plans p ON p.id = t.plan_id
-             WHERE p.room_id = ?1 AND t.member_id = ?2 AND t.status NOT IN ('done', 'cancelled')",
-        )?
-        .query_map(params![room_id, member_id], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    if !open_ids.is_empty() {
-        for &tid in &open_ids {
-            status::apply(conn, Target::Task(tid), Actor::Hub, Event::Cancel(None))?;
-        }
-        cascade_cancel_dependents(conn, room_id, &open_ids)?;
-    }
+    handoff::hand_off_tasks(conn, room_id, member_id)?;
     super::settlement::escalate_unanswered(conn, room_id, member_id, asked)?;
     dispatch_and_report(conn, room_id)
 }

@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 46);
+    assert_eq!(SCHEMA_VERSION, 47);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),

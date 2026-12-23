@@ -65,17 +65,21 @@ fn summarize_wakes(
         });
     let inherited_task_id = wake_rows.last().and_then(|w| w.task_id);
     let mut ask_asker_member_id = None;
+    // The asker can have left the room: its task then waits on the member that took it over.
     let mut asker_stmt = conn.prepare(
-        "SELECT EXISTS(
-            SELECT 1 FROM tasks WHERE id = ?1 AND member_id = ?2 AND status = 'running' AND waiting_on = 'provider'
-         )",
+        "SELECT member_id FROM tasks
+         WHERE id = ?1 AND (member_id = ?2 OR handed_off_from = ?2)
+           AND status = 'running' AND waiting_on = 'provider'",
     )?;
     for w in wake_rows.iter().rev() {
         if let (Some(sender), Some(tid)) = (w.sender_id, w.task_id)
             && sender != member_id
-            && asker_stmt.query_row(params![tid, sender], |r| r.get::<_, bool>(0))?
+            && let Some(asker) = asker_stmt
+                .query_row(params![tid, sender], |r| r.get::<_, i64>(0))
+                .optional()?
+            && asker != member_id
         {
-            ask_asker_member_id = Some(sender);
+            ask_asker_member_id = Some(asker);
             break;
         }
     }

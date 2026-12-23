@@ -8,7 +8,7 @@ status: draft
 
 # Automatic Handoff Proposal
 
-This draft makes the Hub hand over work that is now left behind: the Master role when the Master reaches its usage limit, and open tasks when a member is removed. It follows [Writing Specs](../playbooks/workflows/writing-specs.md). Nothing here is implemented.
+This draft makes the Hub hand over work that is now left behind: the Master role when the Master reaches its usage limit, and open tasks when a member is removed. It follows [Writing Specs](../playbooks/workflows/writing-specs.md). Part B (removed members) is implemented; Part A (Master) is not. "Current Rules" describes the code before either.
 
 Facts come from `docs/targeted-test-runs` at `5a67ccd9`. The 117 tests under `tasks::` passed on that commit. A rule without a test name was read from the code and is **Unverified**.
 
@@ -40,7 +40,7 @@ Later answers: hand over the whole Master role; keep the new Master after the ol
 | M6 | Without a reset time, a failed turn is retried after 1 and 2 minutes, then stops until new work or a user action. | [`note_turn_done`](../../crates/hub/src/agents/scheduler.rs) | Unverified |
 | M7 | Removing the Master forwards only unread user chat that has no task and woke nobody else. | [`pending_user_requests`](../../crates/hub/src/hub/members.rs) | Unverified |
 | M8 | Only user chat is marked as read by a turn. A failed turn makes it pending again, and clears the marks before the task is settled. | [`settle_inbox_through`](../../crates/hub/src/tasks/dispatch.rs), [`finish_agent_turn`](../../crates/hub/src/agents/scheduler.rs) | Unverified |
-| M9 | A successful turn marks every inbox row up to its starting mark as delivered. | [`settle_inbox_through`](../../crates/hub/src/tasks/dispatch.rs) | Unverified |
+| M9 | A successful turn marks every inbox row up to its starting mark as delivered, except a wake raised after it started (changed by [PR 87](https://github.com/startfirstbyte/strix-hub/pull/87)). | [`settle_inbox_through`](../../crates/hub/src/tasks/dispatch.rs) | Tests in [`scheduler/tests.rs`](../../crates/hub/src/agents/scheduler/tests.rs) |
 | M10 | Quota errors include short rate limits such as `rate limit exceeded`. | [`from_failure`](../../crates/hub/src/tasks/stage_history.rs) | Unverified |
 | T1 | Only `move_task` updates `tasks.member_id`, and only for a `todo` task. | [`move_task`](../../crates/hub/src/tasks/dispatch.rs) | Unverified |
 | T2 | A usage limit returns the task to `todo`, expires its permission requests, and moves it. A member that already failed on it is excluded. Label holders are preferred; others are considered only when no candidate holds the label. | [`select_assignee`](../../crates/hub/src/tasks/dispatch.rs) | `running_pinned_task_hands_off_on_quota_even_after_reading_the_assignment` |
@@ -60,8 +60,9 @@ Each would break if only the obvious line changed.
 | H3 | Dispatch skips a `todo` task whose assignee left the room. | A moved task must get an assignee who is in the room, even if all are out of quota. |
 | H4 | The "continue the unfinished work" note needs a quota failure record of the current assignee. | A task dispatched later has no record of who worked on it. |
 | H5 | Without a reset time, nothing marks a member as out of quota for the room (M5). | The role could move back and forth between exhausted members. |
-| H6 | A running turn settles rows that arrived before its starting mark (M9). | A request forwarded to a busy new Master is marked delivered and never read. |
+| H6 | A running turn settles rows that arrived before its starting mark. PR 87 removed this for wakes (M9). | Nothing: a forwarded request now stays pending. |
 | H7 | A member that is out of quota runs no turn (M5). | A Master that was already out of quota never triggers a handoff from a failed turn. |
+| H8 | A member holds at most one `queued`, `running`, or `failed` task, and a turn runs only that one. | Moving a waiting or failed task to a member that already holds one loses the second. Found while implementing Part B. |
 
 ## Affected Writers and Readers
 
@@ -97,14 +98,15 @@ A request carries its history with it, across retries and later handoffs. If a f
 
 ### Part B: Tasks of a removed member
 
-Instead of cancelling, the Hub assigns each open task to a member in the room, in this order: eligible label holders, any eligible member, any label holder, anyone. Ties go to the fewest open tasks, a non-Master, then the lowest ID. Earlier quota failures lower a member's rank but never exclude it. The task is not pinned.
+Instead of cancelling, the Hub assigns each open task to a member in the room, in this order: label holders that are not out of quota, any member that is not out of quota, any label holder, anyone. A member stopped after failed turns counts, because new work restarts it. Ties go to the fewest open tasks, a non-Master, then the lowest ID. Earlier quota failures lower a member's rank but never exclude it. The task is not pinned.
 
 | State | After the move |
 | --- | --- |
 | `queued`, retrying `failed`, or `running` without a wait | `todo`, then dispatched. |
-| `running`, waiting for the user or an agent | Same state and wait. The question goes to the new assignee, and answers reach it. |
+| `running`, waiting for the user or an agent | Same state and wait, on a member that holds no other open task. It is not woken until the answer arrives. If every member holds one, the task returns to `todo` and the assignment carries the question. |
 | `running`, waiting for a gate or review | `todo`. Completion, evidence, and unfinished review are cleared. |
-| `blocked` or stopped `failed` | Same status, until Retry. |
+| `blocked` | Same status, until Retry. |
+| stopped `failed` | `blocked`, until Retry, so it does not occupy the new assignee (H8). |
 
 The task stores who worked on it before. Whenever it is dispatched, the assignment names that member and asks the receiver to review `git status` and `git diff`.
 
@@ -114,7 +116,6 @@ The task stores who worked on it before. Whenever it is dispatched, the assignme
 | --- | --- | --- |
 | M1 | A long usage limit also changes the Master, and an exhausted member cannot be picked. | M2, M3, M4, the turn prompt, new-room defaults. |
 | M8 | Plan reports and agent messages read by a turn are recorded too. | Redelivery on failure, Restart, and Resume. |
-| M9 | A running turn does not settle forwarded rows. | Removal forwarding and final-reply wakes. |
 | T1 | Removal also updates `tasks.member_id`, through one handoff function. | Status transitions, wakes, permissions, gates. |
 | T3 | Tasks are cancelled only when no member remains. | Dependents, plan reports. |
 | T5 | A waiting task's answers follow the new assignee. | Unanswered-question handling. |
@@ -123,7 +124,7 @@ A [schema migration](../playbooks/agent-guidance.md#change-the-repository-and-up
 
 ## Cases
 
-Test names are planned, not written.
+Master handoff test names are planned. Removed-member tests are in [`tasks/tests.rs`](../../crates/hub/src/tasks/tests.rs); a row with no test is not covered by one yet.
 
 ### Master handoff
 
@@ -154,20 +155,20 @@ Test names are planned, not written.
 
 | ID | Situation | Result | Test |
 | --- | --- | --- | --- |
-| B1 | `todo`, including waiting for a dependency | New assignee. Dispatched when ready. | `removal_moves_todo` |
-| B2 | `queued` or `running` without a wait | `todo`, then dispatched. A running turn is stopped, and a new write turn waits for it to exit. | `removal_stops_then_moves` |
-| B3 | Waiting for the user or an agent | Keeps waiting on the new assignee. Old permission requests expire. | `removal_keeps_the_wait` |
-| B4 | An agent answers after the move | The answer resumes the new assignee. | `late_answer_reaches_new_assignee` |
-| B5 | Waiting for a gate or review | Verification cleared. New evidence is required. | `removal_clears_verification` |
-| B6 | `blocked` or stopped `failed` | Same status. Retry runs it, and so does Resume or Restart of the receiver for `failed` (T6). | `removal_keeps_stopped_tasks_stopped` |
-| B7 | `done` or `cancelled` | Unchanged. | `removal_keeps_finished_tasks` |
-| B8 | All members busy or out of quota | Assigned anyway and waits. | `removal_assigns_even_when_exhausted` |
-| B9 | The only candidate failed on this task before | Still assigned (ranking above). | `removal_never_leaves_task_behind` |
-| B10 | No member left | Cancelled with its dependents, as now. | `removing_last_member_cancels` |
-| B11 | The receiver is the pending reviewer | Another reviewer is chosen, or the user is told. | `receiver_cannot_review_itself` |
-| B12 | The removed member was also Master | The Master changes first (M1), then tasks move. | `removing_master_moves_role_and_tasks` |
-| B13 | The removed member's turn ends late | Nothing changes (T4). | `removed_member_late_turn` |
-| B14 | The task is dispatched later than the move | The assignment still names the former assignee. | `later_dispatch_names_former_assignee` |
+| B1 | `todo`, including waiting for a dependency | New assignee. Dispatched when ready. | — |
+| B2 | `queued` or `running` without a wait | `todo`, then dispatched. A running turn is stopped, and a new write turn waits for it to exit. | `removal_moves_a_task_and_names_who_ran_it` |
+| B3 | Waiting for the user or an agent | Keeps waiting on a member with no open task, else returns to `todo` with the question. Old permission requests expire. | `removal_keeps_a_wait_until_the_user_answers`, `removal_requeues_a_wait_when_nobody_is_free` |
+| B4 | An agent answers after the move | The answer resumes the new assignee. | `a_late_answer_reaches_the_new_assignee` |
+| B5 | Waiting for a gate or review | Verification cleared. New evidence is required. | `removal_asks_the_new_assignee_to_verify_again` |
+| B6 | `blocked` or stopped `failed` | `blocked`. Retry runs it. | `removal_keeps_a_stopped_task_stopped_until_retry` |
+| B7 | `done` or `cancelled` | Unchanged. | — |
+| B8 | All members busy or out of quota | Assigned anyway and waits. | — |
+| B9 | The only candidate failed on this task before | Still assigned (ranking above). | — |
+| B10 | No member left | Cancelled with its dependents, as now. | `removing_the_last_member_cancels_its_tasks` |
+| B11 | The receiver is the pending reviewer | Another reviewer is chosen, or the user is told. | `removal_asks_the_new_assignee_to_verify_again` |
+| B12 | The removed member was also Master | The Master changes first (M1), then tasks move. | — |
+| B13 | The removed member's turn ends late | Nothing changes (T4). | — |
+| B14 | The task is dispatched later than the move | The assignment still names the former assignee. | `removal_keeps_a_stopped_task_stopped_until_retry` |
 
 No free turn slot, low memory, and another room writing in the same working tree only delay the new turn. Retry, Cancel, and Mark done act on the new assignee. A label change does not trigger either handoff.
 
@@ -181,10 +182,10 @@ No free turn slot, low memory, and another room writing in the same working tree
 | I4 | After a handoff, exactly one member has a wake for each forwarded message. | `new_master_gets_pending_work` |
 | I5 | A forwarded message is delivered only by a turn that could read it. | `busy_new_master_keeps_requests` |
 | I6 | A request that produced a plan is never forwarded as new work. | `created_plan_is_not_repeated` |
-| I7 | An open task's assignee is in the room. | `removal_never_leaves_task_behind` |
-| I8 | Removing a member cancels a task only when no member remains. | `removing_last_member_cancels` |
-| I9 | After a task moves, nothing from the former assignee changes it. | `removed_member_late_turn` |
-| I10 | If a turn ran for a moved task, each later assignment names who ran it. | `later_dispatch_names_former_assignee` |
+| I7 | An open task's assignee is in the room. | `removal_moves_a_task_and_names_who_ran_it` |
+| I8 | Removing a member cancels a task only when no member remains. | `removing_the_last_member_cancels_its_tasks` |
+| I9 | After a task moves, nothing from the former assignee changes it. | — |
+| I10 | If a turn ran for a moved task, each later assignment names who ran it. | `removal_keeps_a_stopped_task_stopped_until_retry` |
 
 ## Open Questions
 
@@ -194,7 +195,6 @@ None. The answers are recorded under [Request](#request). The 15-minute threshol
 
 These exist today. They were read from the code, not reproduced.
 
-- When the Master is removed, a request forwarded to a new Master that is in a turn can be marked delivered without being read (M9).
 - A retried task that waits and then moves because of quota does not tell the new assignee to continue earlier work.
 - The reviewer is compared with the current assignee only, so a former assignee can review work it partly wrote.
 
