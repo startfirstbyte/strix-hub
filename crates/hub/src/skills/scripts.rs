@@ -2,8 +2,9 @@
 //!
 //! A script is stored like a reference document (see [`super::documents`]): in
 //! `skill_revision_files`, with its text once per SHA-256 hash in `skill_blobs`. Its `kind` is
-//! `script` and its extension decides the interpreter. Only the user adds or changes scripts, and a
-//! script never changes after the save that added it.
+//! `script` and its extension decides the interpreter. The user adds or changes scripts, or
+//! allows an agent to (see [`super::add_script`]). A script never changes after the save that added
+//! it.
 
 use std::collections::HashSet;
 
@@ -111,10 +112,10 @@ pub(crate) struct SkillScript {
 /// A script that passed [`check`], ready to be stored.
 #[derive(Debug)]
 pub(super) struct CheckedScript<'a> {
-    name: String,
-    interpreter: Interpreter,
+    pub(super) name: String,
+    pub(super) interpreter: Interpreter,
     content: &'a str,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 /// Check the scripts of a draft, or return a message for each problem. A script cannot share a name
@@ -208,7 +209,7 @@ fn check_one(input: &SkillScriptInput) -> std::result::Result<CheckedScript<'_>,
 /// Whether a character would be invisible or would change how the approval card reads: a control
 /// character other than tab, line feed and carriage return, a zero-width character, a byte order
 /// mark, or a bidirectional control. The card must show exactly what runs.
-fn is_hidden_character(c: char) -> bool {
+pub(super) fn is_hidden_character(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'..='\u{200F}'
@@ -275,6 +276,14 @@ pub(super) fn list(conn: &Connection, revision_id: i64) -> Result<Vec<SkillScrip
     Ok(scripts)
 }
 
+/// The scripts of a revision with their text, in the order the user attached them.
+pub(super) fn list_with_content(conn: &Connection, revision_id: i64) -> Result<Vec<SkillScript>> {
+    list(conn, revision_id)?
+        .into_iter()
+        .map(|meta| with_content(conn, meta))
+        .collect()
+}
+
 /// A script of a revision by id, or `None` when the revision has no such script.
 pub(super) fn find(
     conn: &Connection,
@@ -302,9 +311,11 @@ fn find_where(
     list(conn, revision_id)?
         .into_iter()
         .find(wanted)
-        .map(|meta| {
-            let content = documents::read_blob(conn, &meta.sha256, "script", meta.id)?;
-            Ok(SkillScript { meta, content })
-        })
+        .map(|meta| with_content(conn, meta))
         .transpose()
+}
+
+fn with_content(conn: &Connection, meta: SkillScriptMeta) -> Result<SkillScript> {
+    let content = documents::read_blob(conn, &meta.sha256, "script", meta.id)?;
+    Ok(SkillScript { meta, content })
 }

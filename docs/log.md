@@ -2,6 +2,7 @@
 
 ## 2026-12-23
 
+- Record that an agent can [ask to add a skill script](domain/permissions.md#skill-scripts) with `hub_skill_script_add`, and which [checks and risks](design/decisions.md#skills-library) apply.
 - Record that stopping a turn also ends [background processes whose parent already exited](architecture/technical-spec.md#6-agents-launched-by-strix-agents), and that the desktop app stops its agents on a stop signal.
 - Record the new [New room](design/decisions.md#phòng-vai-quyền) screen: setup below the task box, an agents menu, a confirmed Full access, and how a retry applies what is on screen before it sends anything.
 

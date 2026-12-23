@@ -1,12 +1,14 @@
-//! Reference documents a proposal reads from the room's project folder.
+//! Files an agent attaches to a skill from the room's project folder: the reference documents of a
+//! proposal, and a script it asks to add.
 //!
-//! An agent names project-relative paths. The Hub reads the files itself, so a proposal never
-//! carries text the agent typed in as a document, and it can never reach a file outside the folder.
+//! An agent names project-relative paths. The Hub reads the files itself, so a request never
+//! carries text the agent typed in, and it can never reach a file outside the folder.
 
 use std::path::Path;
 
-use super::SkillDocumentInput;
 use super::documents::{DOCUMENT_MAX_BYTES, DOCUMENT_NAME_MAX_CHARS, size_label};
+use super::scripts::SCRIPT_MAX_BYTES;
+use super::{SkillDocumentInput, SkillScriptInput};
 use crate::permissions::one_line;
 use crate::rooms::files::project_files::{resolve, sensitive};
 
@@ -21,8 +23,8 @@ pub(super) fn read(
     let mut documents = Vec::new();
     let mut problems = Vec::new();
     for path in paths {
-        match read_one(root, path.trim()) {
-            Ok(document) => documents.push(document),
+        match read_text(root, path.trim(), "document", DOCUMENT_MAX_BYTES) {
+            Ok((name, content)) => documents.push(SkillDocumentInput { name, content }),
             Err(problem) => problems.push(problem),
         }
     }
@@ -33,7 +35,25 @@ pub(super) fn read(
     }
 }
 
-fn read_one(root: &Path, path: &str) -> std::result::Result<SkillDocumentInput, String> {
+/// Read `path` under `root`, which must be canonical, into a script named after the file.
+///
+/// Returns a message when it cannot be attached. The checks that apply to every skill script run
+/// later in `check_draft`.
+pub(super) fn read_script(
+    root: &Path,
+    path: &str,
+) -> std::result::Result<SkillScriptInput, String> {
+    let (name, content) = read_text(root, path, "script", SCRIPT_MAX_BYTES)?;
+    Ok(SkillScriptInput { name, content })
+}
+
+/// The name and the text of one project file of at most `max_bytes`. `kind` names it in messages.
+fn read_text(
+    root: &Path,
+    path: &str,
+    kind: &str,
+    max_bytes: usize,
+) -> std::result::Result<(String, String), String> {
     let shown = one_line(path, DOCUMENT_NAME_MAX_CHARS);
     let full = resolve(root, path).map_err(|error| format!("{shown}: {error}"))?;
     let metadata = std::fs::metadata(&full).map_err(|_| format!("{shown} could not be read."))?;
@@ -48,18 +68,15 @@ fn read_one(root: &Path, path: &str) -> std::result::Result<SkillDocumentInput, 
         ));
     }
     let size = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-    if size > DOCUMENT_MAX_BYTES {
+    if size > max_bytes {
         return Err(format!(
-            "{shown} is {}. Each document must be {} or smaller.",
+            "{shown} is {}. Each {kind} must be {} or smaller.",
             size_label(size),
-            size_label(DOCUMENT_MAX_BYTES)
+            size_label(max_bytes)
         ));
     }
     let bytes = std::fs::read(&full).map_err(|_| format!("{shown} could not be read."))?;
     let content =
         String::from_utf8(bytes).map_err(|_| format!("{shown} is not a UTF-8 text file."))?;
-    Ok(SkillDocumentInput {
-        name: name.to_owned(),
-        content,
-    })
+    Ok((name.to_owned(), content))
 }

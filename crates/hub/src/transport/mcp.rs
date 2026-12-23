@@ -32,7 +32,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Mention a provider (Claude, Antigravity, or Codex) to wake its agent. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
 - When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
-- To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on.
+- To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on. To save a script in a skill, call hub_skill_script_add.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Only the Master can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
@@ -133,6 +133,15 @@ pub(crate) struct SkillRunReq {
     pub(crate) skill_id: i64,
     /// Script name from the Scripts section of the hub_skill result
     pub(crate) script: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillScriptAddReq {
+    pub(crate) member_key: String,
+    /// ID of the skill, from the Skills list in hub_read or the hub_skill_propose result
+    pub(crate) skill_id: i64,
+    /// Script file: a path relative to the project folder with forward slashes, to a .sh, .ps1, .py, .js, .mjs or .cjs file of up to 16 KB
+    pub(crate) path: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -448,7 +457,20 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. Attach reference documents by passing project-relative paths with forward slashes in documents (up to 10 .md, .txt, .csv or .json files, 64 KB each, 256 KB total). Only the user adds scripts."
+        description = "Save a project file as a script of a skill, whether the skill is on or off. It replaces a script with the same name. Strix shows the user the whole script and saves it as a new revision only if the user allows it. Saving does not run it. Write the script to a project file first. Requires write access. Stop on denial."
+    )]
+    async fn hub_skill_script_add(
+        &self,
+        Parameters(r): Parameters<SkillScriptAddReq>,
+    ) -> Result<String, String> {
+        out(self
+            .hub
+            .add_skill_script(&r.member_key, r.skill_id, &r.path)
+            .await)
+    }
+
+    #[tool(
+        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. Attach reference documents by passing project-relative paths with forward slashes in documents (up to 10 .md, .txt, .csv or .json files, 64 KB each, 256 KB total). To add a script, call hub_skill_script_add with the ID of the saved skill."
     )]
     async fn hub_skill_propose(
         &self,

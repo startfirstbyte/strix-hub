@@ -5,8 +5,10 @@
 //! scripts (see [`scripts`]) inserts a new revision and moves the pointer, so a revision a reply
 //! recorded later still reads back exactly as it was. A skill is archived and restored, never
 //! deleted. The user turns a skill on or off. Only skills that are on and not archived are offered
-//! to agents, which load one with `hub_skill` (see [`agent`]). Only the user adds scripts.
+//! to agents, which load one with `hub_skill` (see [`agent`]). An agent can ask to add
+//! a script, and the user allows or denies each one (see [`add_script`]).
 
+mod add_script;
 mod agent;
 mod documents;
 mod project_documents;
@@ -16,6 +18,7 @@ mod scripts;
 mod tests;
 mod trust;
 
+pub(crate) use add_script::SKILL_SCRIPT_ADD_TOOL;
 pub(crate) use agent::{
     AgentSkill, LoadedSkill, SkillProposal, agent_skills, library_has_skills, tag_message,
 };
