@@ -16,7 +16,13 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
   onPin: (code: string, pinned: boolean) => Promise<void>;
 }) {
   const { rooms, view, onView } = props;
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem("strix.sidebarCollapsed") ?? "[]");
+      if (Array.isArray(saved)) return new Set(saved.filter((key): key is string => typeof key === "string"));
+    } catch { /* Storage may be unavailable or hold invalid JSON. */ }
+    return new Set();
+  });
   const [width, setWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem("strix.sidebarWidth"));
@@ -39,12 +45,13 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
   }
   for (const group of groups.values()) group.rooms.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   function toggleGroup(key: string) {
-    setCollapsed(previous => {
-      const next = new Set(previous);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    const next = new Set(collapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setCollapsed(next);
+    try {
+      localStorage.setItem("strix.sidebarCollapsed", JSON.stringify([...next]));
+    } catch { /* Storage may be unavailable. */ }
   }
   function renderRoom(room: RoomInfo) {
     const pinLabel = `${room.pinned ? "Unpin" : "Pin"} ${room.name}`;
@@ -53,7 +60,9 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
         ? `${room.name}, ${room.pending_permissions} waiting for permission` : room.name}
         aria-current={view.kind === "room" && view.code === room.code ? "page" : undefined}
         onClick={() => onView({ kind: "room", code: room.code })}>
-        <span className="nav-title"><span>{room.name}</span>
+        <span className="nav-title">
+          {room.pinned && <span className="nav-pin-mark" aria-hidden="true">{Icon.pin(12)}</span>}
+          <span className="nav-name">{room.name}</span>
           {room.pending_permissions > 0 && <span className="badge">{room.pending_permissions}</span>}</span>
       </button>
       <div className="nav-row-actions">
@@ -70,7 +79,7 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
     <nav className="nav" aria-label="Rooms" inert={!props.open}
       style={{ flexBasis: width, marginLeft: props.open ? 0 : `calc(-${width}px - var(--divider-width))` }}>
       <div className="nav-actions">
-        <button className="btn" aria-label="New room" title="New room" aria-current={view.kind === "lobby" ? "page" : undefined}
+        <button className="btn nav-new" aria-label="New room" title="New room" aria-current={view.kind === "lobby" ? "page" : undefined}
           onClick={() => onView({ kind: "lobby" })}>{Icon.plus()}<span>New room</span></button>
         <button className="btn" aria-label="Connections" title="Connections" aria-current={view.kind === "connections" ? "page" : undefined}
           onClick={() => onView({ kind: "connections" })}>{Icon.plug()}<span>Connections</span></button>
@@ -80,23 +89,32 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
       {props.error && <p className="small err">Hub not reachable: {props.error}</p>}
       {pinError && <p className="small err" role="alert">Could not pin: {pinError}</p>}
       {!rooms.length && !props.error && <p className="small muted">No rooms yet.</p>}
-      <div className="nav-groups">{Array.from(groups, ([key, group]) => group.rooms.length > 0 && (
-        <div key={key} className="nav-group">
-          <div className="nav-project-row">
-            <button className="nav-project" aria-expanded={!collapsed.has(key)}
-              onClick={() => toggleGroup(key)}>{group.title}{Icon.chevronDown(14)}</button>
-            {group.folder && <button className="nav-pin nav-project-add" aria-label={`New room in ${group.title}`}
-              title={`New room in ${group.title}`}
-              onClick={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}>{Icon.plus(16)}</button>}
-            {group.folder && group.projectId != null && <ProjectActions
-              project={{ id: group.projectId, name: group.title, folder: group.folder,
-                openRooms: group.rooms.length,
-                folderMissing: group.rooms.some(room => room.folder_missing) }}
-              onUpdateProject={props.onUpdateProject} onDeleteProject={props.onDeleteProject} />}
+      <div className="nav-groups">{Array.from(groups, ([key, group]) => {
+        const isCollapsed = collapsed.has(key);
+        // Only a collapsed header sums requests; an expanded group shows them on each room.
+        const hiddenPending = isCollapsed ? group.rooms.reduce((sum, room) => sum + room.pending_permissions, 0) : 0;
+        return group.rooms.length > 0 && (
+          <div key={key} className="nav-group">
+            <div className="nav-project-row">
+              <button className="nav-project" aria-expanded={!isCollapsed} title={group.title}
+                aria-label={hiddenPending ? `${group.title}, ${hiddenPending} waiting for permission` : undefined}
+                onClick={() => toggleGroup(key)}>
+                <span className="nav-project-name">{group.title}</span>{Icon.chevronDown(14)}
+                {isCollapsed && <span className="nav-count">{group.rooms.length}</span>}
+                {hiddenPending > 0 && <span className="badge">{hiddenPending}</span>}</button>
+              {group.folder && <button className="nav-pin nav-project-add" aria-label={`New room in ${group.title}`}
+                title={`New room in ${group.title}`}
+                onClick={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}>{Icon.plus(16)}</button>}
+              {group.folder && group.projectId != null && <ProjectActions
+                project={{ id: group.projectId, name: group.title, folder: group.folder,
+                  openRooms: group.rooms.length,
+                  folderMissing: group.rooms.some(room => room.folder_missing) }}
+                onUpdateProject={props.onUpdateProject} onDeleteProject={props.onDeleteProject} />}
+            </div>
+            {!isCollapsed && group.rooms.map(renderRoom)}
           </div>
-          {!collapsed.has(key) && group.rooms.map(renderRoom)}
-        </div>
-      ))}</div>
+        );
+      })}</div>
     </nav>
     <Splitter sidebar onResize={setWidth} />
   </>;

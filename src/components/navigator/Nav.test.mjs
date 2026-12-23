@@ -111,7 +111,7 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.equal(document.querySelector(".nav-project").getAttribute("aria-expanded"), "false");
     await act(() => render([{ ...rooms[0], pinned: false, project_id: null, project: null }, rooms[1]]));
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
-      ["No folder", "strix"]);
+      ["No folder", "strix1"]);
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
     await act(() => root.render(createElement(AppHeader, { open: true, previewWindow: true })));
     const preview = document.querySelector(".app-header > .window-controls:last-child");
@@ -120,6 +120,105 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     await act(() => preview.querySelectorAll("button").forEach(button => button.click()));
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+async function loadNav(t, storage) {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  class ResizeObserver { observe() {} disconnect() {} }
+  for (const [name, value] of Object.entries({ window, document, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true,
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, next) => storage.set(key, next) } })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+  }
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { createRoot } = await import("react-dom/client");
+  // Each call is a fresh mount, so it reads the stored state again.
+  return async rooms => {
+    const root = createRoot(document.getElementById("root"));
+    await act(() => root.render(createElement(Nav, {
+      open: true, view: { kind: "lobby" }, onView() {}, onPin: async () => {}, onRename: async () => {},
+      onDelete: async () => {}, onUpdateProject: async () => {}, onDeleteProject: async () => {}, rooms
+    })));
+    return { document, unmount: () => act(() => root.unmount()) };
+  };
+}
+
+const sidebarRoom = (code, project_id, project, pending_permissions = 0, pinned = false) =>
+  ({ code, name: code, project_id, project, folder: null, pinned, pending_permissions });
+
+test("sidebar keeps collapsed project groups after a remount", async (t) => {
+  const storage = new Map();
+  const mount = await loadNav(t, storage);
+  const rooms = [sidebarRoom("a", 1, "shop"), sidebarRoom("b", null, null)];
+  let view = await mount(rooms);
+  await act(() => view.document.querySelector(".nav-project").click());
+  assert.equal(storage.get("strix.sidebarCollapsed"), '["1"]');
+  await view.unmount();
+  view = await mount(rooms);
+  try {
+    const [shop, unfiled] = view.document.querySelectorAll(".nav-project");
+    assert.equal(shop.getAttribute("aria-expanded"), "false");
+    assert.equal(unfiled.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(Array.from(view.document.querySelectorAll(".nav-item"), row => row.title), ["b"]);
+    await act(() => shop.click());
+    assert.equal(storage.get("strix.sidebarCollapsed"), "[]");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("sidebar leaves groups expanded when the stored collapsed state is invalid", async (t) => {
+  const storage = new Map();
+  const mount = await loadNav(t, storage);
+  for (const stored of ["not json", '{"a":1}', "null", "[1]"]) {
+    storage.set("strix.sidebarCollapsed", stored);
+    const view = await mount([sidebarRoom("a", 1, "shop")]);
+    try {
+      assert.equal(view.document.querySelector(".nav-project").getAttribute("aria-expanded"), "true", stored);
+      assert.equal(view.document.querySelectorAll(".nav-item").length, 1, stored);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("a collapsed project group shows its room count and pending permission total", async (t) => {
+  const mount = await loadNav(t, new Map());
+  const view = await mount([sidebarRoom("a", 1, "shop", 2), sidebarRoom("b", 1, "shop", 3),
+    sidebarRoom("c", 2, "api")]);
+  try {
+    const [shop, api] = view.document.querySelectorAll(".nav-project");
+    const summary = header => [header.querySelector(".nav-count")?.textContent,
+      header.querySelector(".badge")?.textContent, header.getAttribute("aria-label")];
+    assert.deepEqual(summary(shop), [undefined, undefined, null]);
+    await act(() => shop.click());
+    await act(() => api.click());
+    assert.deepEqual(summary(shop), ["2", "5", "shop, 5 waiting for permission"]);
+    assert.deepEqual(summary(api), ["1", undefined, null]);
+    await act(() => shop.click());
+    assert.deepEqual(summary(shop), [undefined, undefined, null]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("sidebar marks only pinned rooms with a pin", async (t) => {
+  const mount = await loadNav(t, new Map());
+  const view = await mount([sidebarRoom("a", 1, "shop", 1, true), sidebarRoom("b", 1, "shop")]);
+  try {
+    const [pinned, other] = view.document.querySelectorAll(".nav-item");
+    assert.ok(pinned.querySelector(".nav-title > .nav-pin-mark:first-child svg"));
+    assert.equal(pinned.querySelector(".nav-pin-mark").getAttribute("aria-hidden"), "true");
+    assert.equal(pinned.querySelector(".nav-name").textContent, "a");
+    assert.equal(pinned.getAttribute("aria-label"), "a, 1 waiting for permission");
+    assert.equal(other.querySelector(".nav-pin-mark"), null);
+  } finally {
+    await view.unmount();
   }
 });
 
