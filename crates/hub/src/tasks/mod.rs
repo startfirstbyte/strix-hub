@@ -7,6 +7,7 @@ mod actions;
 mod assignment;
 mod dispatch;
 mod gate_timeouts;
+mod handoff;
 mod plan;
 pub(crate) mod quota;
 pub(crate) mod retry;

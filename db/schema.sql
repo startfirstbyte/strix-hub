@@ -133,7 +133,8 @@ CREATE TABLE tasks (
   finished_at INTEGER,
   step_id TEXT,
   result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, -- Final reply from the turn that completed the task
-  turn_failures INTEGER NOT NULL DEFAULT 0  -- Failed turns in a row. Automatic retries stop at three
+  turn_failures INTEGER NOT NULL DEFAULT 0,  -- Failed turns in a row. Automatic retries stop at three
+  handed_off_from INTEGER REFERENCES members(id) ON DELETE SET NULL -- Member that ran the task and left the room
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);

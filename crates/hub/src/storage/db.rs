@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 46;
+pub(crate) const SCHEMA_VERSION: i64 = 47;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -316,6 +316,13 @@ const MIGRATIONS: &[Migration] = &[
         version: 46,
         sql: include_str!("../../../../db/migrations/046_index_message_references.sql"),
         skip_if_column: None,
+        after: None,
+    },
+    // v46 to v47: remember who ran a task that moved when its assignee left.
+    Migration {
+        version: 47,
+        sql: include_str!("../../../../db/migrations/047_task_handoff.sql"),
+        skip_if_column: Some(("tasks", "handed_off_from")),
         after: None,
     },
 ];

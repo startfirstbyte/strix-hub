@@ -101,6 +101,8 @@ pub(super) enum Event<'a> {
     Dispatch,
     Start,
     Recover,
+    /// The assignee left the room, so the task waits for another turn.
+    HandOff,
 }
 
 impl Event<'_> {
@@ -122,6 +124,7 @@ impl Event<'_> {
             Self::Dispatch => "dispatch",
             Self::Start => "start",
             Self::Recover => "recover",
+            Self::HandOff => "hand_off",
         }
     }
 }
@@ -255,6 +258,7 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             change(Queued)
         }
         (Queued, Hub, Defer) => change(Todo),
+        (_, Hub, HandOff) if from.accepts_turn() => change(Todo),
         (Failed, Hub, SetAside) => change(Blocked),
         (_, Hub, Start) if from.accepts_turn() => change(Running),
         (Failed | Blocked, User, Retry) => Change {
@@ -405,11 +409,15 @@ pub(super) fn apply(
                 | Event::WaitForQuota
                 | Event::Requeue
                 | Event::ReturnForChanges
+                | Event::HandOff
         )
         && let Some(task) = target.task_id()
     {
         harness::clear_completion(conn, task)?;
-        if matches!(event, Event::Retry | Event::ReturnForChanges) {
+        if matches!(
+            event,
+            Event::Retry | Event::ReturnForChanges | Event::HandOff
+        ) {
             harness::reset_gate_state(conn, task)?;
         }
     }
@@ -636,7 +644,8 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         | Event::Defer
         | Event::SetAside
         | Event::ReturnForChanges
-        | Event::Recover => Some(Stage::Wait(None)),
+        | Event::Recover
+        | Event::HandOff => Some(Stage::Wait(None)),
         Event::Complete { .. } | Event::Cancel(_) => None,
     }
 }
@@ -718,6 +727,7 @@ mod tests {
             (Turn, PendingPermission, active, Running),
             (Turn, Requeue, active, Queued),
             (Hub, Dispatch, &[Todo], Queued),
+            (Hub, HandOff, active, Todo),
             (Hub, Start, active, Running),
             (Hub, Recover, &[Running], Queued),
             (User, Retry, &[Failed, Blocked], Queued),

@@ -1580,9 +1580,11 @@ fn cascade_cancel_and_member_remove_and_label_loss() {
     h.read(&ck).unwrap();
     h.remove_member(agy).unwrap();
     let plan3 = &h.room_tasks(&code).unwrap()[2].tasks;
-    assert_eq!(plan3[0].state, "cancelled");
-    assert_eq!(plan3[1].state, "cancelled");
-    assert!(h.has_wake(claude).unwrap());
+    assert_eq!(plan3[0].member_id, claude);
+    assert_ne!(plan3[0].state, "cancelled");
+    assert_eq!(plan3[1].state, "waiting_dep");
+    let moved = format!("Task #{} moved from", plan3[0].id);
+    assert_eq!(count_messages(&h, &code, &moved), 1);
 }
 
 #[test]
@@ -4727,4 +4729,199 @@ fn an_answer_without_a_mention_also_wakes_the_only_assignee_that_waits_for_the_u
     ask_the_user(master, &master_key, 2);
     h.post_user(&room, "B").unwrap();
     assert_eq!(pending_wakes(&h, worker), 0, "two tasks wait");
+}
+
+/// Start the worker's turn on task 1 and leave the task waiting for `waiting_on`.
+fn wait_in_turn(h: &Hub, worker: i64, key: &str, waiting_on: &str) {
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(key).unwrap();
+    h.update_task(key, 1, "waiting", Some(waiting_on), Some("Which colour?"))
+        .unwrap();
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("ASK", None)),
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn removal_moves_a_task_and_names_who_ran_it() {
+    for ran in [false, true] {
+        let h = hub();
+        let (room, master, worker, key) = assigned_worker(&h, "Code");
+        if ran {
+            let turn = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &turn).unwrap();
+            h.read(&key).unwrap();
+        }
+
+        h.remove_member(worker).unwrap();
+
+        assert_eq!(task_members(&h), vec![master]);
+        assert_eq!(task_status(&h, 1), "queued");
+        assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(1));
+        assert_eq!(count_messages(&h, &room, "Task #1 moved from @Codex"), 1);
+        assert_eq!(
+            count_messages(&h, &room, "Continue the unfinished work from @Codex"),
+            usize::from(ran),
+            "ran: {ran}"
+        );
+    }
+}
+
+#[test]
+fn removal_keeps_a_wait_until_the_user_answers() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let master_key = member_key(&h, master);
+    wait_in_turn(&h, worker, &key, "user");
+    h.read(&master_key).unwrap();
+
+    h.remove_member(worker).unwrap();
+
+    assert_eq!(task_members(&h), vec![master]);
+    assert_eq!(h.room_tasks(&room).unwrap()[0].tasks[0].state, "needs_user");
+    assert_eq!(pending_wakes(&h, master), 0, "the answer is still missing");
+    h.post_user(&room, "Blue").unwrap();
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(1));
+}
+
+#[test]
+fn removal_requeues_a_wait_when_nobody_is_free() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let master_key = member_key(&h, master);
+    h.create_tasks(&master_key, &[spec(None, "Planning", "Own work", None)])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    wait_in_turn(&h, worker, &key, "user");
+
+    h.remove_member(worker).unwrap();
+
+    assert_eq!(task_members(&h), vec![master, master]);
+    assert_eq!(task_status(&h, 1), "todo");
+    end_turn(&h, master, &master_key, Some("DONE"), None);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(
+        count_messages(&h, &room, "Last note on the task: Which colour?"),
+        1
+    );
+}
+
+#[test]
+fn a_late_answer_reaches_the_new_assignee() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let asked = h
+        .launch_test_agent(&room, crate::agents::Provider::Antigravity, &["Design"])
+        .unwrap();
+    let asked_key = member_key(&h, asked);
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(&key).unwrap();
+    h.post_agent(&key, "ASK @Antigravity which colour?", None)
+        .unwrap();
+    let reply = Some(("ASK @Antigravity which colour?", None));
+    h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+        .unwrap();
+
+    h.remove_member(worker).unwrap();
+    assert_eq!(task_members(&h), vec![master]);
+    assert_eq!(
+        h.room_tasks(&room).unwrap()[0].tasks[0].state,
+        "waiting_provider"
+    );
+
+    let turn = h.turn_start(asked).unwrap();
+    h.begin_task_turn(asked, &turn).unwrap();
+    h.read(&asked_key).unwrap();
+    assert_eq!(turn.ask_asker_member_id, Some(master));
+}
+
+#[test]
+fn removal_keeps_a_stopped_task_stopped_until_retry() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    for _ in 0..3 {
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+    }
+
+    h.remove_member(worker).unwrap();
+
+    assert_eq!(task_members(&h), vec![master]);
+    assert_eq!(task_status(&h, 1), "blocked");
+    h.task_action(1, "retry").unwrap();
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(
+        count_messages(&h, &room, "Continue the unfinished work from @Codex"),
+        1
+    );
+}
+
+#[test]
+fn removal_asks_the_new_assignee_to_verify_again() {
+    let h = hub();
+    let (code, master_id, master, worker_id, worker) = setup_room(&h);
+    h.create_software_tasks(&master, &[software_task("deep")])
+        .unwrap();
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    assert!(verified_software_task(&h, &worker, task).contains("waiting on provider"));
+
+    h.remove_member(worker_id).unwrap();
+
+    assert_eq!(task_members(&h), vec![master_id]);
+    let (evidence, reviews, completions): (String, i64, i64) = h
+        .conn()
+        .query_row(
+            "SELECT evidence,
+                    (SELECT count(*) FROM software_reviews WHERE task_id = ?1),
+                    (SELECT count(*) FROM harness_completions WHERE task_id = ?1)
+             FROM software_task_checks WHERE task_id = ?1",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((evidence.as_str(), reviews, completions), ("{}", 0, 0));
+}
+
+#[test]
+fn removing_the_last_member_cancels_its_tasks() {
+    let h = hub();
+    let (_, master, worker, _) = assigned_worker(&h, "Code");
+
+    h.remove_member(master).unwrap();
+    assert_eq!(task_status(&h, 1), "queued");
+    h.remove_member(worker).unwrap();
+
+    assert_eq!(task_status(&h, 1), "cancelled");
+}
+
+#[test]
+fn a_handoff_logs_ids_without_task_text() {
+    crate::keep_debug_callsites_enabled();
+    let h = hub();
+    let (_, _, worker, _) = assigned_worker(&h, "Code");
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, || h.remove_member(worker).unwrap());
+
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("Handed off task of a removed member"))
+        .unwrap();
+    for field in ["task=1", "previous_member=", "member=", "keeps_wait=false"] {
+        assert!(line.contains(field), "{field}: {line}");
+    }
+    assert!(!line.contains("Work"), "{line}");
 }

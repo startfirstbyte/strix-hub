@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN handed_off_from INTEGER REFERENCES members(id) ON DELETE SET NULL;

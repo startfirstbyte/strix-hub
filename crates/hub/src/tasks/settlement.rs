@@ -476,7 +476,8 @@ pub(super) fn escalate_unanswered(
             .query_row(
                 "SELECT t.id, m.label, asker.label
                  FROM messages q
-                 JOIN tasks t ON t.id = q.task_id AND t.member_id = q.member_id
+                 JOIN tasks t ON t.id = q.task_id
+                     AND q.member_id IN (t.member_id, t.handed_off_from)
                  JOIN members asker ON asker.id = t.member_id
                  JOIN members m ON m.id = ?2
                  WHERE q.id = ?1 AND t.member_id <> ?2
@@ -489,7 +490,8 @@ pub(super) fn escalate_unanswered(
                    AND NOT EXISTS(
                        SELECT 1 FROM inbox i JOIN messages other ON other.id = i.message_id
                        JOIN members r ON r.id = i.member_id
-                       WHERE other.task_id = t.id AND other.member_id = t.member_id
+                       WHERE other.task_id = t.id
+                         AND other.member_id IN (t.member_id, t.handed_off_from)
                          AND i.member_id <> t.member_id AND i.wake = 1 AND r.status <> 'removed'
                          AND (i.delivered_at IS NULL OR (r.status = 'working' AND r.id <> ?2)))",
                 params![message, answerer],
