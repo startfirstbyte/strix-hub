@@ -20,7 +20,7 @@ impl Hub {
         let mut conn = self.conn();
         let (rid, folder, master_member_id): (i64, Option<String>, Option<i64>) = conn
             .query_row(
-                "SELECT r.id, p.folder, r.master_member_id
+                "SELECT r.id, COALESCE(r.folder, p.folder), r.master_member_id
                  FROM rooms r LEFT JOIN projects p ON p.id = r.project_id
                  WHERE r.code = ?1",
                 [code],

@@ -12,3 +12,4 @@ Use this index to distinguish recorded decisions and their implementation status
 - [Skill Management Proposal](skill-management-proposal.md) describes adding, enabling, and disabling skills for Claude Code and Antigravity.
 - [Parallel Provider Execution Proposal](parallel-provider-execution-proposal.md) describes the logical architecture for measuring task waits and running independent provider work in parallel ([#232](https://github.com/startfirstbyte/strix/issues/232)).
 - [Automatic Handoff Proposal](task-handoff-proposal.md) describes handing over the Master role on a usage limit and the open tasks of a removed member.
+- [Room Worktree Proposal](room-worktree-proposal.md) lets New Room create a Git worktree, so two rooms of one project can write at the same time.

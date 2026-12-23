@@ -65,7 +65,12 @@ impl Hub {
                 "Project folder moved from {} to {new_folder}. Strix agents start a new session there.",
                 current.folder
             );
-            for &room in &rooms {
+            let moved_rooms = ids_of(
+                &tx,
+                "SELECT id FROM rooms WHERE project_id = ?1 AND folder IS NULL",
+                id,
+            )?;
+            for room in moved_rooms {
                 insert_event(&tx, room, &notice)?;
             }
         }

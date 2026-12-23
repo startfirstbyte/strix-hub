@@ -310,7 +310,8 @@ impl RoomUploads {
     pub(crate) fn of_room(conn: &Connection, room: i64) -> Result<Self> {
         let folder: Option<String> = conn
             .query_row(
-                "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
+                "SELECT COALESCE(r.folder, p.folder)
+                 FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
                 [room],
                 |r| r.get(0),
             )
@@ -345,7 +346,8 @@ impl RoomUploads {
 fn attachment_references(conn: &Connection) -> Result<Vec<(String, String)>> {
     Ok(conn
         .prepare(
-            "SELECT p.folder, a.path FROM attachments a JOIN rooms r ON r.id = a.room_id
+            "SELECT COALESCE(r.folder, p.folder), a.path
+             FROM attachments a JOIN rooms r ON r.id = a.room_id
              JOIN projects p ON p.id = r.project_id",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -395,18 +397,6 @@ fn remove_unreferenced_upload(
 }
 
 impl Hub {
-    pub(crate) fn project_folder(&self, room: i64) -> Result<Option<PathBuf>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
-                [room],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .map(PathBuf::from))
-    }
-
     /// `hub_attach`: Send a file to the room.
     /// other than the project copied to `.strix/files/`.
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
@@ -414,7 +404,7 @@ impl Hub {
         // and don't let a room deletion run between the member lookup and the record.
         let _files = crate::lock_or_recover(&self.files, "files");
         let m = self.member(key)?;
-        let Some(project) = self.project_folder(m.room_id)? else {
+        let Some(project) = self.room_folder(m.room_id)? else {
             bail!("The room has no project folder");
         };
         let project = project
@@ -503,7 +493,7 @@ impl Hub {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         drop(conn);
-        let Some(project) = self.project_folder(rid)? else {
+        let Some(project) = self.room_folder(rid)? else {
             bail!("The room has no project folder");
         };
         let project = project
@@ -577,7 +567,7 @@ impl Hub {
             let others = attachment_references(&conn)?;
             (rid, path, sha, others)
         };
-        let Some(project) = self.project_folder(rid)? else {
+        let Some(project) = self.room_folder(rid)? else {
             return Ok(());
         };
         remove_unreferenced_upload(&project, &path, &sha, &referenced_paths(others));
@@ -640,7 +630,7 @@ impl Hub {
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
-        let Some(project) = self.project_folder(room)? else {
+        let Some(project) = self.room_folder(room)? else {
             bail!("The room no longer has a project folder");
         };
         let project = project.canonicalize()?;
@@ -674,7 +664,7 @@ impl Hub {
     /// Page and artboard in the `.strix/canvas/` of the room.
     pub fn canvas(&self, code: &str) -> Result<serde_json::Value> {
         let rid = room_id(&self.conn(), code)?;
-        let pages = match self.project_folder(rid)? {
+        let pages = match self.room_folder(rid)? {
             Some(f) => canvas_pages(&f),
             None => vec![],
         };
@@ -686,7 +676,7 @@ impl Hub {
 
     pub fn canvas_file(&self, code: &str, page: &str, file: &str) -> Result<Vec<u8>> {
         let rid = room_id(&self.conn(), code)?;
-        let Some(f) = self.project_folder(rid)? else {
+        let Some(f) = self.room_folder(rid)? else {
             bail!("The room has no project folder");
         };
         read_canvas(&f, page, file)
@@ -755,7 +745,7 @@ impl Hub {
                 None
             }
         };
-        let dir = match self.project_folder(rid)? {
+        let dir = match self.room_folder(rid)? {
             Some(f) => canvas_dir_name(&f),
             None => CANVAS_DIR,
         };

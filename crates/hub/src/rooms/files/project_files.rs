@@ -249,7 +249,7 @@ impl Hub {
     fn project_file_root(&self, code: &str) -> Result<(i64, PathBuf)> {
         let room = room_id(&self.conn(), code)?;
         let root = self
-            .project_folder(room)?
+            .room_folder(room)?
             .context("Room has no project folder")?;
         Ok((
             room,

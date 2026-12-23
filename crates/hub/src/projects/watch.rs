@@ -106,7 +106,7 @@ impl Hub {
     pub fn active_rooms(&self) -> Result<Vec<ActiveRoom>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT r.id, p.folder FROM rooms r JOIN projects p ON p.id = r.project_id
+            "SELECT r.id, COALESCE(r.folder, p.folder) FROM rooms r JOIN projects p ON p.id = r.project_id
              WHERE r.status = 'open' AND (
                COALESCE(r.last_opened_at, 0) > unixepoch() - ?1
                OR r.created_at > unixepoch() - ?1
@@ -393,7 +393,7 @@ impl Hub {
             "room": info.code,
             "project": info.project,
             "project_id": info.project_id,
-            "folder": info.folder,
+            "folder": info.work_folder.or(info.folder),
             "git": git,
             "agents": members.len(),
             "agents_connected": connected,
@@ -649,7 +649,7 @@ pub(crate) async fn refresh_room(
 ) -> Result<Option<String>> {
     let code = code.to_owned();
     let info = hub.run_blocking(move |h| h.room_info(&code)).await?;
-    let Some(folder) = info.folder else {
+    let Some(folder) = info.work_folder.or(info.folder) else {
         bail!("The room has no project folder");
     };
     let room = ActiveRoom {
