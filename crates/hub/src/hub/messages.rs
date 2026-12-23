@@ -419,10 +419,10 @@ fn sole_member_waiting_on_user(conn: &Connection, room_id: i64) -> Result<Option
         )?
         .query_map([room_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(match waiting[..] {
-        [member] => Some(member),
-        _ => None,
-    })
+    let [member] = waiting[..] else {
+        return Ok(None);
+    };
+    Ok(Some(member))
 }
 
 pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
