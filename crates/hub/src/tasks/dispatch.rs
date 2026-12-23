@@ -91,9 +91,65 @@ pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<
         .optional()?)
 }
 
+/// Text of the event of a deferred retry, after the task number. [`waiting_retry`] reads it back.
+const DEFERRED_RETRY: &str = "will be retried after task #";
+
+/// Move a stopped task to `blocked` so that the retried task `next` can take its place. A stopped
+/// task never ends by itself.
+fn set_aside(conn: &Connection, room_id: i64, task: i64, next: i64) -> Result<()> {
+    status::apply(
+        conn,
+        Target::Known(task, status::TaskStatus::Failed),
+        Actor::Hub,
+        Event::SetAside,
+    )?;
+    insert_message(
+        conn,
+        room_id,
+        None,
+        "event",
+        &format!(
+            "Task #{task} is set aside so task #{next} can run. Choose Retry to run it again."
+        ),
+        None,
+        Some(task),
+    )?;
+    Ok(())
+}
+
+/// The retried task of the member that still waits for another task to end.
+fn waiting_retry(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT t.id FROM tasks t
+             WHERE t.member_id = ?1 AND t.status = 'todo'
+               AND (SELECT m.body FROM messages m
+                    WHERE m.task_id = t.id AND m.kind = 'event' AND m.member_id IS NULL
+                    ORDER BY m.id DESC LIMIT 1) LIKE 'Task #' || t.id || ' ' || ?2 || '%'
+             ORDER BY t.id LIMIT 1",
+            params![member_id, DEFERRED_RETRY],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// After `stopped` used up its attempts: set it aside if a retried task waits for the member.
+pub(super) fn release_waiting_retry(
+    conn: &Connection,
+    room_id: i64,
+    member_id: i64,
+    stopped: i64,
+) -> Result<()> {
+    if let Some(next) = waiting_retry(conn, member_id)? {
+        set_aside(conn, room_id, stopped, next)?;
+    }
+    Ok(())
+}
+
 /// Put a just retried task back to `todo` when its assignee has another open task, and pin it so
 /// that dispatch keeps the assignee. A turn runs one task of its member, so a second assignment
-/// would lose its wake. Returns the members to wake, or `None` when the task can start now.
+/// would lose its wake. A stopped task is set aside instead of waited for. Returns the members to
+/// wake, or `None` when the task can start now.
 pub(super) fn defer_behind_open_task(
     conn: &Connection,
     room_id: i64,
@@ -101,14 +157,24 @@ pub(super) fn defer_behind_open_task(
     member_id: i64,
     member_label: &str,
 ) -> Result<Option<Vec<i64>>> {
-    let open: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM tasks WHERE member_id = ?1 AND id != ?2
-             AND status IN ('queued','running','failed') ORDER BY id LIMIT 1",
-            params![member_id, task_id],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let others: Vec<(i64, bool)> = conn
+        .prepare(
+            "SELECT id, status = 'failed' AND turn_failures >= ?3 FROM tasks
+             WHERE member_id = ?1 AND id != ?2 AND status IN ('queued','running','failed')
+             ORDER BY id",
+        )?
+        .query_map(params![member_id, task_id, MAX_TURN_ATTEMPTS], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut open = None;
+    for (other, stopped) in others {
+        if stopped {
+            set_aside(conn, room_id, other, task_id)?;
+        } else {
+            open.get_or_insert(other);
+        }
+    }
     let Some(open) = open else {
         return Ok(None);
     };
@@ -122,10 +188,14 @@ pub(super) fn defer_behind_open_task(
         "UPDATE tasks SET provider_pinned = 1 WHERE id = ?1",
         [task_id],
     )?;
-    insert_event(
+    insert_message(
         conn,
         room_id,
-        &format!("Task #{task_id} will be retried after task #{open} of @{member_label} ends."),
+        None,
+        "event",
+        &format!("Task #{task_id} {DEFERRED_RETRY}{open} of @{member_label} ends."),
+        None,
+        Some(task_id),
     )?;
     dispatch_and_report(conn, room_id).map(Some)
 }

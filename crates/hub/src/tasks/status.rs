@@ -95,6 +95,8 @@ pub(super) enum Event<'a> {
     Requeue,
     /// A retried task goes back to wait, because its assignee has another open task.
     Defer,
+    /// A stopped task makes way for a retried task of the same assignee.
+    SetAside,
     ReturnForChanges,
     Dispatch,
     Start,
@@ -115,6 +117,7 @@ impl Event<'_> {
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
             Self::Defer => "defer",
+            Self::SetAside => "set_aside",
             Self::ReturnForChanges => "return_for_changes",
             Self::Dispatch => "dispatch",
             Self::Start => "start",
@@ -252,6 +255,7 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             change(Queued)
         }
         (Queued, Hub, Defer) => change(Todo),
+        (Failed, Hub, SetAside) => change(Blocked),
         (_, Hub, Start) if from.accepts_turn() => change(Running),
         (Failed | Blocked, User, Retry) => Change {
             note: Set(None),
@@ -630,6 +634,7 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         | Event::PendingPermission
         | Event::Requeue
         | Event::Defer
+        | Event::SetAside
         | Event::ReturnForChanges
         | Event::Recover => Some(Stage::Wait(None)),
         Event::Complete { .. } | Event::Cancel(_) => None,

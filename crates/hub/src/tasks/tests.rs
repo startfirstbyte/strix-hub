@@ -4530,6 +4530,40 @@ fn a_retried_task_waits_while_its_assignee_has_another_open_task() {
 }
 
 #[test]
+fn a_stopped_task_does_not_hold_back_a_retried_task() {
+    for retry_before_it_stops in [false, true] {
+        let h = hub();
+        let (room, _, master, worker, worker_key) = setup_room_with_worker(&h, "codex");
+        let mut specs = [
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ];
+        for task in &mut specs {
+            task.provider = Some("codex".into());
+        }
+        h.create_tasks(&master, &specs).unwrap();
+        h.dispatch_for_test(&room);
+        h.update_task(&worker_key, 1, "blocked", None, Some("missing token"))
+            .unwrap();
+        if retry_before_it_stops {
+            h.task_action(1, "retry").unwrap();
+            assert_eq!(task_status(&h, 1), "todo");
+        }
+        for _ in 0..3 {
+            end_turn(&h, worker, &worker_key, None, Some("connection lost"));
+        }
+        if !retry_before_it_stops {
+            h.task_action(1, "retry").unwrap();
+        }
+
+        assert_eq!(task_status(&h, 1), "queued", "{retry_before_it_stops}");
+        assert_eq!(task_status(&h, 2), "blocked", "{retry_before_it_stops}");
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+        assert_eq!(count_messages(&h, &room, "Task #2 is set aside"), 1);
+    }
+}
+
+#[test]
 fn the_reply_leaves_every_task_that_was_updated_in_the_turn() {
     let h = hub();
     let (room, master_id, master, _, _) = setup_room_with_worker(&h, "codex");

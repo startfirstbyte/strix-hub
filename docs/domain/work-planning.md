@@ -84,7 +84,7 @@ When the room has no other provider at all, the task records a visible self-chec
 ## Failed, Waiting, and Stopped Tasks
 
 - A failed task turn is retried automatically until three turns in a row have failed. Then a room event names the options, and the plan is reported to the Master as blocked. **Retry**, Resume, or Restart begins a new count.
-- **Retry** on a task whose assignee has another open task returns the task to `todo` with the same assignee. It starts after the other task ends.
+- **Retry** on a task whose assignee has another open task returns the task to `todo` with the same assignee. It starts after the other task ends. A task that used up its attempts is not waited for: it becomes `blocked`, also when it stops after the retry, and the room is told.
 - A task whose assignee asked another agent waits for the user when that agent's turn ends without an answer, or when the agent leaves the room, and nobody else can still answer.
 - A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
 - The Master gets a plan report each time a task of the plan is blocked or uses up its attempts. Once no task of the plan is stopped, the next outcome of the plan is reported again. Automatic attempts in between are not reported.
