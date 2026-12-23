@@ -42,6 +42,7 @@ export default function Skills() {
     : selection?.kind === "skill" && skills.some((item) => item.id === selection.id)
       ? selection.id
       : filteredSkills[0]?.id ?? null;
+  const selectedSkill = skills.find((item) => item.id === selectedId);
 
   const detailOpts = skillOptions(selectedId ?? 0);
   const detailQuery = useQuery({ ...detailOpts, enabled: selectedId !== null });
@@ -85,6 +86,16 @@ export default function Skills() {
     void client.invalidateQueries({ queryKey: skillScriptTrustsOptions(saved.id).queryKey });
   }
 
+  /**
+   * Archive and restore change no content, so only the state is copied. A summary's revision on top
+   * of cached scripts would let a Save drop a newer script instead of reporting a conflict.
+   */
+  function updateCachedDetailState({ id, archived, enabled, updated_at }: SkillSummary) {
+    client.setQueryData(skillOptions(id).queryKey, (prev) =>
+      prev ? { ...prev, archived, enabled, updated_at } : prev,
+    );
+  }
+
   function handleEditStart(id: number) {
     setSelection((prev) => (prev?.kind === "skill" && prev.id === id ? prev : { kind: "skill", id }));
   }
@@ -100,9 +111,7 @@ export default function Skills() {
   }
 
   function handleArchived(summary: SkillSummary) {
-    client.setQueryData(skillOptions(summary.id).queryKey, (prev) =>
-      prev ? { ...prev, ...summary } : prev,
-    );
+    updateCachedDetailState(summary);
     client.setQueryData(skillListOptions(false).queryKey, (existing = []) =>
       existing.filter((item) => item.id !== summary.id),
     );
@@ -112,9 +121,7 @@ export default function Skills() {
   }
 
   function handleRestored(summary: SkillSummary) {
-    client.setQueryData(skillOptions(summary.id).queryKey, (prev) =>
-      prev ? { ...prev, ...summary } : prev,
-    );
+    updateCachedDetailState(summary);
     client.setQueryData(skillListOptions(true).queryKey, (existing = []) =>
       existing.filter((item) => item.id !== summary.id),
     );
@@ -124,10 +131,8 @@ export default function Skills() {
     setToast("Skill restored");
   }
 
+  /** Updates the list only. A write to the cached detail would count as a read of it. */
   function applyEnabledChange(summary: SkillSummary) {
-    client.setQueryData(skillOptions(summary.id).queryKey, (prev) =>
-      prev ? { ...prev, ...summary } : prev,
-    );
     client.setQueryData(skillListOptions(false).queryKey, (existing) =>
       existing?.map((item) => (item.id === summary.id ? summary : item)),
     );
@@ -322,26 +327,29 @@ export default function Skills() {
           <div className="empty-state">
             <p className="muted small">No archived skills.</p>
           </div>
-        ) : selectedId === null ? (
+        ) : !selectedSkill ? (
           <div className="empty-state">
             <p className="muted small">No matching skills.</p>
           </div>
-        ) : detailQuery.isPending && !detailError ? (
-          <div className="empty-state">
-            <p className="muted small">Loading skill…</p>
-          </div>
-        ) : detailError && detailQuery.data === undefined ? (
+        ) : detailError ? (
+          // Nothing reads the detail again while the editor is open, so this never removes a draft.
           <div className="empty-state" role="alert">
             <p className="small err">Could not load skill: {detailError}</p>
             <button type="button" className="btn" onClick={() => void detailQuery.refetch()}>
               Retry
             </button>
           </div>
-        ) : detailQuery.data ? (
+        ) : !detailQuery.isFetchedAfterMount || !detailQuery.data ? (
+          // The editor copies the skill once, when it mounts. A detail cached by an earlier visit can
+          // miss newer scripts, so the editor waits for this read.
+          <div className="empty-state">
+            <p className="muted small">Loading skill…</p>
+          </div>
+        ) : (
           <SkillEditor
             key={`skill-${detailQuery.data.id}-${detailQuery.data.archived ? "archived" : "active"}`}
             skill={detailQuery.data}
-            enabled={detailQuery.data.enabled}
+            enabled={selectedSkill.enabled}
             toggling={togglingId !== null}
             onToggleEnabled={setSkillEnabled}
             onEditStart={handleEditStart}
@@ -351,7 +359,7 @@ export default function Skills() {
             onRestored={handleRestored}
             onDiscardNew={() => setSelection(null)}
           />
-        ) : null}
+        )}
 
         {toast && (
           <div className="toast-dock" role="status" aria-live="polite">

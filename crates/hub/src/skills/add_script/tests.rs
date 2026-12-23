@@ -139,6 +139,30 @@ impl Session {
         self.hub.skill(self.skill_id).unwrap()
     }
 
+    /// Take write access from the turn. A read-only turn cannot answer a card, so allow it first.
+    fn drop_write_access(&self) {
+        self.hub
+            .active_turns
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .unwrap()
+            .access = Some(crate::agents::TurnAccess::Read);
+    }
+
+    /// The room events that say an allowed script was not saved.
+    fn unsaved_events(&self) -> Vec<String> {
+        let conn = self.hub.conn();
+        let mut statement = conn
+            .prepare("SELECT body FROM messages WHERE kind='event' AND body LIKE '%could not save script%' ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
     /// The names and texts of the scripts in the current revision.
     fn scripts(&self) -> Vec<(String, String)> {
         let revision_id = self.skill().summary.revision_id;
@@ -351,6 +375,30 @@ async fn an_edit_an_archive_or_a_stop_while_the_card_waits_saves_nothing() {
     assert!(error.to_string().contains("changed while the card waited"));
     assert_eq!(s.skill().summary.revision, 2);
     assert!(s.scripts().is_empty());
+    let unsaved = format!(
+        " could not save script check.sh in skill #{} Release, although it was allowed. Nothing was saved.",
+        s.skill_id
+    );
+    let events = s.unsaved_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].ends_with(&unsaved), "{events:?}");
+
+    let error = s
+        .add_answering("check.sh", |card| {
+            s.decide(card, "once");
+            s.drop_write_access();
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("write access"), "{error}");
+    assert_eq!(s.unsaved_events().len(), 2);
+    s.hub
+        .active_turns
+        .lock()
+        .unwrap()
+        .get_mut(&s.id)
+        .unwrap()
+        .access = None;
 
     let error = s
         .add_answering("check.sh", |card| {
@@ -360,6 +408,9 @@ async fn an_edit_an_archive_or_a_stop_while_the_card_waits_saves_nothing() {
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), RESTORE_TO_EDIT);
+    let events = s.unsaved_events();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(events[2].ends_with(&unsaved), "{events:?}");
 
     // Stopping the turn closes the card.
     let s = Session::new();
@@ -371,6 +422,78 @@ async fn an_edit_an_archive_or_a_stop_while_the_card_waits_saves_nothing() {
     assert!(result.is_err());
     assert!(s.cards().iter().all(|card| card.status == "expired"));
     assert!(s.scripts().is_empty());
+    assert!(s.unsaved_events().is_empty());
+}
+
+#[tokio::test]
+async fn refusals_saves_and_failed_events_are_logged_without_script_text() {
+    crate::keep_debug_callsites_enabled();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let s = Session::new();
+    s.write("risky.sh", "rm -rf build\n");
+    s.assert_refused("risky.sh", "risky command").await;
+    s.add_answering("check.sh", s.allow()).await.unwrap();
+    // The next save loses write access, and the room cannot take the event that says so.
+    s.write("next.sh", "echo next\n");
+    let error = s
+        .add_answering("next.sh", |card| {
+            s.hub
+                .conn()
+                .execute_batch(
+                    "CREATE TRIGGER no_events BEFORE INSERT ON messages WHEN NEW.kind = 'event'
+                     BEGIN SELECT RAISE(ABORT, 'events are off'); END",
+                )
+                .unwrap();
+            s.decide(card, "once");
+            s.drop_write_access();
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("write access"), "{error}");
+
+    let room_id: i64 = s
+        .hub
+        .conn()
+        .query_row("SELECT room_id FROM members WHERE id=?1", [s.id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    let member = format!("member={}", s.id);
+    let room = format!("room={room_id}");
+    // The lost write access is logged as a denial too, so the refused script needs its source.
+    for (message, fields) in [
+        (
+            "Permission denied",
+            ["tool=\"SkillScriptAdd\"", "source=\"not_reviewable\""],
+        ),
+        (
+            "Skill script saved for an agent",
+            ["revision=2", "replaced=false"],
+        ),
+        (
+            "Could not post the unsaved skill script",
+            ["skill=", "events are off"],
+        ),
+    ] {
+        assert!(
+            log.lines().any(|line| line.contains(message)
+                && fields.iter().all(|field| line.contains(field))
+                && line.contains(&member)
+                && line.contains(&room)),
+            "{message}: {log}"
+        );
+    }
+    for private in ["check.sh", "risky.sh", "next.sh", "echo ", "rm -rf"] {
+        assert!(!log.contains(private), "{private}: {log}");
+    }
 }
 
 #[tokio::test]
@@ -422,13 +545,7 @@ async fn a_symlink_that_leaves_the_project_is_refused() {
 #[tokio::test]
 async fn a_read_only_turn_and_an_ended_turn_cannot_add_a_script() {
     let s = Session::new();
-    s.hub
-        .active_turns
-        .lock()
-        .unwrap()
-        .get_mut(&s.id)
-        .unwrap()
-        .access = Some(crate::agents::TurnAccess::Read);
+    s.drop_write_access();
     s.assert_refused("check.sh", "write access").await;
 
     s.hub.turn_exits.lock().unwrap().remove(&s.id);

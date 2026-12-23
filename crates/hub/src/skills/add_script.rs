@@ -18,7 +18,7 @@ use super::{
     project_documents,
 };
 use crate::hub::{Hub, Member, insert_event};
-use crate::permissions::{MAX_INPUT_JSON_BYTES, is_dangerous, one_line};
+use crate::permissions::{DenialSource, MAX_INPUT_JSON_BYTES, is_dangerous, one_line};
 
 /// Tool name of the approval card and of blocked-action logs.
 pub(crate) const SKILL_SCRIPT_ADD_TOOL: &str = "SkillScriptAdd";
@@ -192,7 +192,13 @@ impl Hub {
         let (addition, card) = self
             .run_blocking(move |h| {
                 let addition = h.prepare_script_addition(&asking, skill_id, &path)?;
-                let card = addition.reviewable_card()?;
+                let card = addition.reviewable_card().inspect_err(|_| {
+                    h.log_provider_block(
+                        asking.id,
+                        SKILL_SCRIPT_ADD_TOOL,
+                        DenialSource::NotReviewable,
+                    );
+                })?;
                 h.ensure_no_waiting_card(asking.id, SKILL_SCRIPT_ADD_TOOL, &card)?;
                 Ok((addition, card))
             })
@@ -268,18 +274,11 @@ impl Hub {
     }
 
     /// Save the approved text. The file is not read again, so a change made while the card waited
-    /// has no effect.
+    /// has no effect. The room also learns when the allowed script is not saved.
     fn save_script_addition(&self, member: &Member, addition: &ScriptAddition) -> Result<String> {
-        // Access can change while the card waits.
-        self.script_turn_job(member, SKILL_SCRIPT_ADD_TOOL)?;
-        let skill = match self.edit_skill(addition.skill_id, &addition.edit)? {
-            SaveOutcome::Saved { skill } => skill,
-            SaveOutcome::Invalid { fields } => bail!("{}", field_messages(fields).join("; ")),
-            SaveOutcome::Conflict { .. } => bail!(
-                "Skill #{} changed while the card waited, so the script was not saved. Call hub_skill_script_add again if it is still needed.",
-                addition.skill_id
-            ),
-        };
+        let skill = self
+            .write_script_revision(member, addition)
+            .inspect_err(|_| self.post_unsaved_script(member, addition))?;
         let revision = skill.summary.revision;
         let verb = if addition.replaced.is_some() {
             "replaced"
@@ -287,7 +286,7 @@ impl Hub {
             "added"
         };
         let hash: String = addition.sha256.chars().take(SCRIPT_HASH_CHARS).collect();
-        tracing::info!(target: LOG_TARGET, member = member.id, skill = addition.skill_id, revision, replaced = addition.replaced.is_some(), "Skill script saved for an agent");
+        tracing::info!(target: LOG_TARGET, room = member.room_id, member = member.id, skill = addition.skill_id, revision, replaced = addition.replaced.is_some(), "Skill script saved for an agent");
         insert_event(
             &self.conn(),
             member.room_id,
@@ -305,6 +304,36 @@ impl Hub {
             "The user allowed it. Script {} is saved in skill #{} as revision {revision}. {next}",
             addition.script_name, addition.skill_id
         ))
+    }
+
+    /// Save the revision with the approved script in it. An error means nothing was written.
+    fn write_script_revision(
+        &self,
+        member: &Member,
+        addition: &ScriptAddition,
+    ) -> Result<SkillDetail> {
+        // Access can change while the card waits.
+        self.script_turn_job(member, SKILL_SCRIPT_ADD_TOOL)?;
+        match self.edit_skill(addition.skill_id, &addition.edit)? {
+            SaveOutcome::Saved { skill } => Ok(skill),
+            SaveOutcome::Invalid { fields } => bail!("{}", field_messages(fields).join("; ")),
+            SaveOutcome::Conflict { .. } => bail!(
+                "Skill #{} changed while the card waited, so the script was not saved. Call hub_skill_script_add again if it is still needed.",
+                addition.skill_id
+            ),
+        }
+    }
+
+    /// Tell the room that a script the user allowed was not saved. The caller returns the reason to
+    /// the agent, so a failure to post is only logged.
+    fn post_unsaved_script(&self, member: &Member, addition: &ScriptAddition) {
+        let event = format!(
+            "{} could not save script {} in skill #{} {}, although it was allowed. Nothing was saved.",
+            member.label, addition.script_name, addition.skill_id, addition.skill_name
+        );
+        if let Err(error) = insert_event(&self.conn(), member.room_id, &event) {
+            tracing::warn!(target: LOG_TARGET, room = member.room_id, member = member.id, skill = addition.skill_id, "Could not post the unsaved skill script: {error}");
+        }
     }
 }
 

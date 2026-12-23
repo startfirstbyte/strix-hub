@@ -4,7 +4,7 @@ import { SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type
 /** Cards with their own title instead of "needs permission to run". */
 const SCRIPT_TITLES: Record<string, string | undefined> = {
   [SKILL_SCRIPT_TOOL]: "Run skill script",
-  [SKILL_SCRIPT_ADD_TOOL]: "Add skill script",
+  [SKILL_SCRIPT_ADD_TOOL]: "Save skill script",
 };
 
 /**
@@ -58,7 +58,7 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
         : "Read the whole script above before you allow it. This approval covers one run.";
     }
     if (p.tool_name === SKILL_SCRIPT_ADD_TOOL) {
-      return "Read the whole script above before you add it. Adding saves this exact text in the skill and doesn't run it. Strix asks again before an agent runs it.";
+      return "Read the whole script above before you save it. Saving stores this exact text in the skill and doesn't run it. Strix asks again before an agent runs it.";
     }
     if (p.provider_approval) return "Approval applies to this action during the current turn.";
     if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
@@ -186,7 +186,7 @@ export default function PermissionCard(props: {
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="row" style={{ flexWrap: "wrap" }}>
-        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>{scriptAdd ? "Add script" : "Allow once"}</button>}
+        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>{scriptAdd ? "Save script" : "Allow once"}</button>}
         {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>

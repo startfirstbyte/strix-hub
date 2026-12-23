@@ -457,7 +457,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Save a project file as a script of a skill, whether the skill is on or off. It replaces a script with the same name. Strix shows the user the whole script and saves it as a new revision only if the user allows it. Saving does not run it. Write the script to a project file first. Requires write access. Stop on denial."
+        description = "Save a project file as a script of a skill, whether the skill is on or off. It replaces a script with the same name. Strix shows the user the whole script and saves it as a new revision only if the user allows it. Saving does not run it. Write the script to a project file first. Add one script at a time per skill, and wait for the user's answer before asking for the next. Requires write access. Stop on denial."
     )]
     async fn hub_skill_script_add(
         &self,
