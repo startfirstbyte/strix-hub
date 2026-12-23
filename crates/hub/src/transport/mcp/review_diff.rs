@@ -8,6 +8,7 @@ use tokio::io::AsyncReadExt;
 use crate::{agents::command, hub::Hub, projects::git};
 
 const MAX_DIFF_BYTES: usize = 64 * 1024;
+const MAX_NEW_FILE_LIST_BYTES: usize = 8 * 1024;
 const DIFF_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -85,29 +86,90 @@ async fn git_diff(folder: &Path, commit: Option<&str>) -> Result<String> {
     capture("git", folder, &[&GIT_ARGS[..], &show].concat(), None).await
 }
 
-/// The changes against `HEAD`, new files included. The file list comes first, so a truncated diff
-/// still names every changed file.
+/// The changes against `HEAD`, new files included. The names of new files and the tracked changes
+/// come before the content of new files, so a large new file cannot push them out of a truncated
+/// diff.
 async fn working_tree_diff(folder: &Path) -> Result<String> {
     let diff = [
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--stat=200",
+        "--stat-graph-width=10",
         "--patch",
         "HEAD",
         "--",
     ];
-    let diff = [&GIT_ARGS[..], &diff].concat();
-    let scratch = tempfile::tempdir().context("Could not create a temporary folder")?;
-    let index = scratch.path().join("index");
-    match add_untracked(folder, &index).await {
-        Ok(()) => capture("git", folder, &diff, Some(&index)).await,
+    let tracked = capture("git", folder, &[&GIT_ARGS[..], &diff].concat(), None).await?;
+    let text = match new_files(folder).await {
+        Ok((names, patches)) => format!("{names}{tracked}{patches}"),
         Err(error) => {
             tracing::warn!(%error, "Could not list untracked files for a review diff");
-            let tracked = capture("git", folder, &diff, None).await?;
-            Ok(format!("{tracked}\n[New untracked files are not shown]"))
+            format!("{tracked}\n[New untracked files are not shown]")
         }
+    };
+    Ok(if text.len() > MAX_DIFF_BYTES {
+        cut_to_limit(text.as_bytes())
+    } else {
+        text
+    })
+}
+
+/// The names and the patches of the untracked files that Git does not ignore.
+async fn new_files(folder: &Path) -> Result<(String, String)> {
+    let scratch = tempfile::tempdir().context("Could not create a temporary folder")?;
+    let index = scratch.path().join("index");
+    add_untracked(folder, &index).await?;
+    // Against the copied index, only the intent-to-add files count as added.
+    let list = ["diff", "--no-ext-diff", "--diff-filter=A", "--name-only"];
+    let names = capture(
+        "git",
+        folder,
+        &[&GIT_ARGS[..], &list].concat(),
+        Some(&index),
+    )
+    .await?;
+    if names.is_empty() {
+        return Ok((String::new(), String::new()));
     }
+    let patch = [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--diff-filter=A",
+        "--patch",
+    ];
+    let patches = capture(
+        "git",
+        folder,
+        &[&GIT_ARGS[..], &patch].concat(),
+        Some(&index),
+    )
+    .await?;
+    Ok((new_file_list(&names), patches))
+}
+
+/// The head of a working-tree result: the new file names, cut at a line to leave room for changes.
+fn new_file_list(names: &str) -> String {
+    let mut list = String::from("New untracked files:\n");
+    for name in names.lines() {
+        if list.len() + name.len() > MAX_NEW_FILE_LIST_BYTES {
+            list.push_str("[more new files are not listed]\n");
+            break;
+        }
+        list.push_str(name);
+        list.push('\n');
+    }
+    list.push('\n');
+    list
+}
+
+/// The first [`MAX_DIFF_BYTES`] of a longer output, with a note that it was cut.
+fn cut_to_limit(bytes: &[u8]) -> String {
+    format!(
+        "{}\n[Diff truncated after 64 KiB]",
+        String::from_utf8_lossy(&bytes[..MAX_DIFF_BYTES])
+    )
 }
 
 /// Copy the Git index to `index` and mark the untracked files in the copy as intent-to-add, so
@@ -225,11 +287,7 @@ async fn capture(
         .read_to_end(&mut bytes)
         .await?;
     if bytes.len() > MAX_DIFF_BYTES {
-        bytes.truncate(MAX_DIFF_BYTES);
-        return Ok(format!(
-            "{}\n[Diff truncated after 64 KiB]",
-            String::from_utf8_lossy(&bytes)
-        ));
+        return Ok(cut_to_limit(&bytes));
     }
     ensure!(
         child.wait().await?.success(),
@@ -340,5 +398,52 @@ mod tests {
         assert!(run(&["status", "--porcelain"]).contains("?? added.txt"));
         assert!(git_diff(folder, Some("--help")).await.is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "second version\n");
+    }
+
+    #[tokio::test]
+    async fn new_files_do_not_hide_tracked_changes() {
+        let project = tempfile::tempdir().unwrap();
+        let folder = project.path();
+        let git = git::find_program("git").unwrap();
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new(&git)
+                .args(args)
+                .current_dir(folder)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        std::fs::create_dir(folder.join("src")).unwrap();
+        std::fs::create_dir(folder.join("build")).unwrap();
+        std::fs::write(folder.join("src/code.txt"), "old code\n").unwrap();
+        run(&["add", "src"]);
+        run(&[
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=.disabled-hooks",
+            "commit",
+            "-qm",
+            "Initial",
+        ]);
+        std::fs::write(folder.join("src/code.txt"), "changed code\n").unwrap();
+        // Both sort before `src`: one patch and one file list that are each over the limit.
+        std::fs::write(folder.join("big.log"), "noise\n".repeat(20_000)).unwrap();
+        for n in 0..400 {
+            let name = format!("build/{}-{n}.txt", "generated-output".repeat(4));
+            std::fs::write(folder.join(name), "noise\n").unwrap();
+        }
+
+        let diff = git_diff(folder, None).await.unwrap();
+
+        assert!(diff.contains("+changed code"), "{diff}");
+        assert!(diff.contains("big.log"));
+        assert!(diff.contains("more new files are not listed"));
+        assert!(diff.ends_with("[Diff truncated after 64 KiB]"));
     }
 }

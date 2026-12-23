@@ -3,7 +3,10 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-use super::{dispatch::deliver_assignment, status::report_plan_again};
+use super::{
+    dispatch::{deliver_assignment, release_waiting_retry},
+    status::report_plan_again,
+};
 use crate::hub::{insert_event, insert_message};
 
 /// Turns that may fail in a row before Strix stops retrying them by itself.
@@ -52,6 +55,7 @@ pub(super) fn after_failure(conn: &Connection, failed: &FailedTask<'_>) -> Resul
         }
         tracing::info!(target: super::LOG_TARGET, room = failed.room, member = failed.member,
             task = failed.task, failures, "Stopped retrying a failed task");
+        release_waiting_retry(conn, failed.room, failed.member, failed.task)?;
         return Ok(Retry {
             woken: Vec::new(),
             stopped,
