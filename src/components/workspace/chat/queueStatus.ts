@@ -10,7 +10,9 @@ const QUEUE_REASONS: Record<QueuedRequest["reason"], string> = {
 };
 
 export function queuedStatus(request: QueuedRequest): string {
-  const reason = QUEUE_REASONS[request.reason];
+  // A reply does not end a quota, retry or stopped wait, which the user may need to act on.
+  const replied = request.replied && ["queued", "working", "busy"].includes(request.reason);
+  const reason = replied ? "Replied, runs later" : QUEUE_REASONS[request.reason];
   return `Queued for ${request.label}${reason ? ` · ${reason}` : ""}`;
 }
 

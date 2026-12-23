@@ -22,6 +22,8 @@ const CONTEXT_MESSAGES: i64 = 40;
 const CONTEXT_MESSAGE_BUDGET: usize = 4_000;
 const CONTEXT_MESSAGE_TOKENS: usize = 400;
 const CONTEXT_TASK_TOKENS: usize = 1_500;
+/// How much of a task title, tool call or approval request a run sees.
+const CONTEXT_DETAIL_CHARS: usize = 120;
 
 /// A run on the active list.
 pub(crate) struct ActiveRun {
@@ -32,6 +34,8 @@ pub(crate) struct ActiveRun {
 /// Why a queued message cannot be sent now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendNowBlock {
+    /// A run already replied to it, so asking again would only repeat the reply.
+    Replied,
     /// It waits neither for the writer lock nor for the member's own turn.
     NotWaiting,
     /// A running turn's saved allow rules may beat an Antigravity run's deny list.
@@ -42,8 +46,15 @@ pub(crate) enum SendNowBlock {
 
 /// The one rule of which queued messages offer **Send now**. The queue strip and the route
 /// both read it.
-pub(crate) fn send_now_block(reason: &str, app: &str, task_waits: bool) -> Option<SendNowBlock> {
-    if !matches!(reason, "busy" | "working") {
+pub(crate) fn send_now_block(
+    reason: &str,
+    app: &str,
+    task_waits: bool,
+    replied: bool,
+) -> Option<SendNowBlock> {
+    if replied {
+        Some(SendNowBlock::Replied)
+    } else if !matches!(reason, "busy" | "working") {
         Some(SendNowBlock::NotWaiting)
     } else if Provider::from_stored_app(app) == Provider::Antigravity {
         Some(SendNowBlock::Antigravity)
@@ -91,7 +102,7 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
         let folder = folder.context("The agent has no project folder")?;
-        let prompt = answer_prompt(&conn, &member, message_id)?;
+        let prompt = self.answer_prompt(&conn, &member, message_id)?;
         let cancel = CancellationToken::new();
         {
             let mut runs = crate::lock_or_recover(&self.answer_runs, "answer_runs");
@@ -134,6 +145,130 @@ impl Hub {
         })
     }
 
+    /// Who is running a turn in the project now. A teammate in this room is described by what
+    /// it answers, does and waits for. Another room only says that it runs, and whether it
+    /// waits for the user.
+    fn append_running_turns(
+        &self,
+        conn: &Connection,
+        member: &Member,
+        out: &mut String,
+    ) -> Result<()> {
+        let members: Vec<(i64, String, i64, String)> = conn
+            .prepare(
+                "SELECT m.id, m.label, r.id, r.name FROM members m JOIN rooms r ON r.id = m.room_id
+                 WHERE (r.id = ?1 OR r.project_id = (SELECT project_id FROM rooms WHERE id = ?1))
+                   AND m.status != 'removed'
+                 ORDER BY r.id != ?1, m.id",
+            )?
+            .query_map([member.room_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let turns: HashMap<i64, (Vec<i64>, Option<i64>)> =
+            crate::lock_or_recover(&self.active_turns, "active_turns")
+                .iter()
+                .map(|(id, turn)| (*id, (turn.wakes.clone(), turn.exec_task_id)))
+                .collect();
+        let mut lines = Vec::new();
+        for (id, label, room, room_name) in members {
+            let Some((wakes, task)) = turns.get(&id) else {
+                continue;
+            };
+            let you = if id == member.id { " (you)" } else { "" };
+            let approval: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT tool_name, command FROM permission_requests
+                     WHERE member_id = ?1 AND status = 'pending' ORDER BY id DESC LIMIT 1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if room != member.room_id {
+                let waits = approval.map_or("", |_| ", waiting for the user to approve a request");
+                lines.push(format!(
+                    "- {label}, another room \"{room_name}\": running a turn{waits}"
+                ));
+                continue;
+            }
+            let mut line = format!("- {label}{you}, this room: running a turn");
+            if !wakes.is_empty() {
+                let ids: Vec<String> = wakes.iter().map(|id| format!("#{id}")).collect();
+                line.push_str(&format!("; it started for {}", ids.join(", ")));
+            }
+            if let Some(task) = task {
+                let title: String =
+                    conn.query_row("SELECT title FROM tasks WHERE id = ?1", [task], |r| {
+                        r.get(0)
+                    })?;
+                line.push_str(&format!("; task #{task} \"{}\"", detail(&title)));
+            }
+            if let Some(tool) = self.activity_view(id).and_then(|a| a.current) {
+                let what = tool.title.unwrap_or(tool.detail);
+                line.push_str(&format!("; using {}: {}", tool.tool, detail(&what)));
+            }
+            if let Some((tool, command)) = approval {
+                line.push_str(&format!(
+                    "; waiting for the user to approve {tool}: {}",
+                    detail(&command)
+                ));
+            }
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            lines.push("- No agent is running a turn.".into());
+        } else if !turns.contains_key(&member.id) {
+            lines.push(
+                "- You are not running a turn. Your queued work starts when the others finish."
+                    .into(),
+            );
+        }
+        out.push_str(&format!("\n## Right now\n{}\n", lines.join("\n")));
+        Ok(())
+    }
+
+    /// Everything a run knows about the room. Reading it marks nothing as read, and it holds
+    /// nothing of the member's key or of a running turn.
+    fn answer_prompt(&self, conn: &Connection, member: &Member, message_id: i64) -> Result<String> {
+        let (room, goal): (String, String) = conn.query_row(
+            "SELECT name, goal FROM rooms WHERE id = ?1",
+            [member.room_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut out = format!(
+            "You are {label}, answering one message that the user sent in the Strix room \"{room}\". \
+Your main run is busy or waiting for another agent, so change nothing: no file, command, task, \
+or message. Answer from what you can read in the project folder and from the context below. \
+When asked what you or another agent is doing, answer from \"Right now\": it is all you know of \
+the running work. Reply in the user's language.\n\n\
+If the message is a pure question that needs no action of any kind, end your reply with a last \
+line that is exactly {ANSWERED_MARKER}. If it asks for a file change, a task, a decision, a \
+command, something to remember, or any other action, say that it will be done when the current \
+work ends, and do not add that line.\n",
+            label = member.label
+        );
+        if !goal.is_empty() {
+            out.push_str(&format!("\nGoal: {goal}\n"));
+        }
+        if let Some(decisions) = room_decisions(conn, member)? {
+            out.push('\n');
+            out.push_str(&decisions.fresh_section());
+        }
+        out.push_str(&digest_tasks(conn, member.room_id, CONTEXT_TASK_TOKENS)?);
+        self.append_running_turns(conn, member, &mut out)?;
+        let folders = work_folders(conn, member.id)?;
+        append_recent_messages(conn, member.room_id, message_id, &folders, &mut out)?;
+
+        let mut asked = load_messages(conn, member.room_id, message_id - 1, message_id, None, 1)?;
+        localize_attachments(&mut asked, &folders);
+        let asked = asked.first().context("The message no longer exists")?;
+        out.push_str(&format!(
+            "\n## Message to answer\n{}\n",
+            text::format_message(asked)
+        ));
+        Ok(out)
+    }
+
     /// Refuse a message that the queue strip would not offer to send.
     fn ensure_sendable(&self, conn: &Connection, member: &Member, message_id: i64) -> Result<()> {
         let code: String = conn.query_row(
@@ -148,6 +283,10 @@ impl Hub {
             .context("This message is no longer queued")?;
         match queued.block {
             None => Ok(()),
+            Some(SendNowBlock::Replied) => bail!(
+                "{} already replied to this message. It runs when the agent is free",
+                member.label
+            ),
             Some(SendNowBlock::NotWaiting) => bail!(
                 "Send now is available only while {} is busy or waiting for another agent",
                 member.label
@@ -296,44 +435,14 @@ fn split_marker(reply: &str) -> (&str, bool) {
         .map_or((reply, false), |body| (body.trim_end(), true))
 }
 
-/// Everything a run knows about the room. Reading it marks nothing as read, and it holds
-/// nothing of the member's key or of a running turn.
-fn answer_prompt(conn: &Connection, member: &Member, message_id: i64) -> Result<String> {
-    let (room, goal): (String, String) = conn.query_row(
-        "SELECT name, goal FROM rooms WHERE id = ?1",
-        [member.room_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let mut out = format!(
-        "You are {label}, answering one message that the user sent in the Strix room \"{room}\". \
-Your main run is busy or waiting for another agent, so change nothing: no file, command, task, \
-or message. Answer from what you can read in the project folder and from the context below. \
-Reply in the user's language.\n\n\
-If the message is a pure question that needs no action of any kind, end your reply with a last \
-line that is exactly {ANSWERED_MARKER}. If it asks for a file change, a task, a decision, a \
-command, something to remember, or any other action, say that it will be done when the current \
-work ends, and do not add that line.\n",
-        label = member.label
-    );
-    if !goal.is_empty() {
-        out.push_str(&format!("\nGoal: {goal}\n"));
+/// One line, cut to what a run needs to name the thing.
+fn detail(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= CONTEXT_DETAIL_CHARS {
+        return line;
     }
-    if let Some(decisions) = room_decisions(conn, member)? {
-        out.push('\n');
-        out.push_str(&decisions.fresh_section());
-    }
-    out.push_str(&digest_tasks(conn, member.room_id, CONTEXT_TASK_TOKENS)?);
-    let folders = work_folders(conn, member.id)?;
-    append_recent_messages(conn, member.room_id, message_id, &folders, &mut out)?;
-
-    let mut asked = load_messages(conn, member.room_id, message_id - 1, message_id, None, 1)?;
-    localize_attachments(&mut asked, &folders);
-    let asked = asked.first().context("The message no longer exists")?;
-    out.push_str(&format!(
-        "\n## Message to answer\n{}\n",
-        text::format_message(asked)
-    ));
-    Ok(out)
+    let cut: String = line.chars().take(CONTEXT_DETAIL_CHARS).collect();
+    cut + "…"
 }
 
 /// The newest messages that fit, oldest first, without the one to answer.

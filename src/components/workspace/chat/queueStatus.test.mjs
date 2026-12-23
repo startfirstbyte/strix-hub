@@ -11,3 +11,9 @@ test("groups multiple recipients by the original message rather than by agent", 
   assert.equal(queuedStatus(second), "Queued for Codex · Waiting to retry");
   assert.match(queuedStatus({ ...first, reason: "stopped" }), /^Queued for Claude · Stopped after repeated errors/);
 });
+
+test("says a replied message runs later, unless it waits for something the user can act on", () => {
+  const request = { member_id: 1, label: "Claude", reason: "busy", message_id: 9, preview: "fix it", replied: true };
+  assert.equal(queuedStatus(request), "Queued for Claude · Replied, runs later");
+  assert.equal(queuedStatus({ ...request, reason: "quota" }), "Queued for Claude · Waiting for quota reset");
+});

@@ -60,6 +60,7 @@ The run gets **no member key and no Hub tools**. It reads project files and retu
 
 Each queued message has **Send now** when its member waits for the writer lock or is running a turn. It is hidden:
 
+- once a run has replied to the message, which then reads **Replied, runs later**;
 - for quota, retry, and stopped waits;
 - while the member has a task waiting on the user, because the message is that task's answer;
 - for an Antigravity member, until a live test shows that its deny list beats a saved allow rule.
@@ -72,7 +73,7 @@ The Hub refuses a press when the message is no longer queued, the member already
 - It has the restricted read profile in every permission mode, no permission rules, and never Full access.
 - It starts a new provider session and saves nothing about it.
 - **Claude:** the tools `Read`, `Grep`, and `Glob`, with no MCP server and no permission prompt tool. **Codex:** `codex exec` in a read-only sandbox that never asks, with no Strix server, so it needs its own path (C8). It loads neither the user's config, which can add MCP servers, nor their execpolicy rules. **Antigravity:** the read deny list plus `mcp(strix/*)`.
-- The Hub writes the context into the prompt: room decisions, recent messages including this member's replies, open tasks with their states, and the queued message. Building it marks nothing as read and takes nothing from the running turn.
+- The Hub writes the context into the prompt: room decisions, recent messages including this member's replies, open tasks with their states, and the queued message. It also says which agents of the project are running a turn: for a teammate in the room, the messages it started for, its task, current tool and pending approval, and for another room only that it runs and whether it waits for the user. Building the context marks nothing as read and takes no key or access from a running turn.
 - Stop, Restart, Resume, member removal, room deletion, and Hub shutdown cancel it. A project folder cannot be moved while it runs.
 
 ### When it ends
@@ -144,6 +145,8 @@ Turns, restarts, Master handoff, and member removal keep writing `inbox` as they
 | K14 | Reply mentions a member or a PR | | Nobody is woken. Nothing is tracked. | `an_answer_reply_wakes_nobody` |
 | K15 | The later turn ends without a reply, or repeats the run's text | A run replied earlier | Events and replies behave as if the run had not replied. | `the_run_reply_is_not_the_turns_reply` |
 | K16 | Project folder change | Run active | Refused. | `a_run_blocks_a_project_move` |
+| K18 | A run replied and the message stays queued | | No button. The entry reads "Replied, runs later", and the Hub refuses another run. | `a_replied_message_is_not_offered_again` |
+| K19 | User asks what the agents are doing | A turn waits for approval | The context names it. Another room's messages and command are not in it. | `the_context_says_who_is_running_and_what_waits` |
 | K17 | Send now on a member that never had a turn | | The context holds no member key. | `an_answer_context_has_no_key` |
 
 Label changes, permission answers and expiry, Cancel, Mark done, Retry, permission mode changes, and low memory keep their current results for turns. None of them changes a run, except that low memory refuses a new one.
@@ -182,7 +185,7 @@ This does not depend on the [Room Worktree Proposal](room-worktree-proposal.md).
 
 ## Open Questions
 
-The requester answered all five on 2026-12-23. Q5 came from the review.
+The requester answered Q1 to Q5 on 2026-12-23. Q5 came from the review, and Q6 from trying the button on 2026-12-24.
 
 | Question | Recommendation | Decides | Answer |
 | --- | --- | --- | --- |
@@ -191,6 +194,7 @@ The requester answered all five on 2026-12-23. Q5 came from the review.
 | Q3. What keeps a message queued? | Everything except an explicit `answered`. | Requester | Accepted. A repeated answer is fine. |
 | Q4. Does it apply when a task of the room is waiting too? | Yes. | Requester | Accepted |
 | Q5. Is **Send now** hidden for Antigravity until a live test passes? | Yes. A running turn writes allow rules into the global settings, and it is unknown whether the run's deny list beats them. | Requester | Accepted. Hide it until the test passes. |
+| Q6. After a reply that keeps the message queued, is the button still offered, and does a run know what the agents are doing? | Hide the button, and tell the run. Three presses gave three replies, and "what are you doing?" got a guess. | Requester | Accepted |
 
 ## Review
 

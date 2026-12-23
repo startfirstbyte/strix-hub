@@ -42,6 +42,8 @@ pub(crate) struct QueuedRequest {
     pub(crate) send_now: bool,
     /// An answer run is replying to this message.
     pub(crate) answering: bool,
+    /// An answer run replied, and the message still waits for a turn.
+    pub(crate) replied: bool,
     #[serde(skip)]
     pub(crate) block: Option<SendNowBlock>,
 }
@@ -287,7 +289,9 @@ impl Hub {
                     (m.status = 'working' OR m.pid IS NOT NULL),
                     COALESCE(m.quota_until > unixepoch(), 0), m.app,
                     EXISTS(SELECT 1 FROM tasks t WHERE t.member_id = m.id
-                           AND t.status = 'running' AND t.waiting_on = 'user')
+                           AND t.status = 'running' AND t.waiting_on = 'user'),
+                    EXISTS(SELECT 1 FROM messages a WHERE a.reply_to_id = msg.id
+                           AND a.member_id = m.id AND a.from_answer_run = 1)
              FROM members m JOIN rooms r ON r.id = m.room_id
              JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
              WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
@@ -305,11 +309,13 @@ impl Hub {
                 r.get::<_, bool>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, bool>(7)?,
+                r.get::<_, bool>(8)?,
             ))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (member_id, label, message_id, body, working, quota, app, task_waits) = row?;
+            let (member_id, label, message_id, body, working, quota, app, task_waits, replied) =
+                row?;
             let reason = if quota {
                 "quota"
             } else if retry.get(&member_id) == Some(&RETRY_STOPPED) {
@@ -331,7 +337,7 @@ impl Hub {
                 .chars()
                 .take(120)
                 .collect();
-            let block = send_now_block(reason, &app, task_waits);
+            let block = send_now_block(reason, &app, task_waits, replied);
             let run = answering.get(&member_id);
             out.push(QueuedRequest {
                 member_id,
@@ -341,6 +347,7 @@ impl Hub {
                 preview,
                 send_now: block.is_none() && run.is_none(),
                 answering: run == Some(&message_id),
+                replied,
                 block,
             });
         }

@@ -42,6 +42,8 @@ export interface QueuedRequest {
   send_now: boolean;
   /** A read-only run is answering this message. */
   answering: boolean;
+  /** A run replied, and the message still waits for a turn. */
+  replied: boolean;
 }
 
 export interface RoomDetail {
