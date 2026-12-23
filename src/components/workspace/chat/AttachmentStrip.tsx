@@ -32,6 +32,7 @@ export default function AttachmentStrip({
             </span>
             <span className="attach-sub">
               {p.status === "uploading" && ("path" in p.source ? "Linking…" : "Uploading…")}
+              {p.status === "waiting" && formatBytes(p.bytes)}
               {p.status === "ready" && (p.attachment.linked ? "Project file · linked" : formatBytes(p.bytes))}
               {p.status === "error" && (
                 <span className="err" title={p.error}>
@@ -56,7 +57,7 @@ export default function AttachmentStrip({
             className="attach-act"
             aria-label={`Remove ${p.name}`}
             title="Remove"
-            disabled={sending && p.status === "ready"}
+            disabled={sending && (p.status === "ready" || p.status === "waiting")}
             onClick={() => onRemove(p.localId)}
           >
             {Icon.x(14)}

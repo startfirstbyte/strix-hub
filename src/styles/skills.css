@@ -27,7 +27,7 @@
 }
 .split-page .chip.plain { background: var(--sunk); color: var(--ink-2); }
 .split-page .panel { background: var(--ground); border-radius: 14px; padding: 12px 16px; }
-.split-page .notice {
+.split-page .notice, .lobby .notice {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -36,6 +36,7 @@
   background: var(--warn-bg);
   color: var(--warn);
 }
+.lobby .notice.err { background: var(--sunk); color: var(--err); }
 .split-page .toast {
   display: inline-flex;
   align-items: center;

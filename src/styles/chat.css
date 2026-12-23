@@ -215,7 +215,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 }
 .permission-mode-option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .permission-mode-option:hover { background: var(--sunk); }
-.permission-mode-option[aria-checked="true"] { background: var(--accent-soft); }
+.permission-mode-option[aria-checked="true"] { background: var(--accent-soft); color: var(--ink-2); }
 .permission-mode-option[aria-disabled="true"] { cursor: default; }
 .permission-mode-name { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ink); }
 .permission-mode-option[aria-disabled="true"] .permission-mode-name { color: var(--muted); }
@@ -244,7 +244,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .attach-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attach-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attach-act {
-  border: 0; background: none; color: var(--muted); padding: 4px; border-radius: 6px;
+  border: 0; background: none; color: var(--muted); padding: 5px; border-radius: 6px;
   cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none;
 }
 .attach-act:hover { background: var(--sunk); color: var(--ink); }
@@ -426,38 +426,3 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .project-picker-indent { flex: none; width: 16px; }
 .project-picker-open { margin-inline-start: auto; color: var(--muted); display: inline-flex; }
 .project-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.lobby-permission {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.lobby-permission-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 10px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-2);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.lobby-permission-option[aria-checked="true"] {
-  background: var(--sunk);
-  color: var(--ink);
-}
-
-.lobby-permission-option[aria-checked="true"][data-mode="full_access"] {
-  background: var(--warn-bg);
-  color: var(--warn);
-}
-
-.lobby-permission-option:disabled {
-  cursor: default;
-  opacity: 0.6;
-}

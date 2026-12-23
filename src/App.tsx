@@ -102,6 +102,7 @@ export default function App() {
           {view.kind === "lobby" && (
             <Lobby
               request={view}
+              onOpenConnections={() => showView({ kind: "connections" })}
               onCreated={(r) => {
                 void rooms.reload();
                 showView({ kind: "room", code: r.code });
