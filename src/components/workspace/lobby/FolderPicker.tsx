@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../../../lib/icons";
 
@@ -28,21 +28,33 @@ function folderName(folder: string): string {
   return folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
 }
 
+function parentName(folder: string): string | undefined {
+  return folder.split(/[\\/]/).filter(Boolean).at(-2);
+}
+
 export default function FolderPicker({
   folder,
   busy,
   onSelect,
   onError,
+  invalid,
+  describedBy,
+  chipRef,
 }: {
   folder: string | null;
   busy: boolean;
   onSelect: (folder: string) => void;
-  onError: (error: string | null) => void;
+  onError: (error: string) => void;
+  invalid?: boolean;
+  describedBy?: string;
+  /** Lets the owner focus the chip. */
+  chipRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState("");
   const folderWrap = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const ownTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = chipRef ?? ownTrigger;
 
   useEffect(() => {
     if (!menu) return;
@@ -79,81 +91,87 @@ export default function FolderPicker({
   const q = query.trim().toLowerCase();
   const matches = recent.filter((f) => f.toLowerCase().includes(q));
   const cleanFolder = folder?.trim() || null;
+  // Two recent folders can share a name; the parent tells them apart.
+  const parent = cleanFolder && recentFolders().some((f) => f !== cleanFolder && folderName(f) === folderName(cleanFolder))
+    ? parentName(cleanFolder)
+    : undefined;
 
   return (
-    <div>
-      <div ref={folderWrap} style={{ position: "relative" }}>
-        <button
-          ref={trigger}
-          type="button"
-          className="folder-chip"
-          title={cleanFolder ?? undefined}
-          aria-haspopup="dialog"
-          aria-expanded={menu}
-          disabled={busy}
-          onClick={() => {
-            setQuery("");
-            setMenu(!menu);
+    <div className="setup-item" ref={folderWrap}>
+      {menu && (
+        <div
+          className="prov-pop setup-menu setup-folders"
+          role="dialog"
+          aria-label="Project folder"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              closeMenu();
+            }
           }}
         >
-          {Icon.folder(18)}
-          <span className="cut">{cleanFolder ? folderName(cleanFolder) : "Choose a folder"}</span>
-          {Icon.chevronDown(14)}
-        </button>
-        {menu && (
-          <div
-            className="menu"
-            role="dialog"
-            aria-label="Project folder"
-            style={{ width: 320, bottom: 52, top: "auto", left: 0 }}
+          <input
+            className="field setup-search"
+            type="text"
+            autoFocus
+            aria-label="Search recent folders"
+            placeholder="Search recent folders"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                closeMenu();
-              }
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              if (matches[0]) choose(matches[0]);
             }}
-          >
-            <input
-              className="field"
-              type="text"
-              autoFocus
-              aria-label="Search recent folders"
-              placeholder="Search recent folders"
-              style={{ padding: "6px 10px", marginBottom: 4 }}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                if (matches[0]) choose(matches[0]);
-              }}
-            />
-            {matches.map((f, i) => (
-              <button
-                key={f}
-                type="button"
-                className="btn"
-                title={f}
-                style={q && i === 0 ? { background: "var(--sunk)" } : undefined}
-                onClick={() => choose(f)}
-              >
-                <span className="grow" style={{ textAlign: "left", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {folderName(f)}
-                </span>
-                {f === cleanFolder && Icon.check(16)}
-              </button>
-            ))}
-            {matches.length === 0 && (
-              <p className="small muted" role="status" style={{ padding: "6px 12px", margin: 0 }}>
-                {recent.length === 0 ? "No recent folders yet." : "No recent folder matches."}
-              </p>
-            )}
-            <button type="button" className="btn" onClick={() => void pick()}>
-              Open folder…
+          />
+          {matches.map((f, i) => (
+            <button
+              key={f}
+              type="button"
+              className={`prov-line ${q && i === 0 ? "is-first-match" : ""}`}
+              title={f}
+              aria-pressed={f === cleanFolder}
+              onClick={() => choose(f)}
+            >
+              <span className="prov-line-text">
+                <span className="prov-line-name">{folderName(f)}</span>
+                <span className="prov-line-sub is-wrap">{f}</span>
+              </span>
+              {f === cleanFolder && Icon.check(16)}
             </button>
-          </div>
-        )}
-      </div>
+          ))}
+          {matches.length === 0 && (
+            <p className="small muted" role="status">
+              {recent.length === 0 ? "No recent folders yet." : "No recent folder matches."}
+            </p>
+          )}
+          <div className="hr setup-hr" />
+          <button type="button" className="prov-line" onClick={() => void pick()}>
+            {Icon.folder(16)}
+            <span className="small">Browse for a folder…</span>
+          </button>
+        </div>
+      )}
+      <button
+        ref={trigger}
+        type="button"
+        className="folder-chip setup-chip"
+        title={cleanFolder ?? undefined}
+        aria-haspopup="dialog"
+        aria-expanded={menu}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
+        disabled={busy}
+        onClick={() => {
+          setQuery("");
+          setMenu(!menu);
+        }}
+      >
+        {Icon.folder(18)}
+        <span className="cut">{cleanFolder ? folderName(cleanFolder) : "Choose a folder"}</span>
+        {parent && <span className="setup-sub cut">{parent}</span>}
+        {Icon.chevronDown(14)}
+      </button>
     </div>
   );
 }

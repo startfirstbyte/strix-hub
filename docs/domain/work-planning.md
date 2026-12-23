@@ -33,7 +33,7 @@ When a provider reports a recognized future reset, the Hub stores it in `members
 
 The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. Write-enabled task turns take the writer lock. A user chat turn with no executing task can also take the lock and write. The room permission mode still applies. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub/turns.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
 
-A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply. The reply does not change any task that the agent updated with `hub_task_update` in the turn.[^tasks]
+A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply. The reply does not change any task that the agent updated with `hub_task_update` in the turn. If a chat turn leaves its task running with nothing to wait for, the Hub asks the assignee once for the outcome. If that turn states none, the task waits for the user. It states one with `hub_task_update`, or with a reply that starts with `DONE`, `ASK`, or `BLOCKED` when the user did not also send a message.[^tasks]
 
 When a task is marked `done` during a turn, `pending_results` keeps dependent tasks in `waiting_dep` until that turn settles. The Hub's `settle_task_turn` stores the final reply's message ID as `result_msg_id` when available, then dispatches tasks that are ready. If there is no final reply, the next task receives the notes. `reset_interrupted_tasks` handles held tasks after the Hub restarts.[^tasks]
 
@@ -85,6 +85,7 @@ When the room has no other provider at all, the task records a visible self-chec
 
 - A failed task turn is retried automatically until three turns in a row have failed. Then a room event names the options, and the plan is reported to the Master as blocked. **Retry**, Resume, or Restart begins a new count.
 - **Retry** on a task whose assignee has another open task returns the task to `todo` with the same assignee. It starts after the other task ends. A task that used up its attempts is not waited for: it becomes `blocked`, also when it stops after the retry, and the room is told.
+- A task whose assignee asked another agent waits for the user when that agent's turn ends without an answer, or when the agent leaves the room, and nobody else can still answer.
 - A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
 - The Master gets a plan report each time a task of the plan is blocked or uses up its attempts. Once no task of the plan is stopped, the next outcome of the plan is reported again. Automatic attempts in between are not reported.
 

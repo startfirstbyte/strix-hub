@@ -25,6 +25,7 @@ fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
         has_pending_permission: false,
         mcp_updated_this_task: false,
         woken_by_user: false,
+        reminded: false,
         claude_denied: false,
         reply,
     }
@@ -49,7 +50,10 @@ fn decide_revoked_waits_for_the_user_unless_the_agent_set_the_state() {
         revoked: true,
         ..input(Some("DONE"))
     };
-    assert_eq!(decide_task_turn(&i), TaskTurnDecision::AwaitUser);
+    assert!(matches!(
+        decide_task_turn(&i),
+        TaskTurnDecision::AwaitUser { .. }
+    ));
     i.mcp_updated_this_task = true;
     assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepTaskState);
 }
@@ -4609,4 +4613,118 @@ fn a_reviewer_added_while_the_review_waits_on_the_user_is_assigned() {
     assert_eq!(r.view()["state"], "waiting_provider");
     assert_eq!(r.assigned(), Some(added));
     assert_eq!(pending_wakes(&r.h, added), 1);
+}
+
+#[test]
+fn a_chat_turn_that_leaves_the_task_open_is_asked_for_the_outcome_once() {
+    for (reply, expected) in [
+        ("DONE. Built and tested.", "done"),
+        ("Still looking at it.", "needs_user"),
+    ] {
+        let h = hub();
+        let (room, _, worker, key) = assigned_worker(&h, "Code");
+        h.post_user(&room, "@Codex how is it going?").unwrap();
+        end_turn(&h, worker, &key, Some("DONE. Almost there."), None);
+        assert_eq!(task_status(&h, 1), "running");
+        assert_eq!(count_messages(&h, &room, "Report task #1"), 1);
+        assert_eq!(pending_wakes(&h, worker), 1);
+
+        end_turn(&h, worker, &key, Some(reply), None);
+        assert_eq!(h.room_tasks(&room).unwrap()[0].tasks[0].state, expected);
+        assert_eq!(count_messages(&h, &room, "Report task #1"), 1, "{reply}");
+        assert_eq!(pending_wakes(&h, worker), 0, "{reply}");
+    }
+}
+
+#[test]
+fn a_question_that_the_asked_agent_cannot_answer_goes_to_the_user() {
+    for case in ["failed", "removed", "answered"] {
+        let h = hub();
+        let (room, _, worker, key) = assigned_worker(&h, "Code");
+        let asked = h
+            .launch_test_agent(&room, crate::agents::Provider::Antigravity, &["Design"])
+            .unwrap();
+        let asked_key = member_key(&h, asked);
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.read(&key).unwrap();
+        h.post_agent(&key, "ASK @Antigravity which colour?", None)
+            .unwrap();
+        let reply = Some(("ASK @Antigravity which colour?", None));
+        h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+            .unwrap();
+        assert_eq!(
+            h.room_tasks(&room).unwrap()[0].tasks[0].state,
+            "waiting_provider"
+        );
+
+        match case {
+            "failed" => end_turn(&h, asked, &asked_key, None, Some("stream disconnected")),
+            "removed" => h.remove_member(asked).unwrap(),
+            _ => {
+                let turn = h.turn_start(asked).unwrap();
+                h.begin_task_turn(asked, &turn).unwrap();
+                h.read(&asked_key).unwrap();
+                h.post_agent(&asked_key, "@Codex blue", None).unwrap();
+                h.settle_task_turn(
+                    asked,
+                    Instant::now(),
+                    false,
+                    &turn,
+                    Some(("Sent.", None)),
+                    None,
+                )
+                .unwrap();
+            }
+        }
+
+        let expected = if case == "answered" {
+            "waiting_provider"
+        } else {
+            "needs_user"
+        };
+        assert_eq!(
+            h.room_tasks(&room).unwrap()[0].tasks[0].state,
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_without_a_mention_also_wakes_the_only_assignee_that_waits_for_the_user() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let master_key = member_key(&h, master);
+    let ask_the_user = |member: i64, key: &str, task: i64| {
+        let turn = h.turn_start(member).unwrap();
+        h.begin_task_turn(member, &turn).unwrap();
+        h.read(key).unwrap();
+        h.update_task(key, task, "waiting", Some("user"), Some("Which one?"))
+            .unwrap();
+        h.settle_task_turn(
+            member,
+            Instant::now(),
+            false,
+            &turn,
+            Some(("ASK", None)),
+            None,
+        )
+        .unwrap();
+    };
+    ask_the_user(worker, &key, 1);
+    h.read(&master_key).unwrap();
+
+    h.post_user(&room, "A").unwrap();
+    assert_eq!(pending_wakes(&h, worker), 1);
+    assert_eq!(pending_wakes(&h, master), 1);
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    h.read(&key).unwrap();
+
+    h.create_tasks(&master_key, &[spec(None, "Planning", "Plan", None)])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    ask_the_user(master, &master_key, 2);
+    h.post_user(&room, "B").unwrap();
+    assert_eq!(pending_wakes(&h, worker), 0, "two tasks wait");
 }

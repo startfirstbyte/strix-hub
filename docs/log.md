@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-23
+
+- Record the new [New room](design/decisions.md#phòng-vai-quyền) screen: setup below the task box, an agents menu, a confirmed Full access, and how a retry applies what is on screen before it sends anything.
+
 ## 2026-12-22
 
 - Update the active documentation for the [core cleanup](https://github.com/startfirstbyte/strix-hub/issues/62). Auto and Full access are the only [room permission modes](domain/permissions.md#room-permission-mode), and the isolated Antigravity worker is gone. Record the new rules for [turn slots, wake-ups and retries](domain/agent-execution.md#turn-scheduling-timeouts-and-retries), [undelivered requests](domain/rooms-and-chat.md#message-routing-and-wake-ups), [failed and waiting tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks), [project monitoring](domain/project-resources.md#git-and-pull-request-monitoring) and [schema v43 to v46](architecture/technical-spec.md#3-data).

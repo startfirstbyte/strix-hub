@@ -733,6 +733,7 @@ pub(crate) fn on_member_removed(
     conn: &Connection,
     room_id: i64,
     member_id: i64,
+    asked: &[i64],
 ) -> Result<Vec<i64>> {
     let open_ids: Vec<i64> = conn
         .prepare(
@@ -747,6 +748,7 @@ pub(crate) fn on_member_removed(
         }
         cascade_cancel_dependents(conn, room_id, &open_ids)?;
     }
+    super::settlement::escalate_unanswered(conn, room_id, member_id, asked)?;
     dispatch_and_report(conn, room_id)
 }
 

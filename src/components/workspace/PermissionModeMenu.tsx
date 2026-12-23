@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Member, RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
-export const PERMISSION_MODES = [
+const PERMISSION_MODES = [
   { value: "auto", label: "Auto", description: "Edits run; risky actions are reviewed." },
   { value: "full_access", label: "Full access", description: "All writers run with the fewest limits." },
 ] as const;
@@ -23,13 +23,16 @@ function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
 export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
   fullAccessSession?: boolean;
-  fullAccessWriters?: Member[];
+  fullAccessWriters?: Pick<Member, "label">[];
   saving: boolean;
   working: boolean;
   error: string | null;
   onSelect: (mode: "auto") => void;
   onGrantFullAccess?: () => void;
   onRevokeFullAccess?: () => void;
+  /** Set only for a room that does not exist yet: the folder it will open in, or null before one is chosen. */
+  newRoomFolder?: string | null;
+  disabled?: boolean;
 }
 
 export default function PermissionModeMenu({
@@ -40,6 +43,8 @@ export default function PermissionModeMenu({
   onSelect,
   onGrantFullAccess,
   onRevokeFullAccess,
+  newRoomFolder,
+  disabled,
 }: PermissionModeMenuProps) {
   const [open, setOpen] = useState(false);
   const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
@@ -52,6 +57,8 @@ export default function PermissionModeMenu({
   const label = formatModeLabel(value);
   const hasEligibleWriters = fullAccessWriters.length > 0;
   const writerNames = fullAccessWriters.map((writer) => writer.label).join(", ");
+  const newRoom = newRoomFolder !== undefined;
+  const locked = saving || Boolean(disabled);
 
   useEffect(() => {
     if (!open) {
@@ -114,17 +121,17 @@ export default function PermissionModeMenu({
   return (
     <div className="permission-mode" ref={container}>
       <button ref={trigger} type="button" className="permission-mode-trigger" data-mode={value ?? undefined}
-        aria-label={`Permission mode: ${label}`} aria-haspopup="menu" aria-expanded={open} aria-disabled={saving}
-        onClick={() => { if (!saving) setOpen(!open); }}
+        aria-label={`Permission mode: ${label}`} aria-haspopup="menu" aria-expanded={open} aria-disabled={locked}
+        onClick={() => { if (!locked) setOpen(!open); }}
         onKeyDown={(event) => {
-          if (event.key === "ArrowDown" && !saving) {
+          if (event.key === "ArrowDown" && !locked) {
             event.preventDefault();
             setOpen(true);
           }
         }}>
         {Icon.shield(14)}{saving ? "Saving…" : label}{Icon.chevronDown(10)}
       </button>
-      {open && (
+      {open && !disabled && (
         <div ref={options} className="permission-mode-menu" role="menu" aria-label="Permission mode"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -160,8 +167,15 @@ export default function PermissionModeMenu({
                   No eligible writer is available for Full access.
                 </div>
               )}
+              {typeof newRoomFolder === "string" && (
+                <div className="permission-mode-target">
+                  Folder: <strong>{newRoomFolder}</strong>
+                </div>
+              )}
               <p className="permission-mode-note">
-                Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns.
+                {newRoom
+                  ? "Starts when the room opens. Lasts until you revoke it or Strix restarts."
+                  : "Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns."}
               </p>
               <div className="permission-mode-actions">
                 <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
@@ -181,7 +195,9 @@ export default function PermissionModeMenu({
               {fullAccessActive && (
                 <div className="permission-mode-status is-active" role="status">
                   <span>
-                    On for {writerNames ? <strong>{writerNames}</strong> : "all writers"} until revoke or restart.
+                    {newRoom ? "Starts for " : "On for "}
+                    {writerNames ? <strong>{writerNames}</strong> : "all writers"}
+                    {newRoom ? " when the room opens." : " until revoke or restart."}
                   </span>
                   {onRevokeFullAccess && (
                     <button type="button" className="btn small" role="menuitem" tabIndex={-1} onClick={() => { close(); onRevokeFullAccess(); }}>

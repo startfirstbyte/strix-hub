@@ -53,3 +53,23 @@ export function pruneDrafts(openCodes: string[]) {
     // A blocked storage API does not affect room navigation.
   }
 }
+
+// Not under the draft prefix: pruneDrafts deletes drafts of unknown rooms.
+const NEW_ROOM_TASK_KEY = "strix.newRoomTask";
+
+export function loadNewRoomTask(): string {
+  try {
+    return localStorage.getItem(NEW_ROOM_TASK_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveNewRoomTask(text: string) {
+  try {
+    if (text) localStorage.setItem(NEW_ROOM_TASK_KEY, text);
+    else localStorage.removeItem(NEW_ROOM_TASK_KEY);
+  } catch {
+    // The Lobby still holds the task when local storage is unavailable.
+  }
+}
