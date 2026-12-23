@@ -23,7 +23,7 @@ The Master coordinates the room and delegates work by label. The room stores the
 
 ## Message Routing and Wake-Ups
 
-- A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master.
+- A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master. When exactly one task of the room waits for the user's answer, the message also wakes its assignee. A task that waits for a gate decision does not count.
 - A response to a turn triggered by another agent or assigned work can also wake the Master, subject to routing rules.
 - `messages` stores the conversation. `inbox` records delivery to each member and can mark a message as a wake-up. `hub_history` rereads messages while preserving delivery state and read position.[^hub]
 - The briefing never leaves out a message that woke the agent and is still undelivered, even if the agent already read past it. If such messages exceed the message budget, the Hub shortens them and adds the message ID and the `hub_history` call that returns the full text. [Briefing](../../crates/hub/src/hub/briefing.rs).

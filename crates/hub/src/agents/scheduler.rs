@@ -189,11 +189,14 @@ impl Hub {
         inbox_mark_in(&self.conn(), member_id)
     }
 
-    /// Whether a message that wakes the member and is newer than `inbox_mark` still waits.
-    fn has_wake_after(&self, member_id: i64, inbox_mark: i64) -> Result<bool> {
+    /// Whether new work newer than `inbox_mark` waits for the member. A message of the Hub about
+    /// the member's own task that already failed is another attempt, not new work.
+    fn has_new_work_after(&self, member_id: i64, inbox_mark: i64) -> Result<bool> {
         Ok(self.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM inbox
-             WHERE member_id = ?1 AND message_id > ?2 AND wake = 1 AND delivered_at IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM inbox i JOIN messages m ON m.id = i.message_id
+             LEFT JOIN tasks t ON t.id = m.task_id AND t.member_id = i.member_id
+             WHERE i.member_id = ?1 AND i.message_id > ?2 AND i.wake = 1 AND i.delivered_at IS NULL
+               AND NOT (m.member_id IS NULL AND COALESCE(t.turn_failures, 0) > 0))",
             params![member_id, inbox_mark],
             |row| row.get(0),
         )?)
@@ -442,7 +445,7 @@ fn is_paused(hub: &Hub, cooldown: &mut HashMap<i64, Cooldown>, id: i64) -> bool 
         Some(Pause::Until(until)) => return *until > tokio::time::Instant::now(),
         Some(Pause::Stopped { inbox_mark }) => *inbox_mark,
     };
-    match hub.has_wake_after(id, inbox_mark) {
+    match hub.has_new_work_after(id, inbox_mark) {
         Ok(false) => true,
         Ok(true) => {
             cooldown.remove(&id);

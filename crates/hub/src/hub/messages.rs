@@ -376,13 +376,19 @@ fn post_routed(
     let has_master = members.iter().any(|m| m.master);
     let fallback_to_master = sender.is_none()
         && (mentions.is_empty() || !members.iter().any(|rm| mentioned(&mentions, rm)));
+    // An answer without a mention also reaches the one assignee that waits for the user.
+    let answered = if fallback_to_master && kind == "chat" {
+        sole_member_waiting_on_user(conn, room_id)?
+    } else {
+        None
+    };
     let woken = deliver(
         conn,
         room_id,
         sender.map(|m| m.id),
         msg_id,
         |rm| match sender {
-            None if fallback_to_master => !has_master || rm.master,
+            None if fallback_to_master => !has_master || rm.master || answered == Some(rm.id),
             None => mentioned(&mentions, rm),
             Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
         },
@@ -399,6 +405,24 @@ fn post_routed(
         params![room_id, sender.is_none()],
     )?;
     Ok((msg_id, woken))
+}
+
+/// The assignee of the room's only task that waits for the user. A review or another gate that
+/// waits for a decision is not a question of the assignee.
+fn sole_member_waiting_on_user(conn: &Connection, room_id: i64) -> Result<Option<i64>> {
+    let waiting: Vec<i64> = conn
+        .prepare(
+            "SELECT t.member_id FROM tasks t JOIN plans p ON p.id = t.plan_id
+             WHERE p.room_id = ?1 AND t.status = 'running' AND t.waiting_on = 'user'
+               AND NOT EXISTS(SELECT 1 FROM harness_completions c WHERE c.task_id = t.id)
+             LIMIT 2",
+        )?
+        .query_map([room_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let [member] = waiting[..] else {
+        return Ok(None);
+    };
+    Ok(Some(member))
 }
 
 pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
