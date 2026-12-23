@@ -38,7 +38,8 @@
 }
 .nav-row { border-radius: 8px; min-height: 37px; }
 .nav-row:hover, .nav-row:has(.nav-row-actions :focus-visible, .nav-row-actions [aria-expanded="true"]) { background: var(--sunk); }
-.nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); }
+.nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.nav-item[aria-current="page"] { font-weight: 600; }
 .nav-row { display: flex; align-items: center; gap: 2px; position: relative; }
 .nav-row .nav-item { flex: 1; min-width: 0; }
 /* Room actions float above the name, so the name keeps the full row width until hover or focus.
@@ -53,7 +54,8 @@
 .nav-row-actions > :not(.nav-pin) { pointer-events: auto; }
 .nav-row:hover .nav-row-actions, .nav-row-actions:has(:focus-visible, [aria-expanded="true"]) { background: inherit; }
 .nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
-.nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-name { flex: 1; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-pin-mark { flex: none; display: inline-flex; margin-right: 6px; color: var(--accent); }
 .nav-title .badge { flex: none; }
 .nav-pin {
   flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: 8px;
@@ -67,23 +69,40 @@
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; border: 0;
   background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink); overflow-wrap: anywhere;
 }
-.nav-project { font-size: 12px; font-weight: 600; color: var(--muted); }
+.nav-project { font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .nav-project:hover { background: var(--sunk); }
-.nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
+.nav-project[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.nav-project-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* The totals follow the name: at the right edge they would sit where the row actions appear on hover. */
+.nav-project .badge { flex: none; margin-left: 0; }
+.nav-count { flex: none; color: var(--muted); font-weight: 400; }
 .main { flex: 1; min-width: 320px; display: flex; }
 .nav-project-row { display: flex; align-items: center; gap: 2px; }
 .nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
 .nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin, .nav-project-row:has(.nav-project-more[aria-expanded="true"]) .nav-pin { opacity: 1; }
 .nav-project-more, .nav-project-warning { min-width: 28px; align-items: center; justify-content: center; }
+/* Hidden project actions take no width, so the name and totals get the row. They stay focusable for Tab. */
+.nav-project-row:not(:hover, :focus-within, :has(.nav-project-more[aria-expanded="true"])) .nav-pin:not(.nav-project-warning) {
+  width: 0; min-width: 0; padding: 0; overflow: hidden;
+}
 /* The missing-folder warning stays visible without hover. */
 .nav-project-row .nav-project-warning { opacity: 1; color: var(--warn); }
+/* The warning and both actions leave a narrow row too little room for the count and the pending total. */
+.nav-project-row:has(.nav-project-warning):is(:hover, :focus-within, :has(.nav-project-more[aria-expanded="true"])) .nav-count:has(+ .badge) { display: none; }
 /* Compact sidebar: smaller type and tighter rows. */
 .nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
 .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+/* 1px less padding makes up for the border, so the icon stays aligned with the ones below. */
+.nav-actions .nav-new { padding: 3px 9px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-weight: 600; }
+.nav-actions .nav-new:hover { background: var(--sunk); }
 .nav-group + .nav-group { margin-top: 8px; }
 .nav-row { min-height: 30px; }
-.nav-item { padding: 5px 10px; font-size: 14px; }
-.nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
+.nav-item { padding: 5px 10px 5px 18px; font-size: 14px; }
+/* Room for the two 28px row actions, so they do not cover the badge. */
+.nav-row:hover .nav-item:has(.badge),
+.nav-row:has(.nav-row-actions :focus-visible) .nav-item:has(.badge),
+.nav-row:has(.nav-row-actions [aria-expanded="true"]) .nav-item:has(.badge) { padding-right: 66px; }
+.nav-project { min-height: 26px; padding: 3px 10px; font-size: 12px; }
 .nav-pin { padding: 4px; }
 /* Room row actions get a 28px square target; the narrow ⋮ glyph alone left a 14px-wide button. */
 .nav-row-actions .nav-pin { min-width: 28px; min-height: 28px; align-items: center; justify-content: center; }

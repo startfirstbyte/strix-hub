@@ -215,6 +215,9 @@ textarea.field { resize: none; min-height: 44px; }
 }
 .nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
 .nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-name { flex: 1; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-pin-mark { flex: none; display: inline-flex; margin-right: 6px; color: var(--accent); }
+.nav-title > .nav-pin-mark:first-child { overflow: visible; }
 .nav-title .badge { flex: none; margin-left: var(--sp-2); }
 .nav-pin { flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: var(--r); cursor: pointer; color: var(--muted); opacity: 0; }
 .nav-pin:hover { background: var(--sunk); color: var(--ink); }
@@ -1236,3 +1239,34 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .permission-mode-target strong { color: var(--ink); }
 .permission-mode-note { line-height: 1.45; }
 .permission-mode-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* --- Sidebar proposal (sidebar-cai-thien). `.sbx` mirrors the row actions of src/styles/shell.css;
+   `.sbx-next` holds the changes. Batch 1 is implemented in the app; only batch 2 (room names) is still a proposal.
+   Both are scoped, so other sidebar artboards stay as they are. --- */
+.nav-project-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sbx { width: 272px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-md); }
+.sbx .nav-project-row { display: flex; align-items: center; gap: 2px; }
+.sbx .nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
+.sbx .nav-group { display: block; }
+.sbx .nav-row { position: relative; }
+.sbx .nav-row-actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: var(--r); }
+.sbx .nav-row:hover, .sbx .nav-row.is-hover { background: var(--sunk); }
+.sbx .nav-row:hover .nav-row-actions, .sbx .nav-row.is-hover .nav-row-actions { background: inherit; }
+.sbx .nav-row:hover .nav-pin, .sbx .nav-row.is-hover .nav-pin { opacity: 1; }
+.sbx .nav-row:has([aria-current="page"]) { background: var(--accent-soft); }
+.sbx-next .nav-row:has([aria-current="page"]) { box-shadow: inset 3px 0 0 var(--accent); }
+.sbx-next .nav-item[aria-current="page"] { font-weight: 600; }
+.sbx-next .nav-item { padding-left: 18px; }
+.sbx-next .nav-row:hover .nav-item:has(.badge), .sbx-next .nav-row.is-hover .nav-item:has(.badge) { padding-right: 66px; }
+.sbx-next .nav-project { font-size: var(--fs-xs); color: var(--ink-2); }
+.sbx-next .nav-actions .sbx-primary { border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-weight: 600; }
+.sbx-count { color: var(--muted); font-weight: 400; }
+.sbx-pinmark { flex: none; display: inline-flex; margin-right: 6px; color: var(--accent); }
+.nav-title > .sbx-pinmark + span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-title > .sbx-pinmark:first-child { overflow: visible; }
+.sbx-sheet { display: grid; grid-template-columns: repeat(3, 272px); gap: var(--sp-6); align-items: start; padding: var(--sp-6); background: var(--surface); color: var(--ink); }
+.sbx-sheet h2 { margin: 0 0 var(--sp-2); font-size: var(--fs); }
+.sbx-sheet p { margin: 0 0 var(--sp-3); min-height: 40px; }
+/* The kit page demo leaves out .chat-sidebar, which the shared sidebar script would bind to. */
+.sbx.nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
+.sbx .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
