@@ -26,6 +26,15 @@ impl WaitReason {
         }
     }
 
+    /// Whether the failure is a usage limit of the account, not a short rate limit.
+    pub(super) fn is_usage_limit(error: &str) -> bool {
+        let without_rate_limit = error
+            .to_ascii_lowercase()
+            .replace("rate limit exceeded", "")
+            .replace("rate_limit_exceeded", "");
+        Self::from_failure(&without_rate_limit).is_some()
+    }
+
     pub(super) fn from_failure(error: &str) -> Option<Self> {
         let error = error.trim().to_ascii_lowercase();
         (error == "quota"

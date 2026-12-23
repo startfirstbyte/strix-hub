@@ -7,7 +7,7 @@ use crate::tasks::retry::MAX_TURN_ATTEMPTS;
 use crate::tasks::{TaskTurnOutcome, WaitReason, record_member_wait, record_task_wait};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,8 +56,16 @@ impl Hub {
         error: Option<&str>,
         requests: ReadRequests,
     ) -> Result<()> {
+        // Both take their own lock, so read them before the database one.
+        let marks = self.turn_marks(member_id);
+        let stopped = self.stopped_members();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let newly_exhausted = match error {
+            Some(error) => crate::hub::record_failed_turn(&tx, member_id, error, marks.as_ref())?,
+            None => false,
+        };
+        let succeeded = matches!(requests, ReadRequests::ReportUnanswered);
         match requests {
             ReadRequests::ReportUnanswered => {
                 report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
@@ -83,8 +91,33 @@ impl Hub {
              WHERE id = ?1 AND status != 'removed'",
             params![member_id, error],
         )?;
+        if succeeded {
+            tx.execute(
+                "UPDATE members SET exhausted_until = NULL WHERE id = ?1",
+                [member_id],
+            )?;
+        }
+        let woken = match error {
+            Some(_) => {
+                crate::hub::hand_off_after_failure(&tx, member_id, newly_exhausted, &stopped)?
+            }
+            None => Vec::new(),
+        };
         tx.commit()?;
+        drop(conn);
+        if !woken.is_empty() {
+            self.wake_for_user(&woken);
+        }
         Ok(())
+    }
+
+    /// Members whose automatic attempts are used up.
+    pub(crate) fn stopped_members(&self) -> HashSet<i64> {
+        crate::lock_or_recover(&self.retry_until, "retry_until")
+            .iter()
+            .filter(|(_, until)| **until == RETRY_STOPPED)
+            .map(|(&member, _)| member)
+            .collect()
     }
 
     /// A cancelled or superseded turn must not replace the agent's error state.
@@ -670,6 +703,16 @@ fn handle_done_turn(
     note_turn_done(hub, cooldown, done);
 }
 
+/// Release the members whose quota has reset, then move the role of a Master that is still out.
+fn apply_quota_changes(hub: &Hub) {
+    if let Err(error) = hub.dispatch_expired_quotas() {
+        tracing::warn!(target: super::LOG_TARGET, %error, "Could not dispatch after quota reset");
+    }
+    if let Err(error) = hub.check_exhausted_masters() {
+        tracing::warn!(target: super::LOG_TARGET, %error, "Could not check for an exhausted Master");
+    }
+}
+
 /// Start the turns that can run now, then wait until something can change that: a wake, a
 /// finished turn, or the next tick. The tick covers quota resets, retry waits and message
 /// batches. A turn that must wait only stays in the inbox, so it never wakes the loop itself.
@@ -686,9 +729,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         }
         // After reading the turn result: the delayed report failure does not reset the delayed wait.
         apply_wake_now(&hub, &mut cooldown);
-        if let Err(error) = hub.dispatch_expired_quotas() {
-            tracing::warn!(target: super::LOG_TARGET, %error, "Could not dispatch after quota reset");
-        }
+        apply_quota_changes(&hub);
         // Also reports the recovery when no turn is waiting.
         hub.memory_low();
         if !ct.is_cancelled() {

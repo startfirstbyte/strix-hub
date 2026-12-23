@@ -2,7 +2,9 @@
 
 ## 2026-12-23
 
-- Removing a member now [moves its open tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks) to another member (schema v47). The Master handoff on a usage limit in the [Automatic Handoff Proposal](design/task-handoff-proposal.md) is not implemented.
+- Add the draft [Room Worktree Proposal](design/room-worktree-proposal.md) for rooms of one project that write at the same time. It is not implemented.
+- Removing a member now [moves its open tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks) to another member (schema v47).
+- The Hub now [moves the Master role](domain/rooms-and-chat.md#membership-and-the-master) when the Master reaches a usage limit (schema v48).
 - Add the [Writing Specs](playbooks/workflows/writing-specs.md) playbook for changes to states, locks, task handoff, permissions, and recovery. The [agent guide](playbooks/agent-guidance.md#plan-a-change) now applies it when planning or starting a task.
 - Change the [quality gates](playbooks/agent-guidance.md#quality-gates): agents run the tests that cover their change, and the full suite runs at the pre-push hook and in CI.
 - Record that the sidebar [saves collapsed project groups and marks pinned and current rooms](design/decisions.md#phòng-vai-quyền), with room and pending permission totals on a collapsed group and an emphasized **New room**.
