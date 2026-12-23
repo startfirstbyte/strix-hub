@@ -527,7 +527,7 @@ pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
 
 /// An answer run: a read-only sandbox that never asks, and nothing saved. The user's config
 /// could add MCP servers, which run outside the sandbox, and their execpolicy rules could let
-/// a command past it, so the run loads neither.
+/// a command past it, so the run loads neither. It takes only the Windows sandbox from them.
 pub(super) fn answer_command(
     job: &AnswerJob,
     eng: &AgentEngine,
@@ -549,6 +549,11 @@ pub(super) fn answer_command(
     .args(["-c", r#"approval_policy="never""#])
     .args(["-c", r#"web_search="cached""#])
     .args(RESTRICTED_FEATURE_FLAGS);
+    let config =
+        codex_home().and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
+    if let Some(sandbox) = config.as_deref().and_then(windows_sandbox) {
+        cmd.args(["-c", &format!(r#"windows.sandbox="{sandbox}""#)]);
+    }
     if let Some(model) = &job.model {
         cmd.args(["--model", model]);
     }
@@ -560,6 +565,31 @@ pub(super) fn answer_command(
     }
     cmd.arg("-").current_dir(&job.folder);
     Ok(cmd)
+}
+
+/// The Windows sandbox the user set up. Without it Codex blocks every command on Windows,
+/// reads too, and a run could not look at the project.
+fn windows_sandbox(config: &str) -> Option<&'static str> {
+    let mut table = "";
+    for line in config.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            table = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let sets_it = (table == "[windows]" && key.trim() == "sandbox")
+            || (table.is_empty() && key.trim() == "windows.sandbox");
+        if sets_it {
+            let value = value.trim().trim_matches(['"', '\'']);
+            return ["elevated", "unelevated"]
+                .into_iter()
+                .find(|known| *known == value);
+        }
+    }
+    None
 }
 
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {

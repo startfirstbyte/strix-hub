@@ -9,7 +9,7 @@ pub(crate) fn job(dir: &Path, provider: Provider) -> AnswerJob {
     job
 }
 
-fn admitted(dir: &Path) -> (Arc<Hub>, String, AnswerJob) {
+pub(super) fn admitted(dir: &Path) -> (Arc<Hub>, String, AnswerJob) {
     let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub.create_room("", "Work", dir.to_str(), "review").unwrap();
     let member = hub
@@ -17,9 +17,7 @@ fn admitted(dir: &Path) -> (Arc<Hub>, String, AnswerJob) {
         .unwrap();
     let message = hub.post_user(&room.code, "what does this do?").unwrap();
     crate::lock_or_recover(&hub.queued_notice, "queued_notice").insert(member);
-    let job = hub
-        .begin_answer_run(member, message, &CancellationToken::new())
-        .unwrap();
+    let job = hub.begin_answer_run(member, message).unwrap();
     (hub, room.code, job)
 }
 
@@ -87,6 +85,14 @@ fn antigravity_answers_without_write_tools_or_strix() {
     }
     assert!(!args.iter().any(|a| a == "--conversation"), "{args:?}");
     assert!(providers::answer_input(&job).is_empty());
+
+    // A project that starts programs of its own gets no run.
+    let hooks = dir.path().join(".agents");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("hooks.json"), "{}").unwrap();
+    let engine = engine(dir.path(), dir.path().join("codex"));
+    let error = providers::answer_command(&job, &engine).unwrap_err();
+    assert!(error.to_string().contains("programs of its own"), "{error}");
 }
 
 #[tokio::test]
@@ -112,10 +118,7 @@ async fn a_run_that_cannot_start_leaves_the_message_queued() {
     );
     assert_eq!(hub.queued_requests(&code).unwrap()[0].message_id, message);
     // The slot is free again.
-    drop(
-        hub.begin_answer_run(member, message, &CancellationToken::new())
-            .unwrap(),
-    );
+    drop(hub.begin_answer_run(member, message).unwrap());
 }
 
 #[cfg(unix)]
@@ -142,4 +145,41 @@ printf '%s\n' '{"type":"turn.completed"}'
     let messages = hub.messages(&code, 0).unwrap();
     assert!(messages.iter().any(|m| m.body == "It reads."));
     assert!(hub.queued_requests(&code).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_loop_starts_a_queued_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+    let room = hub
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let member = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let message = hub.post_user(&room.code, "there?").unwrap();
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").insert(member);
+    hub.queue_answer_run(member, message).unwrap();
+
+    // The engine has no Claude, so the run fails as soon as the loop starts it.
+    let cancel = CancellationToken::new();
+    let loop_task = tokio::spawn(crate::agents::agent_loop(
+        hub.clone(),
+        engine(dir.path(), dir.path().join("no-codex")),
+        cancel.clone(),
+    ));
+    let started = tokio::time::timeout(Duration::from_secs(30), async {
+        while !hub
+            .messages(&room.code, 0)
+            .unwrap()
+            .iter()
+            .any(|m| m.body.contains("could not answer"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    cancel.cancel();
+    loop_task.await.unwrap();
+    started.expect("the loop never started the run");
 }

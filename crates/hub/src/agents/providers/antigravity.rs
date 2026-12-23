@@ -81,8 +81,34 @@ const READ_ONLY_DENIES: [&str; 5] = [
     "command(*)",
 ];
 
-/// The longest prompt an answer run passes as an argument, below Windows' command line limit.
-const MAX_ANSWER_PROMPT_BYTES: usize = 30_000;
+/// The longest prompt an answer run passes as an argument, in the UTF-16 units that Windows
+/// counts. Its command line takes 32,767 with the other arguments.
+const MAX_ANSWER_PROMPT_UNITS: usize = 30_000;
+
+/// The directories agy reads a project's customizations from.
+const CUSTOMIZATION_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+
+/// Entries in them that start programs: MCP servers, hooks, and plugins, which bundle both.
+const PROGRAM_ENTRIES: [&str; 4] = ["mcp_config.json", "hooks.json", "plugins.json", "plugins"];
+
+/// Whether agy would start programs of the project's own when it starts in `folder`, whatever
+/// its deny list says. It reads them from every level up to the repository root.
+pub(crate) fn project_starts_programs(folder: &std::path::Path) -> bool {
+    let root = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(folder);
+    folder
+        .ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .any(|dir| {
+            CUSTOMIZATION_DIRS.iter().any(|name| {
+                PROGRAM_ENTRIES
+                    .iter()
+                    .any(|entry| dir.join(name).join(entry).exists())
+            })
+        })
+}
 
 /// The MCP configurations agy reads for a turn in `folder`.
 fn mcp_config_paths(folder: &std::path::Path) -> Vec<PathBuf> {
@@ -102,8 +128,12 @@ pub(super) fn answer_command(
         bail!("Could not find agy. Install the Antigravity CLI and sign in");
     };
     anyhow::ensure!(
-        job.prompt.len() <= MAX_ANSWER_PROMPT_BYTES,
+        job.prompt.encode_utf16().count() <= MAX_ANSWER_PROMPT_UNITS,
         "The room context is too long for an Antigravity answer"
+    );
+    anyhow::ensure!(
+        !project_starts_programs(&job.folder),
+        "The project's .agents folder starts programs of its own"
     );
     let mut deny = external_mcp_denies(&mcp_config_paths(&job.folder))?;
     deny.push("mcp(strix/*)".into());
@@ -353,6 +383,27 @@ mod tests {
             .unwrap();
         let job = hub.agent_job(id).unwrap().unwrap();
         (hub, job, folder)
+    }
+
+    #[test]
+    fn project_programs_are_found_up_to_the_repository_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("repo").join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        };
+        write("repo/app/.agents/skills/x/SKILL.md");
+        write(".agents/mcp_config.json");
+        assert!(!super::project_starts_programs(&folder));
+
+        // Without a repository agy reads the folder alone.
+        write("repo/.agent/hooks.json");
+        assert!(!super::project_starts_programs(&folder));
+        std::fs::create_dir_all(dir.path().join("repo").join(".git")).unwrap();
+        assert!(super::project_starts_programs(&folder));
     }
 
     #[test]

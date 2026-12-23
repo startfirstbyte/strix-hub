@@ -48,8 +48,7 @@ impl Fixture {
     }
 
     fn begin(&self, member: i64, message: i64) -> Result<AnswerJob> {
-        self.hub
-            .begin_answer_run(member, message, &CancellationToken::new())
+        self.hub.begin_answer_run(member, message)
     }
 
     fn queued(&self) -> Vec<i64> {
@@ -238,7 +237,13 @@ fn send_now_is_offered_only_when_safe() {
     sql("UPDATE members SET quota_until = unixepoch() + 600 WHERE id = ?1");
     assert!(refused(question).contains("busy or waiting"));
     sql("UPDATE members SET quota_until = NULL, app = 'antigravity' WHERE id = ?1");
-    assert!(refused(question).contains("Antigravity"));
+    let servers = f._dir.path().join(".agents");
+    std::fs::create_dir_all(&servers).unwrap();
+    std::fs::write(servers.join("mcp_config.json"), "{}").unwrap();
+    assert!(refused(question).contains("starts programs of its own"));
+    assert!(!f.hub.queued_requests(&f.room.code).unwrap()[0].send_now);
+    std::fs::remove_file(servers.join("mcp_config.json")).unwrap();
+    assert!(f.hub.queued_requests(&f.room.code).unwrap()[0].send_now);
     sql("UPDATE members SET app = 'claude_code' WHERE id = ?1");
 
     for wait in [i64::MAX, i64::MAX - 1] {
@@ -500,17 +505,13 @@ fn a_cancelled_run_commits_nothing() {
     for stop in ["restart", "resume", "remove", "shutdown"] {
         let f = fixture();
         let question = f.ask_blocked(f.member, "there?");
-        let shutdown = CancellationToken::new();
-        let job = f
-            .hub
-            .begin_answer_run(f.member, question, &shutdown)
-            .unwrap();
+        let job = f.begin(f.member, question).unwrap();
 
         match stop {
             "restart" => f.hub.restart_agent(f.member).unwrap(),
             "resume" => f.hub.resume_agent(f.member).unwrap(),
             "remove" => f.hub.remove_member(f.member).unwrap(),
-            _ => shutdown.cancel(),
+            _ => f.hub.cancel_answer_runs(),
         }
 
         assert!(job.cancel.is_cancelled(), "{stop}");
@@ -658,4 +659,121 @@ fn a_run_blocks_a_project_move() {
 
     drop(job);
     f.hub.update_project(project, &change).unwrap();
+}
+
+#[test]
+fn the_context_says_who_is_running_and_what_waits() {
+    let f = fixture();
+    let question = f.ask_blocked(f.member, "what are you doing?");
+    let job = f.begin(f.member, question).unwrap();
+    assert!(
+        job.prompt.contains("No agent is running a turn."),
+        "{}",
+        job.prompt
+    );
+    drop(job);
+
+    let card = |member: i64, command: &str| {
+        f.hub
+            .conn()
+            .execute(
+                "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, command)
+                 SELECT room_id, id, app, 'Bash', ?2 FROM members WHERE id = ?1",
+                params![member, command],
+            )
+            .unwrap();
+    };
+    let teammate = f
+        .hub
+        .launch_test_agent(&f.room.code, Provider::Codex, &["Code"])
+        .unwrap();
+    let asked = f.ask_blocked(teammate, "build it");
+    f.admit(teammate);
+    card(teammate, "cargo build");
+    let other = f
+        .hub
+        .create_room("", "Other", f._dir.path().to_str(), "review")
+        .unwrap();
+    let outsider = f
+        .hub
+        .launch_test_agent(&other.code, Provider::Claude, &["Code"])
+        .unwrap();
+    f.hub.post_user(&other.code, "do the other thing").unwrap();
+    f.admit(outsider);
+    card(outsider, "other-room-command");
+
+    let job = f.begin(f.member, question).unwrap();
+
+    let prompt = &job.prompt;
+    assert!(prompt.contains("this room: running a turn"), "{prompt}");
+    assert!(prompt.contains(&format!("#{asked}")), "{prompt}");
+    assert!(
+        prompt.contains("waiting for the user to approve Bash: cargo build"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("another room"), "{prompt}");
+    assert!(
+        prompt.contains("waiting for the user to approve a request"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("You are not running a turn."), "{prompt}");
+    // Another room's work stays in that room.
+    assert!(!prompt.contains("other-room-command"), "{prompt}");
+    assert!(!prompt.contains("do the other thing"), "{prompt}");
+}
+
+#[test]
+fn an_antigravity_context_fits_on_a_command_line() {
+    let f = fixture();
+    f.hub
+        .conn()
+        .execute(
+            "UPDATE members SET app = 'antigravity' WHERE id = ?1",
+            [f.member],
+        )
+        .unwrap();
+    let long = "Mã phóng của bản demo này là gì vậy? ".repeat(60);
+    for _ in 0..40 {
+        f.hub.post_user(&f.room.code, &long).unwrap();
+    }
+    let question = f.ask_blocked(f.member, &long);
+
+    let job = f.begin(f.member, question).unwrap();
+
+    let units = job.prompt.encode_utf16().count();
+    assert!(units <= 30_000, "{units}");
+    assert!(job.prompt.contains("## Recent messages"));
+}
+
+#[test]
+fn a_replied_message_is_not_offered_again() {
+    let f = fixture();
+    let request = f.ask_blocked(f.member, "fix it");
+    let job = f.begin(f.member, request).unwrap();
+    f.hub.commit_answer_run(&job, "Later.").unwrap();
+    drop(job);
+
+    let queued = f.hub.queued_requests(&f.room.code).unwrap();
+    assert_eq!((queued[0].send_now, queued[0].replied), (false, true));
+    let error = f.begin(f.member, request).err().unwrap().to_string();
+    assert!(error.contains("already replied"), "{error}");
+}
+
+#[test]
+fn the_queue_offers_send_now_until_a_run_takes_the_message() {
+    let f = fixture();
+    let question = f.ask_blocked(f.member, "there?");
+    let state = || {
+        let queued = f.hub.queued_requests(&f.room.code).unwrap();
+        (queued[0].send_now, queued[0].answering)
+    };
+    assert_eq!(state(), (true, false));
+
+    f.hub.queue_answer_run(f.member, question).unwrap();
+    assert_eq!(state(), (false, true));
+
+    let jobs = f.hub.take_answer_jobs();
+    assert_eq!(jobs.len(), 1);
+    drop(jobs);
+    assert_eq!(state(), (true, false));
 }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Attachment, Message, QueuedRequest } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
@@ -5,12 +6,32 @@ import UserMessage from "../UserMessage";
 import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
 import { queuedStatus } from "./queueStatus";
 
-export default function QueuedMessages({ groups, messages, files, onOpenFile, onOpenPath }: {
+function SendNow({ request, onSendNow }: {
+  request: QueuedRequest;
+  onSendNow: (request: QueuedRequest) => Promise<void>;
+}) {
+  const [sending, setSending] = useState(false);
+  if (request.answering) return <button type="button" className="btn" disabled>Answering…</button>;
+  if (!request.send_now) return null;
+  return (
+    <button type="button" className="btn" disabled={sending} aria-label={`Send now to ${request.label}`}
+      title="Get a read-only answer now. Work that changes files still waits."
+      onClick={() => {
+        setSending(true);
+        void onSendNow(request).finally(() => setSending(false));
+      }}>
+      Send now
+    </button>
+  );
+}
+
+export default function QueuedMessages({ groups, messages, files, onOpenFile, onOpenPath, onSendNow }: {
   groups: ReadonlyMap<number, QueuedRequest[]>;
   messages: ReadonlyMap<number, Message>;
   files: Attachment[];
   onOpenFile: (file: Attachment) => void;
   onOpenPath: (file: FileRef) => void;
+  onSendNow: (request: QueuedRequest) => Promise<void>;
 }) {
   if (!groups.size) return null;
   return (
@@ -24,6 +45,7 @@ export default function QueuedMessages({ groups, messages, files, onOpenFile, on
                 requests.map((request) => (
                   <span className="queued-message-status" key={request.member_id}>
                     {Icon.clock(13)}{queuedStatus(request)}
+                    <SendNow request={request} onSendNow={onSendNow} />
                   </span>
                 ))
               }>

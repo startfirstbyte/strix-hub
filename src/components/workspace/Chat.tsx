@@ -56,6 +56,16 @@ export default function Chat(props: ChatProps) {
     onError: setError,
   });
 
+  async function sendNow(request: QueuedRequest) {
+    setError(null);
+    try {
+      await hub.sendNow(request.member_id, request.message_id);
+    } catch (e) {
+      setError(String(e));
+    }
+    props.onChatEvent({ kind: "taskUpdated" });
+  }
+
   const providers = props.members.filter((m) => m.status !== "removed");
   const master = providers.find((m) => m.master);
   const loadErrors = [
@@ -106,7 +116,7 @@ export default function Chat(props: ChatProps) {
         error={error}
         loadErrors={loadErrors}
         queued={<QueuedMessages groups={queued} messages={messagesById} files={props.files}
-          onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />}
+          onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} onSendNow={sendNow} />}
         attachments={attachments}
         onError={setError}
         onSent={(hasAttachments) => {

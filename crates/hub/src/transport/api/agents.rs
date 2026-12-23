@@ -16,6 +16,23 @@ use serde_json::json;
 use super::ApiResult;
 use crate::{agents::Provider, hub::Hub};
 
+#[derive(Deserialize)]
+pub(super) struct SendNow {
+    message_id: i64,
+}
+
+/// Answer a queued message now, in a read-only run beside the member's turns.
+pub(super) async fn send_now(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(body): Json<SendNow>,
+) -> ApiResult {
+    let hub = h.clone();
+    h.run_blocking(move |_| hub.queue_answer_run(id, body.message_id))
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 /// Reopening the old version of Agent Strix is open.
 pub(super) async fn resume_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.run_blocking(move |h| h.resume_agent(id)).await?;

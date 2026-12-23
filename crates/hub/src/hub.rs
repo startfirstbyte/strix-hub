@@ -125,7 +125,9 @@ pub struct Hub {
     /// Per member: cancelled once the agent loop task of its latest turn has ended.
     pub(crate) turn_exits: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
     /// Active answer runs by member. Kept apart from `agent_runs`: a run is not a turn.
-    pub(crate) answer_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
+    pub(crate) answer_runs: Mutex<HashMap<i64, answer::ActiveRun>>,
+    /// Admitted answer runs that the agent loop has not started yet.
+    pub(crate) answer_queue: Mutex<Vec<crate::agents::AnswerJob>>,
 }
 
 /// An unknown room code. The management API answers it with HTTP 404 on routes that return it.
@@ -360,6 +362,7 @@ impl Hub {
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
             answer_runs: Mutex::new(HashMap::new()),
+            answer_queue: Mutex::new(Vec::new()),
             wake_now: Mutex::new(Default::default()),
             queued_notice: Mutex::new(Default::default()),
             retry_until: Mutex::new(HashMap::new()),
