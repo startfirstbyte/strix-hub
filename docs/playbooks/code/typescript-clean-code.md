@@ -105,15 +105,17 @@ Each rule is a checklist line you can scan before coding and tick before opening
 
 ## Verification
 
-Run these checks from the repository root when changing frontend code.
+Run these checks from the repository root when changing frontend code. [Quality Gates](../agent-guidance.md#quality-gates) says when to run the full suite.
 
 ```sh
-npm run build
-npm test
 npm run lint
+npm run typecheck
+node --test src/components/workspace/providerLogin.test.mjs
 ```
 
-- `npm run build` runs the TypeScript check and Vite production build. To check types alone, use `npm run typecheck`, which runs TypeScript 7. A bare `npx tsc` runs the TypeScript 6 package that lint needs. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
+The last command runs one test file. Replace it with the files that cover your change.
+
+- `npm run build` runs the TypeScript check and Vite production build. Run it when the change touches the Vite configuration, dependencies or assets. `npm run typecheck` checks types alone with TypeScript 7. A bare `npx tsc` runs the TypeScript 6 package that lint needs. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
 - `npm run lint` runs ESLint with the TypeScript and `react-hooks` rules and fails on warnings. It checks correctness only, not formatting. Fix what it reports, or disable one line and give the reason after `--`. The `.mjs` tests are linted too. [ESLint configuration](../../../eslint.config.js).
 - Extend the nearest existing test when changing a reducer or pure helper. Assert a visible result or state transition and exercise a failure path when it has distinct behavior. For changes that rely on Tauri, supplement unit tests with an affected desktop scenario through the UI. Report which checks were run and their outcomes.
 
@@ -123,7 +125,7 @@ npm run lint
 2. Trace the data the component reads and the Hub call it makes. Check the loading, failure and empty states, and the paths where the call can fail or repeat.
 3. Walk the [implementation rules](#implementation-rules) checklist against the diff and cite the rule number, such as `rule 11`, in each finding. Report the rules you checked that found nothing.
 4. Check that new closed sets mirror their Hub enum once and that every branch on them is exhaustive.
-5. Run `npm run build`, `npm test` and `npm run lint`, review the diff and report the observed results.
+5. Run the lint, the type check and the tests that cover the change, review the diff and report the observed results.
 6. For a refactor, check that pure moves are in separate commits from logic changes and that the build and tests pass after every commit.
 
 ### Example for a Provider Sign-in Change
