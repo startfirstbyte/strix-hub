@@ -58,4 +58,7 @@ export const membersApi = {
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
   /** The reopening of Agent Strix's old session is now open. */
   resume: (memberId: number) => call<{ ok: boolean }>("POST", `/members/${memberId}/resume`),
+  /** Answer a queued message now, in a read-only run beside the member's turns. */
+  sendNow: (memberId: number, messageId: number) =>
+    call<{ ok: boolean }>("POST", `/members/${memberId}/answer`, { message_id: messageId }),
 };

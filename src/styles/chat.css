@@ -194,6 +194,8 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .queued-message-list { display: flex; flex-direction: column; gap: 8px; padding: 6px; background: var(--surface); border-radius: var(--r-xl); }
 .queued-message-list .me { min-width: 0; max-width: 100%; }
 .queued-message-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; text-align: right; }
+.queued-message-status .btn { min-height: 26px; padding: 2px 10px; font-size: 13px; border: 1px solid var(--line); }
+.queued-message-status .btn:disabled { opacity: .6; cursor: default; }
 .request-event { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 8px; }
 .composer textarea { resize: none; min-width: 0; min-height: 44px; max-height: 200px; }
 .permission-mode { position: relative; align-self: center; flex: none; }

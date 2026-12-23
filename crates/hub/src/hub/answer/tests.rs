@@ -48,8 +48,7 @@ impl Fixture {
     }
 
     fn begin(&self, member: i64, message: i64) -> Result<AnswerJob> {
-        self.hub
-            .begin_answer_run(member, message, &CancellationToken::new())
+        self.hub.begin_answer_run(member, message)
     }
 
     fn queued(&self) -> Vec<i64> {
@@ -500,17 +499,13 @@ fn a_cancelled_run_commits_nothing() {
     for stop in ["restart", "resume", "remove", "shutdown"] {
         let f = fixture();
         let question = f.ask_blocked(f.member, "there?");
-        let shutdown = CancellationToken::new();
-        let job = f
-            .hub
-            .begin_answer_run(f.member, question, &shutdown)
-            .unwrap();
+        let job = f.begin(f.member, question).unwrap();
 
         match stop {
             "restart" => f.hub.restart_agent(f.member).unwrap(),
             "resume" => f.hub.resume_agent(f.member).unwrap(),
             "remove" => f.hub.remove_member(f.member).unwrap(),
-            _ => shutdown.cancel(),
+            _ => f.hub.cancel_answer_runs(),
         }
 
         assert!(job.cancel.is_cancelled(), "{stop}");
@@ -658,4 +653,23 @@ fn a_run_blocks_a_project_move() {
 
     drop(job);
     f.hub.update_project(project, &change).unwrap();
+}
+
+#[test]
+fn the_queue_offers_send_now_until_a_run_takes_the_message() {
+    let f = fixture();
+    let question = f.ask_blocked(f.member, "there?");
+    let state = || {
+        let queued = f.hub.queued_requests(&f.room.code).unwrap();
+        (queued[0].send_now, queued[0].answering)
+    };
+    assert_eq!(state(), (true, false));
+
+    f.hub.queue_answer_run(f.member, question).unwrap();
+    assert_eq!(state(), (false, true));
+
+    let jobs = f.hub.take_answer_jobs();
+    assert_eq!(jobs.len(), 1);
+    drop(jobs);
+    assert_eq!(state(), (true, false));
 }

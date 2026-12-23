@@ -55,6 +55,7 @@ const CALLS = {
   providerUsage: [["codex", true], get("/providers/codex/usage?refresh=1")],
   restart: [[2], post("/members/2/restart")],
   resume: [[2], post("/members/2/resume")],
+  sendNow: [[2, 9], post("/members/2/answer", { message_id: 9 })],
   skills: [[true], get("/skills?archived=true")],
   skill: [[2], get("/skills/2")],
   skillRevision: [[2, 3], get("/skills/2/revisions/3")],

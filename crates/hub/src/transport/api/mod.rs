@@ -97,6 +97,7 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
         .merge(skill_routes())
         .route("/members/{id}/restart", post(agents::restart_agent))
         .route("/members/{id}/resume", post(agents::resume_agent))
+        .route("/members/{id}/answer", post(agents::send_now))
         .route("/members/{id}/labels", post(members::update_member_labels))
         .route("/members/{id}/remove", post(members::remove_member))
         .route("/rooms/{code}/permissions", get(permissions::permissions))

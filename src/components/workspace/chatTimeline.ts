@@ -50,11 +50,13 @@ export function buildChatTimeline(
       list.push(m);
     }
   }
+  // A queued message that already has a reply stays in view, so the reply keeps its question.
+  const replied = new Set(messages.filter((m) => m.kind === "chat").map((m) => m.reply_to));
   // Keep raw history older than the permission requests in the snapshot.
   const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
   const visibleMessages = messages.filter(
     (m) =>
-      m.kind !== "handoff" && !queued?.has(m.id) &&
+      m.kind !== "handoff" && !(queued?.has(m.id) && !replied.has(m.id)) &&
       !(m.kind === "event" && (LABEL_ASSIGNMENT.test(m.body) || ROOM_SETUP.test(m.body))) &&
       !(m.kind === "event" && (QUIET_EVENT.test(m.body) || (m.created_at >= permsSince && PERM_EVENT.test(m.body)))) &&
       !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),

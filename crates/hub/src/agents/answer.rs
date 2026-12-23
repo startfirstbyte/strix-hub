@@ -25,15 +25,15 @@ pub(crate) struct AnswerJob {
     pub(crate) _slot: AnswerSlot,
 }
 
+/// Start the processes of the admitted runs.
+pub(super) fn start_queued(hub: &Arc<Hub>, eng: &AgentEngine) {
+    for job in hub.take_answer_jobs() {
+        tokio::spawn(run_answer(hub.clone(), eng.clone(), job));
+    }
+}
+
 /// Run an admitted answer run to its end and save the result. Dropping the job frees its slot.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Nothing starts a run until the Send now route exists"
-    )
-)]
-pub(crate) async fn run_answer(hub: Arc<Hub>, eng: AgentEngine, job: AnswerJob) {
+async fn run_answer(hub: Arc<Hub>, eng: AgentEngine, job: AnswerJob) {
     let reply = reply(&eng, &job).await;
     let (room, member) = (job.room_id, job.member_id);
     let saved = hub
@@ -76,5 +76,7 @@ async fn reply(eng: &AgentEngine, job: &AnswerJob) -> Result<String> {
     providers::final_reply(job.provider, &out.stdout).context("The provider returned no reply")
 }
 
+#[cfg(test)]
+mod live;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -9,7 +9,7 @@ use super::digest::room_decisions;
 use super::turns::cap_reply;
 use super::*;
 use crate::agents::{AnswerJob, Provider};
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +22,37 @@ const CONTEXT_MESSAGES: i64 = 40;
 const CONTEXT_MESSAGE_BUDGET: usize = 4_000;
 const CONTEXT_MESSAGE_TOKENS: usize = 400;
 const CONTEXT_TASK_TOKENS: usize = 1_500;
+
+/// A run on the active list.
+pub(crate) struct ActiveRun {
+    message_id: i64,
+    cancel: CancellationToken,
+}
+
+/// Why a queued message cannot be sent now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendNowBlock {
+    /// It waits neither for the writer lock nor for the member's own turn.
+    NotWaiting,
+    /// A running turn's saved allow rules may beat an Antigravity run's deny list.
+    Antigravity,
+    /// A task waits for the user, so the message is that task's answer.
+    TaskWaits,
+}
+
+/// The one rule of which queued messages offer **Send now**. The queue strip and the route
+/// both read it.
+pub(crate) fn send_now_block(reason: &str, app: &str, task_waits: bool) -> Option<SendNowBlock> {
+    if !matches!(reason, "busy" | "working") {
+        Some(SendNowBlock::NotWaiting)
+    } else if Provider::from_stored_app(app) == Provider::Antigravity {
+        Some(SendNowBlock::Antigravity)
+    } else if task_waits {
+        Some(SendNowBlock::TaskWaits)
+    } else {
+        None
+    }
+}
 
 /// Takes a run off the active list when its job is dropped. Only this removes an entry, so
 /// a new run of the member cannot be registered before the old process is gone.
@@ -41,18 +72,10 @@ impl Hub {
     ///
     /// # Errors
     /// Fails when the message cannot be sent now, or when no run slot is free.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Nothing starts a run until the Send now route exists"
-        )
-    )]
     pub(crate) fn begin_answer_run(
         self: &Arc<Self>,
         member_id: i64,
         message_id: i64,
-        shutdown: &CancellationToken,
     ) -> Result<AnswerJob> {
         ensure!(
             !self.memory_low(),
@@ -69,7 +92,7 @@ impl Hub {
             )?;
         let folder = folder.context("The agent has no project folder")?;
         let prompt = answer_prompt(&conn, &member, message_id)?;
-        let cancel = shutdown.child_token();
+        let cancel = CancellationToken::new();
         {
             let mut runs = crate::lock_or_recover(&self.answer_runs, "answer_runs");
             ensure!(
@@ -81,7 +104,11 @@ impl Hub {
                 runs.len() < MAX_ANSWER_RUNS,
                 "{MAX_ANSWER_RUNS} answers are already running. Try again when one ends"
             );
-            runs.insert(member_id, cancel.clone());
+            let run = ActiveRun {
+                message_id,
+                cancel: cancel.clone(),
+            };
+            runs.insert(member_id, run);
         }
         tracing::info!(
             room = member.room_id,
@@ -107,8 +134,7 @@ impl Hub {
         })
     }
 
-    /// A message can be sent now only while it waits for the writer lock or for the member's
-    /// own turn, and never when it is the answer a task waits for.
+    /// Refuse a message that the queue strip would not offer to send.
     fn ensure_sendable(&self, conn: &Connection, member: &Member, message_id: i64) -> Result<()> {
         let code: String = conn.query_row(
             "SELECT code FROM rooms WHERE id = ?1",
@@ -120,27 +146,59 @@ impl Hub {
             .into_iter()
             .find(|q| q.member_id == member.id && q.message_id == message_id)
             .context("This message is no longer queued")?;
-        ensure!(
-            matches!(queued.reason, "busy" | "working"),
-            "Send now is available only while {} is busy or waiting for another agent",
-            member.label
-        );
-        ensure!(
-            Provider::from_stored_app(&member.app) != Provider::Antigravity,
-            "Send now is not available for Antigravity yet"
-        );
-        let task_waits: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks
-             WHERE member_id = ?1 AND status = 'running' AND waiting_on = 'user')",
-            [member.id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            !task_waits,
-            "A task of {} is waiting for your answer, so this message goes to the task",
-            member.label
-        );
+        match queued.block {
+            None => Ok(()),
+            Some(SendNowBlock::NotWaiting) => bail!(
+                "Send now is available only while {} is busy or waiting for another agent",
+                member.label
+            ),
+            Some(SendNowBlock::Antigravity) => {
+                bail!("Send now is not available for Antigravity yet")
+            }
+            Some(SendNowBlock::TaskWaits) => bail!(
+                "A task of {} is waiting for your answer, so this message goes to the task",
+                member.label
+            ),
+        }
+    }
+
+    /// Admit a run and hand it to the agent loop, which starts its process.
+    ///
+    /// # Errors
+    /// Fails as [`Hub::begin_answer_run`] does.
+    pub(crate) fn queue_answer_run(
+        self: &Arc<Self>,
+        member_id: i64,
+        message_id: i64,
+    ) -> Result<()> {
+        let job = self.begin_answer_run(member_id, message_id)?;
+        crate::lock_or_recover(&self.answer_queue, "answer_queue").push(job);
+        self.scheduler_wake.notify_one();
         Ok(())
+    }
+
+    /// The admitted runs that have not started yet.
+    pub(crate) fn take_answer_jobs(&self) -> Vec<AnswerJob> {
+        std::mem::take(&mut *crate::lock_or_recover(
+            &self.answer_queue,
+            "answer_queue",
+        ))
+    }
+
+    /// The message each member's active run is answering.
+    pub(crate) fn answering(&self) -> HashMap<i64, i64> {
+        crate::lock_or_recover(&self.answer_runs, "answer_runs")
+            .iter()
+            .map(|(member, run)| (*member, run.message_id))
+            .collect()
+    }
+
+    /// Stop every answer run, when the Hub shuts down.
+    pub(crate) fn cancel_answer_runs(&self) {
+        for run in crate::lock_or_recover(&self.answer_runs, "answer_runs").values() {
+            run.cancel.cancel();
+        }
+        drop(self.take_answer_jobs());
     }
 
     /// Post the reply of a run, and deliver its message when the reply declares it answered.
@@ -213,10 +271,9 @@ impl Hub {
 
     /// Stop the member's answer run, if it has one.
     pub(crate) fn cancel_answer_run(&self, member_id: i64) {
-        if let Some(cancel) =
-            crate::lock_or_recover(&self.answer_runs, "answer_runs").get(&member_id)
-        {
-            cancel.cancel();
+        let runs = crate::lock_or_recover(&self.answer_runs, "answer_runs");
+        if let Some(run) = runs.get(&member_id) {
+            run.cancel.cancel();
         }
     }
 }

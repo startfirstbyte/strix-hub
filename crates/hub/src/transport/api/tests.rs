@@ -2551,3 +2551,42 @@ async fn skill_script_trust_routes_list_and_revoke() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_route_admits_only_a_waiting_message() {
+    let proj = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+    let code = hub
+        .create_room("Team", "", Some(proj.path().to_str().unwrap()), "review")
+        .unwrap()
+        .code;
+    let member = hub
+        .launch_test_agent(&code, crate::agents::Provider::Claude, &["Planning"])
+        .unwrap();
+    let message = hub.post_user(&code, "there?").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let served = hub.clone();
+    tokio::spawn(async move { axum::serve(listener, router(served)).await.unwrap() });
+
+    let send = move || {
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut response = client
+            .post(&format!("http://{addr}/members/{member}/answer"))
+            .send_json(json!({ "message_id": message }))
+            .unwrap();
+        let status = response.status().as_u16();
+        let body: serde_json::Value = response.body_mut().read_json().unwrap();
+        (status, body)
+    };
+    let (status, body) = tokio::task::spawn_blocking(send).await.unwrap();
+    assert_eq!(status, 400, "{body}");
+
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").insert(member);
+    let (status, body) = tokio::task::spawn_blocking(send).await.unwrap();
+    assert_eq!((status, body), (200, json!({ "ok": true })));
+    assert_eq!(hub.take_answer_jobs().len(), 1);
+}

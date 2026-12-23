@@ -2,7 +2,8 @@
 
 ## 2026-12-23
 
-- Add the draft [Waiting Reply Proposal](design/waiting-reply-proposal.md) for answering a user while their agent waits for the writer lock or runs a turn. Its first step is implemented: the read-only run, its limits, and its reply (schema 50). Nothing starts a run yet.
+- Add the draft [Waiting Reply Proposal](design/waiting-reply-proposal.md) for answering a user while their agent waits for the writer lock or runs a turn. Its first step is implemented: the read-only run, its limits, and its reply (schema 50).
+- Add **Send now** to queued messages: a read-only run of Claude or Codex answers while the agent is busy or waits for the writer lock. A live test checks that neither can write. Antigravity is not offered it.
 - Add the draft [Room Worktree Proposal](design/room-worktree-proposal.md) for rooms of one project that write at the same time. Only its first step is in the code: a room can store its own work folder, and the Hub reads and writes there (schema v49). No room can create a worktree yet.
 - Removing a member now [moves its open tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks) to another member (schema v47).
 - The Hub now [moves the Master role](domain/rooms-and-chat.md#membership-and-the-master) when the Master reaches a usage limit (schema v48).

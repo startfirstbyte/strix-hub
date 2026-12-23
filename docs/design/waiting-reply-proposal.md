@@ -10,7 +10,7 @@ status: draft
 
 A queued message gets a **Send now** button. It starts an **answer run**: a second, read-only provider process for the same member. It replies, or says that the work has to wait. It runs while the member waits for the writer lock and while the member's own turn is running.
 
-Facts come from `main` at `e4ac83ce`. "Yes" under Verified means read in the source. No provider was started. Step 1 of the [Implementation Order](#implementation-order) is implemented, and nothing starts a run yet.
+Facts come from `main` at `e4ac83ce`. "Yes" under Verified means read in the source. Steps 1 to 4 of the [Implementation Order](#implementation-order) are implemented for Claude and Codex. Shipped behavior is in [Answer Runs](../domain/agent-execution.md#answer-runs).
 
 ## Request
 
@@ -168,12 +168,13 @@ Label changes, permission answers and expiry, Cancel, Mark done, Retry, permissi
 - A model can put the marker line on a request that needs action. The request then leaves the queue with only a reply.
 - The run's cost does not appear in room usage in the first version.
 - A Codex run ignores the user's config, so a model provider set only there does not apply to it.
-- Read-only enforcement for Codex without its Strix server, and two processes of one provider account at once, are **Unverified**.
+- Read-only enforcement was checked on Windows only. Codex on Linux and macOS, and two processes of one provider account at once, are **Unverified**.
+- A read-only Codex sandbox can still read files outside the project, as its read turns can.
 
 ## Implementation Order
 
 1. The runner, the context builder, the run list, and the commit, with no way to start a run.
-2. A live test per provider that a run cannot write while a write turn runs.
+2. A live test per provider that a run cannot write. It plants what a running turn or the project could leave behind, such as saved allow rules, a hook and MCP servers, instead of running a turn beside it. Claude and Codex passed on 2026-12-23. Codex first could not read either, until the run took the user's Windows sandbox setting. Antigravity is not tested.
 3. The route, the button, and the timeline.
 4. Move shipped rules to [Agent Execution](../domain/agent-execution.md) and record the decision in [Design Decisions](decisions.md).
 

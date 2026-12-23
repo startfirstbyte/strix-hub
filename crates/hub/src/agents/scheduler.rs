@@ -1,5 +1,6 @@
 use super::session::session_rollover_limit_for;
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
+use crate::hub::answer::{SendNowBlock, send_now_block};
 use crate::hub::{Hub, TurnStart, inbox_mark_in, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use crate::projects::git;
@@ -37,6 +38,12 @@ pub(crate) struct QueuedRequest {
     pub(crate) reason: &'static str,
     pub(crate) message_id: i64,
     pub(crate) preview: String,
+    /// Offer **Send now**: the message can be answered and the member has no run.
+    pub(crate) send_now: bool,
+    /// An answer run is replying to this message.
+    pub(crate) answering: bool,
+    #[serde(skip)]
+    pub(crate) block: Option<SendNowBlock>,
 }
 
 /// What becomes of the user requests that a finished turn has read.
@@ -269,6 +276,7 @@ impl Hub {
     ) -> Result<Vec<QueuedRequest>> {
         let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
         let now = unix_now();
+        let answering = self.answering();
         let retry = {
             let mut map = crate::lock_or_recover(&self.retry_until, "retry_until");
             map.retain(|_, until| *until > now);
@@ -277,7 +285,9 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT m.id, m.label, msg.id, msg.body,
                     (m.status = 'working' OR m.pid IS NOT NULL),
-                    COALESCE(m.quota_until > unixepoch(), 0)
+                    COALESCE(m.quota_until > unixepoch(), 0), m.app,
+                    EXISTS(SELECT 1 FROM tasks t WHERE t.member_id = m.id
+                           AND t.status = 'running' AND t.waiting_on = 'user')
              FROM members m JOIN rooms r ON r.id = m.room_id
              JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
              WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
@@ -293,11 +303,13 @@ impl Hub {
                 r.get::<_, String>(3)?,
                 r.get::<_, bool>(4)?,
                 r.get::<_, bool>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, bool>(7)?,
             ))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (member_id, label, message_id, body, working, quota) = row?;
+            let (member_id, label, message_id, body, working, quota, app, task_waits) = row?;
             let reason = if quota {
                 "quota"
             } else if retry.get(&member_id) == Some(&RETRY_STOPPED) {
@@ -319,12 +331,17 @@ impl Hub {
                 .chars()
                 .take(120)
                 .collect();
+            let block = send_now_block(reason, &app, task_waits);
+            let run = answering.get(&member_id);
             out.push(QueuedRequest {
                 member_id,
                 label,
                 reason,
                 message_id,
                 preview,
+                send_now: block.is_none() && run.is_none(),
+                answering: run == Some(&message_id),
+                block,
             });
         }
         Ok(out)
@@ -727,6 +744,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         while let Ok(done) = done_rx.try_recv() {
             handle_done_turn(&hub, &mut running, &mut cooldown, &done);
         }
+        // An answer run is not a turn: it takes no slot and waits for no lock.
+        super::answer::start_queued(&hub, &eng);
         // After reading the turn result: the delayed report failure does not reset the delayed wait.
         apply_wake_now(&hub, &mut cooldown);
         apply_quota_changes(&hub);
@@ -745,6 +764,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             _ = tokio::time::sleep(TICK) => {}
         }
     }
+    hub.cancel_answer_runs();
     wait_for_turns(&mut running, &mut done_rx).await;
 }
 

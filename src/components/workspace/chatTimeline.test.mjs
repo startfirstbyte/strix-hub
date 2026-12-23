@@ -67,3 +67,11 @@ test("hides tracking notices and delivered grants while preserving PR outcomes a
   const result = buildChatTimeline([tracking, merged, quoted, trusted], [grant, failed, denied], [], false);
   assert.deepEqual(result.items.map(item => item.key), ["m2", "m3", "p5", "p6"]);
 });
+
+test("a queued message stays hidden until something replies to it", () => {
+  const asked = { ...prompt, id: 20 };
+  const queued = new Map([[asked.id, []]]);
+  const keys = (messages) => buildChatTimeline(messages, [], [], false, queued).items.map((i) => i.key);
+  assert.deepEqual(keys([asked]), []);
+  assert.deepEqual(keys([asked, { ...reply, id: 21, reply_to: asked.id, task_id: null }]), ["m20", "m21"]);
+});

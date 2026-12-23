@@ -38,6 +38,10 @@ export interface QueuedRequest {
   reason: "queued" | "working" | "busy" | "retry" | "stopped" | "quota";
   message_id: number;
   preview: string;
+  /** The message can be answered now, beside the member's turns. */
+  send_now: boolean;
+  /** A read-only run is answering this message. */
+  answering: boolean;
 }
 
 export interface RoomDetail {

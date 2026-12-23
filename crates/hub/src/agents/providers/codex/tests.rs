@@ -575,3 +575,22 @@ fn parses_success_failure_and_truncated_streams() {
         Some("quota")
     );
 }
+
+#[test]
+fn only_the_windows_sandbox_is_taken_from_the_users_config() {
+    for (config, sandbox) in [
+        (
+            "[windows]\nsandbox = \"elevated\" # set up\n",
+            Some("elevated"),
+        ),
+        ("windows.sandbox = 'unelevated'\n", Some("unelevated")),
+        (
+            "sandbox = \"elevated\"\n[profiles.x]\nsandbox = \"elevated\"\n",
+            None,
+        ),
+        ("[windows]\nsandbox = \"danger\\\" -c x=1\"\n", None),
+        ("", None),
+    ] {
+        assert_eq!(windows_sandbox(config), sandbox, "{config}");
+    }
+}
