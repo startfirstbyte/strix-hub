@@ -63,8 +63,11 @@ impl Hub {
                 report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
             }
             ReadRequests::Redeliver => {
+                // A removed member can still have a draining turn. It gets no work back.
                 tx.execute(
-                    "UPDATE inbox SET delivered_at = NULL WHERE member_id = ?1 AND turn_read_mark IS NOT NULL",
+                    "UPDATE inbox SET delivered_at = NULL
+                     WHERE member_id = ?1 AND turn_read_mark IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM members WHERE id = ?1 AND status != 'removed')",
                     [member_id],
                 )?;
             }
@@ -324,7 +327,7 @@ impl Hub {
 
 /// Preserve the original request link. A reply addressed to a different message
 /// cannot cover this request, while an unthreaded turn reply covers the batch.
-fn report_unanswered_requests(
+pub(crate) fn report_unanswered_requests(
     conn: &rusqlite::Connection,
     member_id: Option<i64>,
     outcome: &str,
@@ -926,12 +929,16 @@ fn settle_turn_inbox(
     succeeded: bool,
 ) {
     let id = job.member_id;
-    if succeeded {
+    // A stopped turn can still exit successfully. Its reply is discarded, so it delivers nothing.
+    let reopened = crate::lock_or_recover(&hub.resumed_at, "resumed_at")
+        .get(&id)
+        .is_some_and(|at| *at >= started);
+    if succeeded && !cancelled.is_cancelled() && !reopened {
         if let Err(error) = crate::tasks::settle_inbox_through(
             &hub.conn(),
             id,
             turn.inbox_mark,
-            (!cancelled.is_cancelled()).then_some(turn.message_mark),
+            Some(turn.message_mark),
         ) {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
         }

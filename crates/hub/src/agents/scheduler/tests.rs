@@ -527,7 +527,145 @@ fn a_failed_or_restarted_turn_redelivers_the_requests_it_read() {
 }
 
 #[test]
+fn a_stopped_turn_that_still_succeeds_keeps_its_unread_request() {
+    // Restart marks the agent reopened before it cancels the turn. A Hub stop only cancels it.
+    for (restarted, cancelled) in [(true, true), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub();
+        let room = legacy_room(&hub, dir.path());
+        let claude = hub
+            .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+            .unwrap();
+        hub.post_user(&room.code, "please fix the upload bug")
+            .unwrap();
+        let started = Instant::now();
+        let cancel = CancellationToken::new();
+        let (job, turn) = admit_agent_turn(&hub, &mut RunningTurns::new(), claude, &cancel)
+            .unwrap()
+            .expect("turn admitted");
+        if restarted {
+            hub.restart_agent(claude).unwrap();
+        }
+        if cancelled {
+            cancel.cancel();
+        }
+
+        let done = Ok(Some("Stale answer.".to_owned()));
+        finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &done);
+
+        let case = format!("restarted: {restarted}, cancelled: {cancelled}");
+        assert!(
+            hub.agents_with_work_after(0).unwrap().contains(&claude),
+            "{case}"
+        );
+        let posted = hub.messages(&room.code, 0).unwrap();
+        assert!(
+            posted.iter().all(|m| m.body != "Stale answer."),
+            "{case}: the stopped turn posts no reply"
+        );
+    }
+}
+
+#[test]
+fn removing_a_member_mid_turn_reports_the_requests_it_read_and_left_unanswered() {
+    for (removes_master, replied) in [(true, false), (false, false), (true, true), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub();
+        let room = legacy_room(&hub, dir.path());
+        let claude = hub
+            .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+            .unwrap();
+        let codex = hub
+            .launch_test_agent(&room.code, Provider::Codex, &["Planning"])
+            .unwrap();
+        hub.set_master(&room.code, claude).unwrap();
+        let (leaver, stayer, label) = if removes_master {
+            (claude, codex, "Claude")
+        } else {
+            (codex, claude, "Codex")
+        };
+        let request = hub
+            .post_user(&room.code, &format!("@{label} please fix the upload bug"))
+            .unwrap();
+        let started = Instant::now();
+        let (job, turn, cancel, _) = read_turn(&hub, leaver);
+        if replied {
+            hub.post_agent(&job.key, "Fixed.", Some(request)).unwrap();
+        }
+
+        hub.remove_member(leaver).unwrap();
+        cancel.cancel();
+        let stopped = Err(anyhow::anyhow!("Cancelled"));
+        finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &stopped);
+
+        let case = format!("removes_master: {removes_master}, replied: {replied}");
+        let notice = format!("{label} left the room before replying.");
+        let noticed: Vec<Option<i64>> = hub
+            .messages(&room.code, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.kind == "event" && m.body.starts_with(&notice))
+            .map(|m| m.reply_to)
+            .collect();
+        let expected = if replied { vec![] } else { vec![Some(request)] };
+        assert_eq!(noticed, expected, "{case}");
+        assert!(
+            !hub.agents_with_work_after(0).unwrap().contains(&stayer),
+            "{case}: nobody repeats the unfinished work"
+        );
+    }
+}
+
+#[test]
+fn a_draining_turn_does_not_give_a_removed_member_its_requests_back() {
+    // The second case keeps the read mark, so only the redelivery itself can refuse.
+    for removed_by_the_room in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub();
+        let room = legacy_room(&hub, dir.path());
+        let claude = hub
+            .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+            .unwrap();
+        hub.post_user(&room.code, "please fix the upload bug")
+            .unwrap();
+        let started = Instant::now();
+        let (job, turn, cancel, _) = read_turn(&hub, claude);
+        hub.restart_agent(claude).unwrap();
+        cancel.cancel();
+        if removed_by_the_room {
+            hub.remove_member(claude).unwrap();
+        } else {
+            hub.conn()
+                .execute(
+                    "UPDATE members SET status = 'removed' WHERE id = ?1",
+                    [claude],
+                )
+                .unwrap();
+        }
+
+        let stopped = Err(anyhow::anyhow!("Cancelled"));
+        finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &stopped);
+
+        let undelivered: i64 = hub
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL",
+                [claude],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(undelivered, 0, "removed_by_the_room: {removed_by_the_room}");
+    }
+}
+
+#[test]
 fn revoking_full_access_does_not_run_the_turn_again() {
+    // The provider can exit successfully just as the access is revoked.
+    revoke_full_access_and_finish(Err(anyhow::anyhow!("Cancelled")));
+    revoke_full_access_and_finish(Ok(Some("Deployed.".to_owned())));
+}
+
+fn revoke_full_access_and_finish(outcome: Result<Option<String>>) {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub();
     let room = legacy_room(&hub, dir.path());
@@ -565,8 +703,7 @@ fn revoking_full_access_does_not_run_the_turn_again() {
     assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
     hub.clear_full_access(&room.code).unwrap();
     assert!(cancel.is_cancelled());
-    let stopped = Err(anyhow::anyhow!("Cancelled"));
-    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &stopped);
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &outcome);
 
     let state = || -> (String, Option<String>) {
         hub.conn()
