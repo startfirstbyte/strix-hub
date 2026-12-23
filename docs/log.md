@@ -2,6 +2,8 @@
 
 ## 2026-12-23
 
+- Draft an [Automatic Handoff Proposal](design/task-handoff-proposal.md) for the Master role on a usage limit and the open tasks of a removed member. It is not implemented.
+- Add the [Writing Specs](playbooks/workflows/writing-specs.md) playbook for changes to states, locks, task handoff, permissions, and recovery. The [agent guide](playbooks/agent-guidance.md#plan-a-change) now applies it when planning or starting a task.
 - Change the [quality gates](playbooks/agent-guidance.md#quality-gates): agents run the tests that cover their change, and the full suite runs at the pre-push hook and in CI.
 - Record that the sidebar [saves collapsed project groups and marks pinned and current rooms](design/decisions.md#phòng-vai-quyền), with room and pending permission totals on a collapsed group and an emphasized **New room**.
 - Record that an agent can [ask to add a skill script](domain/permissions.md#skill-scripts) with `hub_skill_script_add`, and which [checks and risks](design/decisions.md#skills-library) apply.

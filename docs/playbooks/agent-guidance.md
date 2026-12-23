@@ -24,6 +24,10 @@ Follow [Switch to the `startfirstbyte` Git and GitHub Profile](workflows/git-and
 
 Follow the [GitHub issue and PR playbook](workflows/github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
 
+## Plan a Change
+
+Before you plan or start a new task, check [When to Write a Spec](workflows/writing-specs.md#when-to-write-a-spec). If the change needs one, write and get approval for the spec first. Otherwise, plan and work as usual.
+
 ## Assign and Review Work in Labels Rooms
 
 When assigning work with `hub_tasks`, put the relevant wording from the user's original request in the task brief. Quote it verbatim in the user's language. Describe the assignment and any decisions separately. Set the task label and dependencies in `hub_tasks`.
