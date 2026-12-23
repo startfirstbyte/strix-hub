@@ -335,6 +335,17 @@ fn handle_startup_build_error<G, E: std::fmt::Display>(
     shutdown_app(stop, hub, logging);
 }
 
+/// A signal would kill the app without `RunEvent::Exit` and leave its agents running.
+#[cfg(unix)]
+fn exit_on_stop_signal(app: tauri::AppHandle, stop: Arc<CancellationToken>) {
+    tauri::async_runtime::spawn(async move {
+        strix::stop_signal().await;
+        // Stops the agents even when the window thread does not answer.
+        stop.cancel();
+        app.exit(0);
+    });
+}
+
 /// Running the app.
 pub fn run() {
     let mut logging = strix::logging::init_logging(&strix::data_dir(), "app.log");
@@ -376,6 +387,8 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    #[cfg(unix)]
+    exit_on_stop_signal(app.handle().clone(), shutdown.clone());
     let stop = shutdown.clone();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {

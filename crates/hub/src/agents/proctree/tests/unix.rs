@@ -80,3 +80,27 @@ async fn a_finished_turn_ends_leftovers_without_waiting_for_their_pipe() {
     assert_eq!(finished.output.unwrap().stdout, b"done\n");
     assert_ends(saved_pid(&dir.path().join("pid")).await).await;
 }
+
+/// A shell tool leads its own group, and what it leaves in the background stays there after the
+/// shell exits.
+#[tokio::test]
+async fn dropping_the_tree_stops_orphans_in_another_group() {
+    let dir = tempfile::tempdir().unwrap();
+    // bash, because dash turns job control off without a terminal.
+    let mut command = turn(
+        dir.path(),
+        r#"exec /bin/bash -c "set -m; /bin/sh -c 'sleep 60 & echo \$! > pid'; echo 1 > gone; sleep 60""#,
+    );
+    let (child, tree) = spawn(&mut command).unwrap();
+    let pid = saved_pid(&dir.path().join("pid")).await;
+    saved_pid(&dir.path().join("gone")).await;
+    // SAFETY: Only reads the group of the process the test started.
+    let group = unsafe { libc::getpgid(pid) };
+    assert_ne!(
+        group,
+        child.id().unwrap() as i32,
+        "the orphan left the group"
+    );
+    drop(tree);
+    assert_ends(pid).await;
+}

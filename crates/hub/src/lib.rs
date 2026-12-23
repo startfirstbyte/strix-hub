@@ -88,6 +88,29 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
+/// Wait for Ctrl-C, or on Unix also a termination request or a closed terminal. Agents run in
+/// process groups of their own, so these signals do not reach them and the Hub has to stop them.
+pub async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut term), Ok(mut hangup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+                _ = hangup.recv() => {}
+            }
+            return;
+        }
+    }
+    // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
+    // rules-check: allow rust-7-discarded-result an error also has to stop the Hub
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 /// Run the Hub until `ct` is cancelled. Running agent turns are stopped before it returns.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     serve_with_owner(data_dir, port, ct, None).await

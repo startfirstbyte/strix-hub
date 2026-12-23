@@ -311,34 +311,11 @@ fn serve() -> Result<()> {
         let ct = CancellationToken::new();
         let stop = ct.clone();
         tokio::spawn(async move {
-            stop_signal().await;
+            strix::stop_signal().await;
             stop.cancel();
         });
         strix::serve(data, port(), ct).await
     })
-}
-
-/// Wait for Ctrl-C, or on Unix also a termination request or a closed terminal. Agents run in
-/// process groups of their own, so these signals do not reach them and the Hub has to stop them.
-async fn stop_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let (Ok(mut term), Ok(mut hangup)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::hangup()),
-        ) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-                _ = hangup.recv() => {}
-            }
-            return;
-        }
-    }
-    // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
-    // rules-check: allow rust-7-discarded-result an error also has to stop the Hub
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn call<T: DeserializeOwned>(method: &str, path: &str, body: Option<Value>) -> Result<T> {
