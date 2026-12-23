@@ -1,6 +1,8 @@
 //! Codex CLI adapter. Credentials stay in the CLI's own auth store.
 use super::review_rpc::{Rpc, inside_project, mcp_server};
-use crate::agents::{AGY_TURN_TOKENS, AgentEngine, AgentJob, AuthStatus, SessionSize, command};
+use crate::agents::{
+    AGY_TURN_TOKENS, AgentEngine, AgentJob, AnswerJob, AuthStatus, SessionSize, command,
+};
 use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
 use anyhow::{Context, Result, bail, ensure};
@@ -521,6 +523,43 @@ pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
         logged_in,
         expires_at: None,
     })
+}
+
+/// An answer run: a read-only sandbox that never asks, and nothing saved. The user's config
+/// could add MCP servers, which run outside the sandbox, and their execpolicy rules could let
+/// a command past it, so the run loads neither.
+pub(super) fn answer_command(
+    job: &AnswerJob,
+    eng: &AgentEngine,
+) -> Result<tokio::process::Command> {
+    let program = eng
+        .codex
+        .clone()
+        .or_else(find_cli)
+        .context("Could not find codex. Install the Codex CLI and sign in")?;
+    let mut cmd = command(&program);
+    cmd.args([
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--json",
+        "--skip-git-repo-check",
+    ])
+    .args(["--ephemeral", "--ignore-user-config", "--ignore-rules"])
+    .args(["-c", r#"approval_policy="never""#])
+    .args(["-c", r#"web_search="cached""#])
+    .args(RESTRICTED_FEATURE_FLAGS);
+    if let Some(model) = &job.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(effort) = &job.effort {
+        cmd.arg("-c").arg(format!(
+            "model_reasoning_effort={}",
+            serde_json::to_string(effort)?
+        ));
+    }
+    cmd.arg("-").current_dir(&job.folder);
+    Ok(cmd)
 }
 
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {

@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 49;
+pub(crate) const SCHEMA_VERSION: i64 = 50;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -337,6 +337,13 @@ const MIGRATIONS: &[Migration] = &[
         version: 49,
         sql: include_str!("../../../../db/migrations/049_room_worktree.sql"),
         skip_if_column: Some(("rooms", "worktree_start")),
+        after: None,
+    },
+    // v49 to v50: tell an answer run's reply apart from a turn's reply.
+    Migration {
+        version: 50,
+        sql: include_str!("../../../../db/migrations/050_answer_run.sql"),
+        skip_if_column: Some(("messages", "from_answer_run")),
         after: None,
     },
 ];

@@ -274,7 +274,7 @@ pub(crate) fn insert_event(conn: &Connection, room_id: i64, body: &str) -> Resul
 
 pub(crate) fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
     let (limit, used): (i64, i64) = conn.query_row(
-        "SELECT r.turn_limit_per_hour, (SELECT count(*) FROM messages WHERE member_id=?1 AND created_at > unixepoch() - 3600)
+        "SELECT r.turn_limit_per_hour, (SELECT count(*) FROM messages WHERE member_id=?1 AND created_at > unixepoch() - 3600 AND from_answer_run = 0)
          FROM rooms r WHERE r.id = ?2",
         params![m.id, m.room_id],
         |r| Ok((r.get(0)?, r.get(1)?)),

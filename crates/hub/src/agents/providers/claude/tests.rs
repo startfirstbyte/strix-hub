@@ -61,6 +61,38 @@ fn write_transcript(projects: &Path, session: &str, body: &str) -> PathBuf {
 }
 
 #[test]
+fn an_answer_run_can_only_read_and_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let job = crate::agents::answer::tests::job(dir.path(), Provider::Claude);
+
+    let args = args_of(&answer_command_in(&job, &engine_in(dir.path()), Some(&projects)).unwrap());
+
+    let after = |flag: &str| {
+        let at = args.iter().position(|a| a == flag).expect(flag);
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--tools"), "Read,Grep,Glob");
+    assert_eq!(after("--permission-mode"), "default");
+    for flag in [
+        "--restricted",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ] {
+        assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
+    }
+    for flag in [
+        "--mcp-config",
+        "--permission-prompt-tool",
+        "--allowedTools",
+        "--resume",
+        "--session-id",
+    ] {
+        assert!(!args.iter().any(|a| a == flag), "{flag}: {args:?}");
+    }
+}
+
+#[test]
 fn labels_read_turn_exposes_only_read_tools_in_each_base_mode() {
     let dir = tempfile::tempdir().unwrap();
     let projects = dir.path().join("projects");

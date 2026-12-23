@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::agents::{
-    AGY_TOOL_STEP_TOKENS, AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command,
+    AGY_TOOL_STEP_TOKENS, AGY_TURN_TOKENS, AgentEngine, AgentJob, AnswerJob, SessionSize, command,
     first_error_line, last_event, prompt,
 };
 use crate::hub::Hub;
@@ -72,6 +72,64 @@ fn external_mcp_denies(configs: &[PathBuf]) -> Result<Vec<String>> {
     Ok(deny)
 }
 
+/// What a read-only agy process may not do.
+const READ_ONLY_DENIES: [&str; 5] = [
+    "read_url(*)",
+    "execute_url(*)",
+    "download_url(*)",
+    "write_file(*)",
+    "command(*)",
+];
+
+/// The longest prompt an answer run passes as an argument, below Windows' command line limit.
+const MAX_ANSWER_PROMPT_BYTES: usize = 30_000;
+
+/// The MCP configurations agy reads for a turn in `folder`.
+fn mcp_config_paths(folder: &std::path::Path) -> Vec<PathBuf> {
+    let mut paths = vec![folder.join(".agents").join("mcp_config.json")];
+    if let Some(home) = dirs::home_dir() {
+        paths.push(home.join(".gemini").join("config").join("mcp_config.json"));
+    }
+    paths
+}
+
+/// An answer run: the read-only profile, without Strix's own tools, in a new conversation.
+pub(super) fn answer_command(
+    job: &AnswerJob,
+    eng: &AgentEngine,
+) -> Result<tokio::process::Command> {
+    let Some(prog) = &eng.antigravity else {
+        bail!("Could not find agy. Install the Antigravity CLI and sign in");
+    };
+    anyhow::ensure!(
+        job.prompt.len() <= MAX_ANSWER_PROMPT_BYTES,
+        "The room context is too long for an Antigravity answer"
+    );
+    let mut deny = external_mcp_denies(&mcp_config_paths(&job.folder))?;
+    deny.push("mcp(strix/*)".into());
+    deny.extend(READ_ONLY_DENIES.map(String::from));
+    let settings = json!({
+        "toolPermission": "request-review",
+        "allowNonWorkspaceAccess": false,
+        "permissions": {"deny": deny},
+    });
+    let mut cmd = command(prog);
+    cmd.args(["-p", &job.prompt])
+        .args(["--output-format", "stream-json"])
+        .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
+        .args(["--mode", "accept-edits", "--sandbox"])
+        .args(["--settings", &settings.to_string()])
+        .stdin(Stdio::null());
+    if let Some(model) = &job.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(effort) = &job.effort {
+        cmd.args(["--effort", effort]);
+    }
+    cmd.current_dir(&job.folder);
+    Ok(cmd)
+}
+
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -95,26 +153,13 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
         }
         Some(RoomPermissionMode::Auto) => {
-            let mut mcp_configs = vec![job.folder.join(".agents").join("mcp_config.json")];
-            if let Some(home) = dirs::home_dir() {
-                mcp_configs.push(home.join(".gemini").join("config").join("mcp_config.json"));
-            }
-            let mut deny = external_mcp_denies(&mcp_configs)?;
+            let mut deny = external_mcp_denies(&mcp_config_paths(&job.folder))?;
             // Writers get agy's native Auto. Other members stay read-only.
             let settings = if job.can_write {
                 cmd.args(["--mode", "auto", "--sandbox"]);
                 json!({"permissions": {"deny": deny}})
             } else {
-                deny.extend(
-                    [
-                        "read_url(*)",
-                        "execute_url(*)",
-                        "download_url(*)",
-                        "write_file(*)",
-                        "command(*)",
-                    ]
-                    .map(String::from),
-                );
+                deny.extend(READ_ONLY_DENIES.map(String::from));
                 cmd.args(["--mode", "accept-edits", "--sandbox"]);
                 json!({
                     "toolPermission": "request-review",

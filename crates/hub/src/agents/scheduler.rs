@@ -381,7 +381,7 @@ pub(crate) fn report_unanswered_requests(
            AND NOT EXISTS (
                SELECT 1 FROM messages a
                WHERE a.room_id = m.room_id AND a.member_id = m.id AND a.kind = 'chat'
-                 AND a.id > i.message_id
+                 AND a.from_answer_run = 0 AND a.id > i.message_id
                  AND (a.reply_to_id = i.message_id
                       OR (a.reply_to_id IS NULL AND a.id > i.turn_read_mark))
                  AND NOT EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = a.id AND substr(a.body, 1, 5) = 'FILE ')

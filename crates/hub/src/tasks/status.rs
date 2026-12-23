@@ -818,6 +818,7 @@ mod tests {
                 if path.extension().is_none_or(|ext| ext != "rs")
                     || path == root.join("tasks/status.rs")
                     || path == root.join("hub/tests.rs")
+                    || path == root.join("hub/answer/tests.rs")
                     || path == root.join("tasks/tests.rs")
                     || path == root.join("storage/db/tests.rs")
                 {

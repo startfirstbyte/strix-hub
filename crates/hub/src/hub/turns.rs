@@ -110,7 +110,8 @@ fn window_turn_context(conn: &Connection, member_id: i64) -> Result<TurnContext>
         });
     };
     let prev_self_msg: i64 = conn.query_row(
-        "SELECT COALESCE(max(id), 0) FROM messages WHERE member_id = ?1 AND kind = 'chat' AND id < ?2",
+        "SELECT COALESCE(max(id), 0) FROM messages
+         WHERE member_id = ?1 AND kind = 'chat' AND from_answer_run = 0 AND id < ?2",
         params![member_id, lw],
         |r| r.get(0),
     )?;
@@ -198,7 +199,7 @@ impl Hub {
                     conn.prepare(
                         "SELECT id FROM plans
                          WHERE room_id = ?1 AND message_id IS NULL AND reported_at IS NULL
-                           AND created_at >= COALESCE((SELECT max(created_at) FROM messages WHERE room_id = ?1 AND member_id = ?2 AND kind = 'chat'), 0)
+                           AND created_at >= COALESCE((SELECT max(created_at) FROM messages WHERE room_id = ?1 AND member_id = ?2 AND kind = 'chat' AND from_answer_run = 0), 0)
                            AND NOT EXISTS(
                                SELECT 1 FROM messages msg JOIN tasks t ON t.id = msg.task_id
                                WHERE t.plan_id = plans.id AND msg.id <= ?3
@@ -584,7 +585,8 @@ impl Hub {
             let posted: Vec<(i64, String)> = conn
                 .prepare(
                     "SELECT msg.id, msg.body FROM messages msg
-                     WHERE msg.member_id = ?1 AND msg.kind = 'chat' AND msg.id > ?2
+                     WHERE msg.member_id = ?1 AND msg.kind = 'chat' AND msg.from_answer_run = 0
+                       AND msg.id > ?2
                        AND NOT (substr(msg.body, 1, 5) = 'FILE '
                                 AND EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = msg.id))
                      ORDER BY msg.id DESC",
@@ -788,7 +790,7 @@ pub(super) fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStar
 }
 
 /// Cut off the answer too [`MAX_REPLY_TOKENS`].
-fn cap_reply(reply: &str) -> String {
+pub(super) fn cap_reply(reply: &str) -> String {
     const NOTE: &str = "\n\n(Strix truncated this reply because it exceeded the length limit.)";
     if text::estimate_tokens(reply) <= MAX_REPLY_TOKENS {
         return reply.to_string();
