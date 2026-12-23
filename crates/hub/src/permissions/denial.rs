@@ -44,6 +44,8 @@ fn safe_tool(tool: &str) -> &'static str {
         "WebSearch" => "WebSearch",
         "AntigravityCommand" => "AntigravityCommand",
         "Task" => "Task",
+        "SkillScript" => "SkillScript",
+        "SkillScriptAdd" => "SkillScriptAdd",
         _ => "unknown",
     }
 }

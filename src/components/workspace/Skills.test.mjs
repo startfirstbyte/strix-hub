@@ -1298,3 +1298,132 @@ test("an archived skill can still revoke its trusts", async (t) => {
 
   assert.equal(revokeButton("shop").disabled, false);
 });
+
+// The cached detail of an earlier visit, and what the Hub holds after an agent added a script.
+const staleDetail = activeSkill;
+const newerDetail = { ...activeSkill, revision: 4, revision_id: 40, script_count: 1, scripts: [sampleScripts[0]] };
+const summaryOf = ({ instructions: _instructions, documents: _documents, scripts: _scripts, ...summary }) => summary;
+const editorPane = () => document.querySelector(".split-detail");
+const listButton = (name) =>
+  Array.from(document.querySelectorAll(".split-items .list-item-btn")).find((item) => item.textContent.includes(name));
+
+function clientWithStaleDetail(t) {
+  const client = newClient(t);
+  client.setQueryData(["skill", staleDetail.id], staleDetail);
+  return client;
+}
+
+/** Edit and save the open skill, and return what `hub.editSkill` got. */
+async function saveNewInstructions(t) {
+  t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo stored" }));
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: newerDetail }));
+  await setValue(document.getElementById("skill-instructions"), "Updated body.");
+  await click(button("Save"));
+  assert.equal(edited.mock.callCount(), 1);
+  const [, draft, baseRevisionId] = edited.mock.calls[0].arguments;
+  return { scripts: draft.scripts, baseRevisionId };
+}
+
+const savedWithNewScript = { scripts: [{ name: "check.sh", content: "echo stored" }], baseRevisionId: 40 };
+
+test("reopening the screen shows the revision that replaced the cached one", async (t) => {
+  const client = clientWithStaleDetail(t);
+  t.mock.method(hub, "skills", async () => [summaryOf(newerDetail)]);
+  t.mock.method(hub, "skill", async () => newerDetail);
+
+  await mountSkills(t, client);
+
+  assert.match(editorPane().textContent, /Revision 4/);
+  assert.match(scriptsSection().textContent, /check\.sh/);
+});
+
+test("saving a skill that was switched while closed keeps the script added since it was cached", async (t) => {
+  const client = clientWithStaleDetail(t);
+  let target = newerDetail;
+  t.mock.method(hub, "skills", async () => [secondActiveSkill, summaryOf(target)]);
+  t.mock.method(hub, "skill", async (id) => (id === target.id ? target : secondActiveSkill));
+  t.mock.method(hub, "setSkillEnabled", async (_id, enabled) => {
+    target = { ...target, enabled };
+    return summaryOf(target);
+  });
+
+  await mountSkills(t, client);
+  await click(listSwitch("Reply style"));
+  await click(listButton("Reply style"));
+
+  assert.deepEqual(await saveNewInstructions(t), savedWithNewScript);
+});
+
+test("switching the open skill before it is read again does not open the editor from the cache", async (t) => {
+  const client = clientWithStaleDetail(t);
+  let target = newerDetail;
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "skills", async () => [summaryOf(target)]);
+  t.mock.method(hub, "skill", () => read.promise);
+  t.mock.method(hub, "setSkillEnabled", async (_id, enabled) => {
+    target = { ...target, enabled };
+    return summaryOf(target);
+  });
+
+  await mountSkills(t, client);
+  await click(listSwitch("Reply style"));
+
+  assert.match(editorPane().textContent, /Loading skill…/);
+  assert.equal(document.getElementById("skill-instructions"), null);
+
+  // The read started before the switch, so it still says the skill is on.
+  await act(async () => read.resolve(newerDetail));
+
+  assert.equal(editorSwitch().getAttribute("aria-checked"), "false");
+  assert.deepEqual(await saveNewInstructions(t), savedWithNewScript);
+});
+
+test("a failed read of a cached skill shows Retry instead of the cached skill, also after a switch", async (t) => {
+  const client = clientWithStaleDetail(t);
+  let target = newerDetail;
+  let reads = 0;
+  t.mock.method(hub, "skills", async () => [summaryOf(target)]);
+  t.mock.method(hub, "skill", async () => {
+    if (++reads === 1) throw new Error("Hub offline");
+    return target;
+  });
+  t.mock.method(hub, "setSkillEnabled", async (_id, enabled) => {
+    target = { ...target, enabled };
+    return summaryOf(target);
+  });
+
+  await mountSkills(t, client);
+  await click(listSwitch("Reply style"));
+
+  assert.match(editorPane().querySelector('[role="alert"]').textContent, /Could not load skill:.*Hub offline/);
+  assert.equal(document.getElementById("skill-instructions"), null);
+
+  await click(button("Retry"));
+
+  assert.match(editorPane().textContent, /Revision 4/);
+  assert.match(scriptsSection().textContent, /check\.sh/);
+});
+
+test("a created skill stays open in the editor after its first save", async (t) => {
+  let saved = [];
+  const created = { ...activeSkill, revision: 1, revision_id: 1, enabled: false };
+  t.mock.method(hub, "skills", async () => saved);
+  t.mock.method(hub, "skill", async () => created);
+  t.mock.method(hub, "createSkill", async () => {
+    saved = [summaryOf(created)];
+    return { status: "saved", skill: created };
+  });
+
+  await mountSkills(t, newClient(t));
+  await click(button("New skill"));
+  await setValue(document.getElementById("skill-name"), created.name);
+  await setValue(document.getElementById("skill-instructions"), created.instructions);
+  await click(button("Save"));
+
+  assert.match(text(), /Saved - revision 1/);
+  assert.ok(button("Archive"), "the editor of the saved skill is open");
+  assert.equal(button("Save").disabled, true);
+  // linkedom does not report the value of a textarea that mounts filled, so read its size counter.
+  assert.match(editorPane().textContent, /11 B \/ 32 KB/);
+  assert.match(editorPane().textContent, /Revision 1/);
+});

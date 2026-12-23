@@ -14,6 +14,9 @@ export interface PermissionRuleOption {
 /** `PermissionRequest.tool_name` of a skill script run. Mirrors the Hub's `SKILL_SCRIPT_TOOL`. */
 export const SKILL_SCRIPT_TOOL = "SkillScript";
 
+/** `PermissionRequest.tool_name` of a request to add a script to a skill. Mirrors the Hub's `SKILL_SCRIPT_ADD_TOOL`. */
+export const SKILL_SCRIPT_ADD_TOOL = "SkillScriptAdd";
+
 /**
  * `rule` is a Claude-style rule, each line one (the combination rule)
  * `rules` is the same list, one by one.

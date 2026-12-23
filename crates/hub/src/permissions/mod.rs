@@ -59,7 +59,7 @@ pub(crate) const MCP_CALL_BUDGET: std::time::Duration = std::time::Duration::fro
 /// The display commands longer than this are cut.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Maximize the number of bytes.
-const MAX_INPUT_JSON_BYTES: usize = 20_000;
+pub(crate) const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 

@@ -1,6 +1,8 @@
 //! The agent side of the Skills library: which skills agents may load, loading one with its
 //! reference documents, and proposing a new one.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -41,7 +43,8 @@ pub(crate) struct LoadedSkill {
     pub documents: Vec<i64>,
 }
 
-/// A skill an agent proposes. It has no scripts field: only the user adds scripts.
+/// A skill an agent proposes. It has no scripts field: each script needs its own approval (see
+/// [`super::add_script`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SkillProposal {
     pub name: String,
@@ -349,8 +352,9 @@ impl Hub {
     /// The skill is revision 1, off, and carries the member's label in `proposed_by`. Only the user
     /// can turn it on. Unlike a skill the user creates, "When to use" is required. A proposal may
     /// attach reference documents: the Hub reads them from the room's project folder and applies the
-    /// limits of every skill document. Scripts stay user-only, because a proposal has none. Fails for
-    /// an invalid draft or a document it cannot read, and then writes nothing.
+    /// limits of every skill document. A proposal has no scripts: the agent asks to add each one with
+    /// `hub_skill_script_add`. Fails for an invalid draft or a document it cannot read, and then
+    /// writes nothing.
     pub(crate) fn propose_skill(&self, key: &str, proposal: &SkillProposal) -> Result<String> {
         let member = self.member(key)?;
         let documents = self.proposal_documents(member.room_id, &proposal.documents)?;
@@ -390,19 +394,24 @@ impl Hub {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(folder) = self.project_folder(room)? else {
-            anyhow::bail!("The room has no project folder, so documents cannot be attached.");
-        };
-        let root = folder
-            .canonicalize()
-            .with_context(|| format!("Could not open project folder {}", folder.display()))?;
+        let root = self.project_root(room, "documents cannot be attached")?;
         project_documents::read(&root, paths)
             .map_err(|problems| anyhow::anyhow!("{}", problems.join("; ")))
+    }
+
+    /// The canonical project folder of a room. `consequence` ends the error for a room without one.
+    pub(super) fn project_root(&self, room: i64, consequence: &str) -> Result<PathBuf> {
+        let Some(folder) = self.project_folder(room)? else {
+            anyhow::bail!("The room has no project folder, so {consequence}.");
+        };
+        folder
+            .canonicalize()
+            .with_context(|| format!("Could not open project folder {}", folder.display()))
     }
 }
 
 /// Every message of a failed check, in the order of the fields.
-fn field_messages(fields: FieldErrors) -> Vec<String> {
+pub(super) fn field_messages(fields: FieldErrors) -> Vec<String> {
     [fields.name, fields.description, fields.instructions]
         .into_iter()
         .flatten()

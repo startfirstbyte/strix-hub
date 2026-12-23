@@ -102,6 +102,25 @@ test("offers Always allow only where the Hub trusts the script or saves a rule",
   assert.deepEqual(buttons(card({})), ["Allow once", "Always allow in this project", "Deny"]);
 });
 
+test("a request to save a skill script offers Save script or Deny and says nothing runs", () => {
+  const add = {
+    tool_name: "SkillScriptAdd", command: "Add script check.sh in skill #4 Deploy\n\necho hi",
+    provider_approval: true, in_turn: true,
+  };
+  const html = card({ ...add, ...noRule });
+  assert.match(html, /<b>Save skill script<\/b>/);
+  assert.deepEqual(buttons(html), ["Save script", "Deny"]);
+  assert.match(html, /doesn&#x27;t run it/);
+  assert.doesNotMatch(html, /class="field mono"/);
+
+  // Even a card that carries a rule never offers one.
+  const withRule = card(add);
+  assert.deepEqual(buttons(withRule), ["Save script", "Deny"]);
+  assert.doesNotMatch(withRule, /class="field mono"/);
+
+  assert.deepEqual(buttons(card({ ...add, ...noRule, dangerous: true })), ["Deny"]);
+});
+
 test("Always allow this script answers \"always\" without a rule", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   const previous = new Map();

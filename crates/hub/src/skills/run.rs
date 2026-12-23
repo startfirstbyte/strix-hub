@@ -18,7 +18,7 @@ use super::agent::SCRIPT_HASH_CHARS;
 use super::documents::size_label;
 use super::scripts::{self, Interpreter, SkillScript};
 use super::{LOG_TARGET, trust};
-use crate::agents::TurnAccess;
+use crate::agents::{AgentJob, TurnAccess};
 use crate::files::sha256_bytes;
 use crate::hub::{Hub, Member, insert_event};
 use crate::permissions::{DenialSource, WritePolicy, is_dangerous, one_line, was_approved_always};
@@ -117,13 +117,30 @@ impl Hub {
         skill_id: i64,
         name: &str,
     ) -> Result<String> {
-        let key = key.to_owned();
         let name = name.to_owned();
+        self.in_script_turn(key, SKILL_SCRIPT_TOOL, |member| {
+            self.review_and_run_script(member, skill_id, name)
+        })
+        .await
+    }
+
+    /// Do `work` for the agent that holds `key` while its turn lasts. Stopping the turn drops the
+    /// work. `tool` names the action in logs.
+    pub(super) async fn in_script_turn<F>(
+        self: &std::sync::Arc<Self>,
+        key: &str,
+        tool: &'static str,
+        work: impl FnOnce(Member) -> F,
+    ) -> Result<String>
+    where
+        F: Future<Output = Result<String>>,
+    {
+        let key = key.to_owned();
         let (member, cancelled, exited) = self
             .run_blocking(move |h| {
                 let member = h.member(&key)?;
                 let (cancelled, exited) = h.turn_tokens(member.id).ok_or_else(|| {
-                    h.log_provider_block(member.id, SKILL_SCRIPT_TOOL, DenialSource::TurnEnded);
+                    h.log_provider_block(member.id, tool, DenialSource::TurnEnded);
                     anyhow!("Turn ended")
                 })?;
                 Ok((member, cancelled, exited))
@@ -133,8 +150,28 @@ impl Hub {
             biased;
             () = cancelled.cancelled() => Err(anyhow!("Turn cancelled. Check the outcome before any further action.")),
             () = exited.cancelled() => Err(anyhow!("Turn ended. Check the outcome before any further action.")),
-            result = self.review_and_run_script(member, skill_id, name) => result,
+            result = work(member) => result,
         }
+    }
+
+    /// Fail when this agent already waits for an answer to the same card.
+    pub(super) fn ensure_no_waiting_card(
+        &self,
+        member_id: i64,
+        tool: &str,
+        card: &str,
+    ) -> Result<()> {
+        let waiting: bool = self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM permission_requests
+             WHERE member_id = ?1 AND tool_name = ?2 AND command = ?3 AND status = 'pending')",
+            rusqlite::params![member_id, tool, card],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !waiting,
+            "This request is already waiting for approval. Wait for the user's answer instead of asking again."
+        );
+        Ok(())
     }
 
     async fn review_and_run_script(
@@ -196,17 +233,7 @@ impl Hub {
                     .contains(&(member_id, script_id)),
                 ALREADY_RUNNING
             );
-            let waiting: bool = h.conn().query_row(
-                "SELECT EXISTS(SELECT 1 FROM permission_requests
-                 WHERE member_id = ?1 AND tool_name = ?2 AND command = ?3 AND status = 'pending')",
-                rusqlite::params![member_id, SKILL_SCRIPT_TOOL, card],
-                |row| row.get(0),
-            )?;
-            ensure!(
-                !waiting,
-                "A run of this script is already waiting for approval. Wait for the user's answer instead of asking again."
-            );
-            Ok(())
+            h.ensure_no_waiting_card(member_id, SKILL_SCRIPT_TOOL, &card)
         })
         .await?;
         let request = self
@@ -279,18 +306,19 @@ impl Hub {
         )
     }
 
-    /// Check that this turn may run the script, and read it from the loaded revision.
-    fn prepare_script_run(&self, member: &Member, skill_id: i64, name: &str) -> Result<ScriptRun> {
+    /// The agent's job, when its active turn may write. `tool` names the refused action in logs.
+    pub(super) fn script_turn_job(&self, member: &Member, tool: &'static str) -> Result<AgentJob> {
         let job = self.agent_job(member.id)?.context("Agent unavailable")?;
         if !job.can_write || self.active_turn_access(member.id) == Some(TurnAccess::Read) {
-            self.log_blocked_action(
-                DenialSource::WritePolicy,
-                SKILL_SCRIPT_TOOL,
-                member.id,
-                member.room_id,
-            );
-            bail!("Running a skill script needs a turn with write access.");
+            self.log_blocked_action(DenialSource::WritePolicy, tool, member.id, member.room_id);
+            bail!("Running or adding a skill script needs a turn with write access.");
         }
+        Ok(job)
+    }
+
+    /// Check that this turn may run the script, and read it from the loaded revision.
+    fn prepare_script_run(&self, member: &Member, skill_id: i64, name: &str) -> Result<ScriptRun> {
+        let job = self.script_turn_job(member, SKILL_SCRIPT_TOOL)?;
         let Some(revision_id) = self.loaded_skill_revision(member.id, skill_id) else {
             bail!("Load skill #{skill_id} with hub_skill in this turn before you run its scripts.");
         };

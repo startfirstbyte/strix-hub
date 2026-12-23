@@ -56,7 +56,7 @@ export const SCRIPTS_SECTION: FileSectionCopy = {
   pickerLabel: "script",
   listLabel: "scripts",
   counter: (count) => `${count} / ${SCRIPT_KIND.maxCount}`,
-  note: "Agents run a script only with hub_skill_run. Strix asks you before a run unless you always allow that script in the project, and runs it in the project folder outside the provider's sandbox.",
+  note: "Agents run a script only with hub_skill_run. Strix asks you before a run unless you always allow that script in the project, and runs it in the project folder outside the provider's sandbox. Agents can also ask to add a script. Strix saves it only if you allow it.",
   limitsHint: `Supported: ${SKILL_SCRIPT_EXTENSIONS.join(", ")} · up to ${formatFileSize(SCRIPT_KIND.maxBytes)} each.`,
   pendingHint: (next) => `Script changes take effect when you save revision ${next}.`,
   archivedHint: (current) => `Scripts kept on Revision ${current}. Select a file to preview its content.`,

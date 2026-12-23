@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
+import { SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
+
+/** Cards with their own title instead of "needs permission to run". */
+const SCRIPT_TITLES: Record<string, string | undefined> = {
+  [SKILL_SCRIPT_TOOL]: "Run skill script",
+  [SKILL_SCRIPT_ADD_TOOL]: "Save skill script",
+};
 
 /**
  * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
@@ -50,6 +56,9 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
       return p.script_trust
         ? "Read the whole script above before you allow it. Always allow lets every agent in this project run this exact script without asking, until it changes or you revoke it in Skills. It doesn't cover project files or commands the script calls."
         : "Read the whole script above before you allow it. This approval covers one run.";
+    }
+    if (p.tool_name === SKILL_SCRIPT_ADD_TOOL) {
+      return "Read the whole script above before you save it. Saving stores this exact text in the skill and doesn't run it. Strix asks again before an agent runs it.";
     }
     if (p.provider_approval) return "Approval applies to this action during the current turn.";
     if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
@@ -132,10 +141,12 @@ export default function PermissionCard(props: {
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
-  // The Hub never saves a rule for a skill script run; `script_trust` says whether it can be always allowed.
+  // The Hub never saves a rule for a skill script card; `script_trust` says whether a run can be always allowed.
   const scriptRun = p.tool_name === SKILL_SCRIPT_TOOL;
+  const scriptAdd = p.tool_name === SKILL_SCRIPT_ADD_TOOL;
+  const scriptTitle = SCRIPT_TITLES[p.tool_name];
   // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
-  const noRule = scriptRun || (!p.rules.length && !p.rule.trim());
+  const noRule = scriptRun || scriptAdd || (!p.rules.length && !p.rule.trim());
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
@@ -151,7 +162,7 @@ export default function PermissionCard(props: {
   async function go(decision: PermissionDecision) {
     setBusy(true);
     try {
-      await props.onDecide(p.id, decision, decision === "deny" || scriptRun ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
+      await props.onDecide(p.id, decision, decision === "deny" || scriptRun || scriptAdd ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
     } finally {
       setBusy(false);
     }
@@ -159,8 +170,8 @@ export default function PermissionCard(props: {
 
   return (
     <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
-      {scriptRun ? (
-        <div><b>Run skill script</b> · requested by <b>{p.from}</b></div>
+      {scriptTitle ? (
+        <div><b>{scriptTitle}</b> · requested by <b>{p.from}</b></div>
       ) : (
         <div><b>{p.from}</b> needs permission to run:</div>
       )}
@@ -175,7 +186,7 @@ export default function PermissionCard(props: {
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="row" style={{ flexWrap: "wrap" }}>
-        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>Allow once</button>}
+        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>{scriptAdd ? "Save script" : "Allow once"}</button>}
         {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
