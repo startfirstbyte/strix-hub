@@ -6,6 +6,7 @@
 /// Log target shared by the Hub submodules, matching the target before the split.
 const LOG_TARGET: &str = module_path!();
 
+pub(crate) mod answer;
 mod briefing;
 mod digest;
 mod handoff;
@@ -123,6 +124,8 @@ pub struct Hub {
     pub(crate) files: Mutex<()>,
     /// Per member: cancelled once the agent loop task of its latest turn has ended.
     pub(crate) turn_exits: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
+    /// Active answer runs by member. Kept apart from `agent_runs`: a run is not a turn.
+    pub(crate) answer_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
 }
 
 /// An unknown room code. The management API answers it with HTTP 404 on routes that return it.
@@ -356,6 +359,7 @@ impl Hub {
             git_kicked: Mutex::new(Default::default()),
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
+            answer_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
             queued_notice: Mutex::new(Default::default()),
             retry_until: Mutex::new(HashMap::new()),

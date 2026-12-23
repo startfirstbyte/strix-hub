@@ -12,13 +12,17 @@ New Room can create a Git worktree for the room. Agents in that room work there,
 
 Facts come from `feat/master-handoff` at `1dfa96e6`. "Yes" under Verified means it was run in a scratch repository or read at the cited line. No Hub test or app run backs any rule.
 
-Step 1 of the [implementation order](#implementation-order) is in the code (schema v49), so Current Rules C4 and C6 to C9 describe the code before it.
+Step 1 of the [implementation order](#implementation-order) is merged (schema v49, pull request 90), so Current Rules C4 and C6 to C9 describe the code before it.
 
 ## Request
 
 > while working on project, but open new room it stuck because of agent is working in another sesssion. Why! Can we open a worktree ?
 
 > Plan that feature
+
+> Cái gì dấu hiệu nào sẽ thông báo cho agent biết là nên tạo 1 worktree làm việc ?
+
+> Thêm vào spec
 
 ## Goals and Non-Goals
 
@@ -28,6 +32,7 @@ Step 1 of the [implementation order](#implementation-order) is in the code (sche
 | A worktree room uses the project's permission rules and skills. | Merging, rebasing, or opening a pull request. |
 | The user chooses a worktree per room. | Moving an existing room into a worktree. |
 | Strix never deletes user work. | Copying uncommitted changes, `.env`, or installed dependencies. |
+| The user learns when a worktree would have avoided a wait. | An agent deciding on, or creating, a worktree. |
 | | A worktree option in the CLI. |
 
 ## Current Rules
@@ -50,6 +55,8 @@ Step 1 of the [implementation order](#implementation-order) is in the code (sche
 | C14 | The Hub's Git runner keeps an inherited `GIT_DIR`. | `run` in [git.rs](../../crates/hub/src/projects/git.rs) | Yes |
 | C15 | In an Auto room, a Claude turn gets no saved rule, and every permission request goes to the user. Antigravity gets saved command rules only. Codex gets none. | `uses_saved_rule` in [claude.rs](../../crates/hub/src/agents/providers/claude.rs), `begin_in_turn_permission` in [live.rs](../../crates/hub/src/permissions/live.rs), `load_turn_rules` in [mod.rs](../../crates/hub/src/agents/providers/mod.rs) | Yes |
 | C16 | A Codex turn may write only under its member folder. | [codex.rs](../../crates/hub/src/agents/providers/codex.rs) | Unverified |
+| C17 | A turn that waits for the writer lock posts one room event, and each waiting user message shows "Another agent is editing". Neither says which room holds the lock. | `note_queued_turn` in [scheduler.rs](../../crates/hub/src/agents/scheduler.rs), [queueStatus.ts](../../src/components/workspace/chat/queueStatus.ts) | Yes |
+| C18 | The user cannot cancel or move a waiting message. | No route or action does it; removing the member drops it, in [members.rs](../../crates/hub/src/hub/members.rs) | Yes |
 
 C3 is why a worktree made by hand works today but loses the project's settings.
 
@@ -106,6 +113,18 @@ The delete dialog shows the path that stays on disk.
 - The retry key in [openRoom.ts](../../src/components/workspace/lobby/openRoom.ts) includes the switch, next to folder and team.
 - The room header and environment panel show the work folder and branch.
 - [Room.tsx](../../src/components/workspace/Room.tsx) passes `work_folder ?? folder` to the canvas link opener.
+
+### Suggesting a worktree
+
+The agent gets no signal. A turn that waits for the writer lock has not started, so no agent is there to read one. An agent that runs `git worktree add` itself still works in its member folder, under the same lock. The Hub knows why a turn waits, so it tells the user, and the user decides.
+
+- `writer_lock_held` says who holds the lock: nobody, a turn in the same room, or a turn in another room. The Hub records the latest answer at each admission attempt, in memory. After a restart the next attempt records it again.
+- A waiting user message that another room blocks shows "Another agent is editing in <room name>".
+- Under it, **Open a room in a new worktree** opens New Room with the project folder filled in and the switch on. The button appears when the folder can have a worktree and the waiting room has none.
+- The button creates nothing and sends nothing. The waiting message stays in its room and runs when the lock is free.
+- New Room shows a hint when a write turn runs in the chosen folder's working tree: "An agent is editing this folder in <room name>. Turn on New worktree to work at the same time." `GET /folders/worktree` returns that room. The switch stays off.
+
+A wait inside one room gets no suggestion, because a worktree room has one folder for all its agents.
 
 ## Changes
 
@@ -170,6 +189,15 @@ C5 needs no change, because members already carry their own folder. C3 is avoide
 | K32 | User opens a canvas link with a path in the worktree | Worktree room | The artboard opens. | `canvas_links_resolve_in_a_worktree_room` |
 | K33 | A writing agent edits a file in its worktree | Worktree room | Allowed without a prompt, as in a project folder today. | `worktree_writer_edits_its_own_folder` |
 | K34 | A worktree agent edits a project folder file | Full access | Not asked, because Full access is the user's answer. The writer lock does not cover the edit. | Accepted limit |
+| K35 | User sends a message | Another room writes in the same working tree | The message names that room and offers a worktree room. | `a_waiting_message_names_the_other_room` |
+| K36 | User sends a message | An agent of the same room writes | No offer. | `a_wait_inside_one_room_offers_no_worktree` |
+| K37 | Message waits | Folder is not in Git, or has no commit | The room is named. No button. | `no_worktree_offer_without_git` |
+| K38 | Message waits | The waiting room already has a worktree | The room is named. No button. | `no_worktree_offer_in_a_worktree_room` |
+| K39 | Message waits | For a free slot, a quota reset, or a retry | No offer. | `only_a_writer_lock_wait_offers_a_worktree` |
+| K40 | Lock holder changes | From another room to the same room | The offer goes away. | `the_offer_follows_the_lock_holder` |
+| K41 | User opens the offer | Message is waiting | New Room opens with the switch on. The message stays queued where it is. | `opening_the_offer_sends_nothing` |
+| K42 | User picks a folder in New Room | A write turn runs there | A hint names the room. The switch stays off. | `new_room_hints_at_a_busy_folder` |
+| K43 | A task that another agent woke waits | Another room writes | No offer, because only user messages are listed. | Accepted limit |
 
 Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark done, Cancel, label changes, usage limits, permission answers, low memory, closing a room, and a Hub restart during a turn keep their current results. None of them reads or changes which folder a room uses.
 
@@ -184,6 +212,8 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 | I5 | The Hub removes a worktree only when no message, commit, file, or hidden change can be lost, and no other project or room uses it. | K14, K21, K22, K23 |
 | I6 | A rejected or timed-out creation leaves no room, and nothing that call created. | K8, K9, K26, K27 |
 | I7 | A room without a worktree behaves as before. | Existing tests |
+| I8 | The Hub offers a worktree only for a user message that another room's write turn blocks. | K35, K36, K39, K40 |
+| I9 | Showing or opening the offer creates no worktree and sends no message. | K41, K42 |
 
 ## Risks
 
@@ -201,11 +231,12 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 2. Worktree creation and its failure cleanup.
 3. Deletion rules.
 4. New Room switch, header, environment panel, canvas links, and delete dialog.
-5. Move shipped rules to [Rooms and Chat](../domain/rooms-and-chat.md) and record the decision in [Design Decisions](decisions.md).
+5. The worktree suggestion, after New Room can create one.
+6. Move shipped rules to [Rooms and Chat](../domain/rooms-and-chat.md) and record the decision in [Design Decisions](decisions.md).
 
 ## Open Questions
 
-The requester answered all seven questions on 2026-12-23, each as recommended. Q7 came from the review.
+The requester answered every question on 2026-12-23, each as recommended. Q7 came from the review.
 
 | Question | Recommendation | Decides | Answer |
 | --- | --- | --- | --- |
@@ -216,6 +247,7 @@ The requester answered all seven questions on 2026-12-23, each as recommended. Q
 | Q5. Does Strix copy `.env` or install dependencies? | No in the first version. | Requester | Accepted |
 | Q6. What if Codex cannot commit in a worktree (C16)? | Test it before step 2. Keep the sandbox as it is and let Codex ask for permission, because write access to the main `.git` also covers its hooks. | Requester | Accepted |
 | Q7. Must a worktree agent ask before editing files in the project folder, where it holds no writer lock? | Yes. | Requester | Yes. Auto rooms already ask a Claude agent (C15), so this needs no new rule code. |
+| Q8. Does the offer move the waiting message to the new room? | Not in the first version. C18 means it needs a way to cancel a queued message first. Until then the message still runs in its room, so sending it again in the new room would do the work twice. | Requester | No. A message belongs to the work of its room. While it waits, the user wants an answer, or to be told to wait. |
 
 ## Review
 

@@ -11,6 +11,7 @@ use crate::permissions::{RoomPermissionMode, TurnRule};
 pub(crate) use agy_config::{cleanup_once_agy_rules, ensure_agy_config, remove_agy_rule};
 #[cfg(test)]
 use agy_config::{merge_agy_mcp, merge_agy_permissions};
+pub(crate) use answer::AnswerJob;
 use anyhow::{Result, bail};
 pub(crate) use cli::command;
 pub(crate) use cli::{
@@ -39,6 +40,7 @@ const LOG_TARGET: &str = module_path!();
 
 pub(crate) mod activity;
 mod agy_config;
+pub(crate) mod answer;
 mod cli;
 pub(crate) mod cli_shim;
 mod defaults;

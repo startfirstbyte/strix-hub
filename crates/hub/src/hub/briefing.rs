@@ -74,7 +74,7 @@ pub(super) fn localize_attachments(msgs: &mut [MessageView], folders: &Option<(P
 }
 
 /// Cut the `id` messages content to a maximum of about `max_tokens`, with enough reading.
-fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
+pub(super) fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
     if text::estimate_tokens(s) <= max_tokens {
         return s.to_string();
     }
@@ -347,7 +347,7 @@ fn append_room_digest(
 /// Show current task state, with open tasks by newest ID first, then the ten most
 /// recently finished tasks. `digest_section` stops at the first line that does
 /// not fit, dropping the rest in this order.
-fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
+pub(super) fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
     let mut query = conn.prepare(
         "WITH room_tasks AS (
              SELECT t.id, t.status, l.name, t.title, t.finished_at,

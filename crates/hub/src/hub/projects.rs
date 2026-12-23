@@ -184,9 +184,10 @@ impl Hub {
         )?;
         let runs = crate::lock_or_recover(&self.agent_runs, "agent_runs");
         let active = crate::lock_or_recover(&self.active_turns, "active_turns");
+        let answers = crate::lock_or_recover(&self.answer_runs, "answer_runs");
         if members
             .iter()
-            .any(|m| runs.contains_key(m) || active.contains_key(m))
+            .any(|m| runs.contains_key(m) || active.contains_key(m) || answers.contains_key(m))
         {
             bail!("Stop the running agents of {name} before changing its folder");
         }

@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use crate::{
     agents::{
-        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event,
-        uuid_v4,
+        AgentEngine, AgentJob, AnswerJob, SessionSize, WRITE_TOOLS, command, first_error_line,
+        last_event, uuid_v4,
     },
     permissions::{Denial, RoomPermissionMode},
     runner,
@@ -240,6 +240,43 @@ fn auto_settings(config: &Path, folder: &Path, writer: bool) -> Result<Value> {
         "autoMemoryEnabled": false,
         "permissions": {"ask": ask, "deny": deny},
     }))
+}
+
+/// An answer run: a new session with read tools only, no MCP server, and nothing saved.
+pub(super) fn answer_command(
+    job: &AnswerJob,
+    eng: &AgentEngine,
+) -> Result<tokio::process::Command> {
+    answer_command_in(job, eng, projects_dir(&job.folder).as_deref())
+}
+
+fn answer_command_in(
+    job: &AnswerJob,
+    eng: &AgentEngine,
+    projects: Option<&Path>,
+) -> Result<tokio::process::Command> {
+    let Some(prog) = &eng.claude else {
+        bail!("Could not find claude. Install Claude Code and sign in");
+    };
+    let config = projects
+        .and_then(Path::parent)
+        .context("Could not locate Claude Code's settings directory")?;
+    let settings = auto_settings(config, &job.folder, false)?;
+    let mut cmd = command(prog);
+    cmd.arg("-p")
+        .args(["--output-format", "stream-json", "--verbose"])
+        .arg("--no-session-persistence")
+        .args(["--permission-mode", "default", "--strict-mcp-config"])
+        .args(["--restricted", "--tools", "Read,Grep,Glob"])
+        .args(["--settings", &settings.to_string()]);
+    if let Some(model) = &job.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(effort) = &job.effort {
+        cmd.args(["--effort", effort]);
+    }
+    cmd.current_dir(&job.folder);
+    Ok(cmd)
 }
 
 /// Order a turn of Claude Code.

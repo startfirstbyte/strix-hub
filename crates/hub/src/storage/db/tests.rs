@@ -116,11 +116,12 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 49);
+    assert_eq!(SCHEMA_VERSION, 50);
     for (table, column) in [
         ("rooms", "folder"),
         ("rooms", "worktree"),
         ("rooms", "worktree_start"),
+        ("messages", "from_answer_run"),
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
         ("skills", "enabled"),

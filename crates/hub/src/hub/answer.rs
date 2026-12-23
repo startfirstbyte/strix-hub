@@ -1,0 +1,322 @@
+//! Answer runs: one read-only reply to a queued message, outside the member's turns.
+//!
+//! A run has no member key and no Hub tool. It writes only its reply and, when the reply
+//! declares the message answered, the delivery of that one message.
+//!
+//! Lock order: the connection, then `answer_runs`.
+
+use super::digest::room_decisions;
+use super::turns::cap_reply;
+use super::*;
+use crate::agents::{AnswerJob, Provider};
+use anyhow::{Context, ensure};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+/// How many answer runs may be active at once, apart from the turn slots.
+const MAX_ANSWER_RUNS: usize = 3;
+/// The last line of a reply that says the message needs nothing more.
+pub(crate) const ANSWERED_MARKER: &str = "STRIX_ANSWERED";
+/// The most recent messages a run sees, within [`CONTEXT_MESSAGE_BUDGET`].
+const CONTEXT_MESSAGES: i64 = 40;
+const CONTEXT_MESSAGE_BUDGET: usize = 4_000;
+const CONTEXT_MESSAGE_TOKENS: usize = 400;
+const CONTEXT_TASK_TOKENS: usize = 1_500;
+
+/// Takes a run off the active list when its job is dropped. Only this removes an entry, so
+/// a new run of the member cannot be registered before the old process is gone.
+pub(crate) struct AnswerSlot {
+    hub: Arc<Hub>,
+    member_id: i64,
+}
+
+impl Drop for AnswerSlot {
+    fn drop(&mut self) {
+        crate::lock_or_recover(&self.hub.answer_runs, "answer_runs").remove(&self.member_id);
+    }
+}
+
+impl Hub {
+    /// Register an answer run for the queued message `message_id` of `member_id`.
+    ///
+    /// # Errors
+    /// Fails when the message cannot be sent now, or when no run slot is free.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Nothing starts a run until the Send now route exists"
+        )
+    )]
+    pub(crate) fn begin_answer_run(
+        self: &Arc<Self>,
+        member_id: i64,
+        message_id: i64,
+        shutdown: &CancellationToken,
+    ) -> Result<AnswerJob> {
+        ensure!(
+            !self.memory_low(),
+            "Memory is low. Try again when other agents finish"
+        );
+        let conn = self.conn();
+        let member = member_by_id(&conn, member_id)?;
+        self.ensure_sendable(&conn, &member, message_id)?;
+        let (model, effort, folder): (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT model, effort, folder FROM members WHERE id = ?1",
+                [member_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let folder = folder.context("The agent has no project folder")?;
+        let prompt = answer_prompt(&conn, &member, message_id)?;
+        let cancel = shutdown.child_token();
+        {
+            let mut runs = crate::lock_or_recover(&self.answer_runs, "answer_runs");
+            ensure!(
+                !runs.contains_key(&member_id),
+                "{} is already answering",
+                member.label
+            );
+            ensure!(
+                runs.len() < MAX_ANSWER_RUNS,
+                "{MAX_ANSWER_RUNS} answers are already running. Try again when one ends"
+            );
+            runs.insert(member_id, cancel.clone());
+        }
+        tracing::info!(
+            room = member.room_id,
+            member = member_id,
+            request = message_id,
+            "Answer run admitted"
+        );
+        Ok(AnswerJob {
+            member_id,
+            room_id: member.room_id,
+            message_id,
+            label: member.label,
+            provider: Provider::from_stored_app(&member.app),
+            model,
+            effort,
+            folder: folder.into(),
+            prompt,
+            cancel,
+            _slot: AnswerSlot {
+                hub: self.clone(),
+                member_id,
+            },
+        })
+    }
+
+    /// A message can be sent now only while it waits for the writer lock or for the member's
+    /// own turn, and never when it is the answer a task waits for.
+    fn ensure_sendable(&self, conn: &Connection, member: &Member, message_id: i64) -> Result<()> {
+        let code: String = conn.query_row(
+            "SELECT code FROM rooms WHERE id = ?1",
+            [member.room_id],
+            |r| r.get(0),
+        )?;
+        let queued = self
+            .queued_requests_in(conn, &code)?
+            .into_iter()
+            .find(|q| q.member_id == member.id && q.message_id == message_id)
+            .context("This message is no longer queued")?;
+        ensure!(
+            matches!(queued.reason, "busy" | "working"),
+            "Send now is available only while {} is busy or waiting for another agent",
+            member.label
+        );
+        ensure!(
+            Provider::from_stored_app(&member.app) != Provider::Antigravity,
+            "Send now is not available for Antigravity yet"
+        );
+        let task_waits: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks
+             WHERE member_id = ?1 AND status = 'running' AND waiting_on = 'user')",
+            [member.id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !task_waits,
+            "A task of {} is waiting for your answer, so this message goes to the task",
+            member.label
+        );
+        Ok(())
+    }
+
+    /// Post the reply of a run, and deliver its message when the reply declares it answered.
+    /// A cancelled run, or one whose member or room is gone, writes nothing.
+    pub(crate) fn commit_answer_run(&self, job: &AnswerJob, reply: &str) -> Result<()> {
+        let (body, answered) = split_marker(reply);
+        if body.is_empty() {
+            return self.fail_answer_run(job, "The reply was empty");
+        }
+        let body = cap_reply(body);
+        let conn = self.conn();
+        if job.cancel.is_cancelled() || !run_target_remains(&conn, job.member_id)? {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO messages(room_id, member_id, kind, reply_to_id, body, tokens, from_answer_run)
+             VALUES (?1, ?2, 'chat', ?3, ?4, ?5, 1)",
+            params![
+                job.room_id,
+                job.member_id,
+                job.message_id,
+                body,
+                text::estimate_tokens(&body) as i64
+            ],
+        )?;
+        let reply_id = tx.last_insert_rowid();
+        deliver(&tx, job.room_id, Some(job.member_id), reply_id, |_| false)?;
+        let delivered = answered
+            && tx.execute(
+                "UPDATE inbox SET delivered_at = unixepoch()
+                 WHERE member_id = ?1 AND message_id = ?2 AND wake = 1 AND delivered_at IS NULL",
+                params![job.member_id, job.message_id],
+            )? > 0;
+        tx.commit()?;
+        tracing::info!(
+            room = job.room_id,
+            member = job.member_id,
+            request = job.message_id,
+            delivered,
+            "Answer run replied"
+        );
+        Ok(())
+    }
+
+    /// Post that a run produced no reply. It records no retry and no usage limit.
+    pub(crate) fn fail_answer_run(&self, job: &AnswerJob, reason: &str) -> Result<()> {
+        let conn = self.conn();
+        if job.cancel.is_cancelled() || !run_target_remains(&conn, job.member_id)? {
+            return Ok(());
+        }
+        insert_event(
+            &conn,
+            job.room_id,
+            &format!(
+                "{} could not answer #{}: {}. The message stays queued.",
+                job.label,
+                job.message_id,
+                reason.trim_end_matches('.')
+            ),
+        )?;
+        tracing::warn!(
+            room = job.room_id,
+            member = job.member_id,
+            request = job.message_id,
+            "Answer run failed"
+        );
+        Ok(())
+    }
+
+    /// Stop the member's answer run, if it has one.
+    pub(crate) fn cancel_answer_run(&self, member_id: i64) {
+        if let Some(cancel) =
+            crate::lock_or_recover(&self.answer_runs, "answer_runs").get(&member_id)
+        {
+            cancel.cancel();
+        }
+    }
+}
+
+fn run_target_remains(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members m JOIN rooms r ON r.id = m.room_id
+         WHERE m.id = ?1 AND m.status != 'removed' AND r.status = 'open')",
+        [member_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The reply without the marker line, and whether it had one.
+fn split_marker(reply: &str) -> (&str, bool) {
+    let reply = reply.trim();
+    reply
+        .strip_suffix(ANSWERED_MARKER)
+        .filter(|body| body.is_empty() || body.ends_with('\n'))
+        .map_or((reply, false), |body| (body.trim_end(), true))
+}
+
+/// Everything a run knows about the room. Reading it marks nothing as read, and it holds
+/// nothing of the member's key or of a running turn.
+fn answer_prompt(conn: &Connection, member: &Member, message_id: i64) -> Result<String> {
+    let (room, goal): (String, String) = conn.query_row(
+        "SELECT name, goal FROM rooms WHERE id = ?1",
+        [member.room_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut out = format!(
+        "You are {label}, answering one message that the user sent in the Strix room \"{room}\". \
+Your main run is busy or waiting for another agent, so change nothing: no file, command, task, \
+or message. Answer from what you can read in the project folder and from the context below. \
+Reply in the user's language.\n\n\
+If the message is a pure question that needs no action of any kind, end your reply with a last \
+line that is exactly {ANSWERED_MARKER}. If it asks for a file change, a task, a decision, a \
+command, something to remember, or any other action, say that it will be done when the current \
+work ends, and do not add that line.\n",
+        label = member.label
+    );
+    if !goal.is_empty() {
+        out.push_str(&format!("\nGoal: {goal}\n"));
+    }
+    if let Some(decisions) = room_decisions(conn, member)? {
+        out.push('\n');
+        out.push_str(&decisions.fresh_section());
+    }
+    out.push_str(&digest_tasks(conn, member.room_id, CONTEXT_TASK_TOKENS)?);
+    let folders = work_folders(conn, member.id)?;
+    append_recent_messages(conn, member.room_id, message_id, &folders, &mut out)?;
+
+    let mut asked = load_messages(conn, member.room_id, message_id - 1, message_id, None, 1)?;
+    localize_attachments(&mut asked, &folders);
+    let asked = asked.first().context("The message no longer exists")?;
+    out.push_str(&format!(
+        "\n## Message to answer\n{}\n",
+        text::format_message(asked)
+    ));
+    Ok(out)
+}
+
+/// The newest messages that fit, oldest first, without the one to answer.
+fn append_recent_messages(
+    conn: &Connection,
+    room_id: i64,
+    asked: i64,
+    folders: &Option<(PathBuf, PathBuf)>,
+    out: &mut String,
+) -> Result<()> {
+    let after: i64 = conn
+        .query_row(
+            "SELECT id FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2",
+            params![room_id, CONTEXT_MESSAGES],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let mut messages = load_messages(conn, room_id, after, i64::MAX, None, -1)?;
+    localize_attachments(&mut messages, folders);
+    let mut used = 0;
+    let mut lines = Vec::new();
+    for message in messages.iter().rev().filter(|m| m.id != asked) {
+        let line = clip_message(
+            &text::format_message(message),
+            CONTEXT_MESSAGE_TOKENS,
+            message.id,
+        );
+        used += text::estimate_tokens(&line);
+        if used > CONTEXT_MESSAGE_BUDGET {
+            break;
+        }
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        lines.reverse();
+        out.push_str(&format!("\n## Recent messages\n{}\n", lines.join("\n")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

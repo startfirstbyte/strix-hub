@@ -109,6 +109,7 @@ impl Hub {
 impl Hub {
     /// Stop the agent's running shift.
     pub(crate) fn stop_agent(&self, member_id: i64) {
+        self.cancel_answer_run(member_id);
         self.revoke_member_full_access(member_id);
         self.clear_activity(member_id);
         // Drop the prior wait reason so a pending request can reflect the next admission.

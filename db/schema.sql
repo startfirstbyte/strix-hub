@@ -74,7 +74,10 @@ CREATE TABLE messages (
   body        TEXT NOT NULL,
   tokens      INTEGER,                      -- Estimated tokens. Reject messages over 1,500 tokens.
   task_id     INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  -- A reply from a read-only answer run. It is not a turn's reply: it neither covers a request
+  -- nor counts toward the hourly message limit.
+  from_answer_run INTEGER NOT NULL DEFAULT 0 CHECK (from_answer_run IN (0, 1))
 );
 CREATE INDEX idx_messages_room ON messages(room_id, id);
 CREATE INDEX idx_messages_reply_to ON messages(reply_to_id);

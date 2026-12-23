@@ -7,7 +7,9 @@ pub(super) mod claude;
 pub(super) mod codex;
 pub(super) mod review_rpc;
 
-use super::{AgentEngine, AgentJob, AuthStatus, Provider, SessionSize, claude_auth, uuid_v4};
+use super::{
+    AgentEngine, AgentJob, AnswerJob, AuthStatus, Provider, SessionSize, claude_auth, uuid_v4,
+};
 use super::{TempMcpConfig, agy_config, cli, diagnostics::TurnReport, login};
 use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
@@ -201,6 +203,26 @@ pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
     }
 }
 
+/// The command of an answer run: a new session that can only read, with no Strix tools.
+pub(super) fn answer_command(
+    job: &AnswerJob,
+    eng: &AgentEngine,
+) -> Result<tokio::process::Command> {
+    match job.provider {
+        Provider::Claude => claude::answer_command(job, eng),
+        Provider::Antigravity => antigravity::answer_command(job, eng),
+        Provider::Codex => codex::answer_command(job, eng),
+    }
+}
+
+/// What the run's process reads on stdin. agy takes its prompt as an argument.
+pub(super) fn answer_input(job: &AnswerJob) -> Vec<u8> {
+    match job.provider {
+        Provider::Claude | Provider::Codex => job.prompt.clone().into_bytes(),
+        Provider::Antigravity => Vec::new(),
+    }
+}
+
 /// Order a shift of agents.
 /// `mcp_config`: the path of the turn's own MCP configuration (Claude only used; file not required).
 pub(super) fn build_command(
@@ -290,7 +312,7 @@ pub(super) async fn probe(
 
 impl Provider {
     // Preserve the historical fallback for unrecognized stored member apps.
-    pub(super) fn from_stored_app(app: &str) -> Self {
+    pub(crate) fn from_stored_app(app: &str) -> Self {
         match app {
             "antigravity" | "gemini_cli" => Self::Antigravity,
             "codex" => Self::Codex,
