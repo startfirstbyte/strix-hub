@@ -776,6 +776,8 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES ((SELECT max(id) FROM turn_usage), 'claude-opus-5-5');
                  INSERT INTO task_quota_failures(task_id, member_id, unknown_resets)
                      VALUES ((SELECT max(id) FROM tasks), {first}, 1);
+                 INSERT INTO attempted_requests(message_id, plan_id)
+                     VALUES ((SELECT max(id) FROM messages WHERE room_id = {r}), (SELECT max(id) FROM plans));
                  UPDATE messages SET task_id = (SELECT max(id) FROM tasks) WHERE room_id = {r};
                  INSERT INTO temp.pending_results(task_id, member_id)
                      VALUES ((SELECT max(id) FROM tasks), {second});

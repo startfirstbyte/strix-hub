@@ -223,6 +223,13 @@ impl Hub {
         if m.room_id != rid || m.status == "removed" {
             bail!("The member is not in this room");
         }
+        if master::is_exhausted(&conn, member_id)? {
+            bail!(
+                "{} has reached its usage limit. {}",
+                m.label,
+                master::limit_hint(&conn, member_id)?
+            );
+        }
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",

@@ -11,6 +11,7 @@ mod digest;
 mod handoff;
 mod labels;
 mod maintenance;
+mod master;
 mod members;
 mod messages;
 mod projects;
@@ -24,6 +25,7 @@ mod turns;
 mod usage;
 
 use briefing::*;
+pub(crate) use master::{hand_off_after_failure, record_failed_turn};
 pub(crate) use members::{
     RoomMember, find_member, member_by_id, remove_window_members, room_members,
 };

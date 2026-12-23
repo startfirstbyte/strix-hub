@@ -7,6 +7,8 @@ use std::path::Path;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod master;
+
 fn hub() -> Arc<Hub> {
     Arc::new(Hub::new(crate::db::open_in_memory().unwrap()))
 }

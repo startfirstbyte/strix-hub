@@ -14,6 +14,18 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde_json::{Value, json};
 
+/// A member that handed on the Master role cannot act on an answer to a request of its Master
+/// work, so those end. A request of its task stays with the task.
+pub(crate) fn expire_room_permissions(conn: &Connection, member: i64) -> Result<()> {
+    super::denial::expire_requests(
+        conn,
+        "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
+         WHERE member_id = ?1 AND task_id IS NULL AND status = 'pending'",
+        params![member],
+    )?;
+    Ok(())
+}
+
 /// Only a pending request from this task can delay its automatic completion.
 pub(crate) fn expire_task_permissions(conn: &Connection, task: i64, member: i64) -> Result<()> {
     super::denial::expire_requests(

@@ -21,6 +21,8 @@ A `Member` is an agent in a specific room. The Hub issues each member a `member_
 
 The Master coordinates the room and delegates work by label. The room stores the Master as `master_member_id`.[^hub]
 
+When the Master reaches a usage limit that resets more than 15 minutes away, or reports no reset time, the Hub moves the role to another Strix-launched member that is not out of quota or stopped, preferring the `Planning` label. User requests, plan reports, and agent messages that waited for the old Master move with it, and the note says which requests may be partly done or already have a plan. The new Master keeps the role after the limit resets, and the user cannot pick a member while it is out of quota. A rate limit or a shorter wait does not move the role. [Master handoff](../../crates/hub/src/hub/master.rs).
+
 ## Message Routing and Wake-Ups
 
 - A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master. When exactly one task of the room waits for the user's answer, the message also wakes its assignee. A task that waits for a gate decision does not count.

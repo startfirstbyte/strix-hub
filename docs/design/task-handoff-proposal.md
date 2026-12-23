@@ -1,14 +1,14 @@
 ---
 type: Design
 title: Automatic Handoff Proposal
-description: Proposed automatic handoff of the Master role on a usage limit, and of open tasks when a member is removed.
+description: Automatic handoff of the Master role on a usage limit, and of open tasks when a member is removed.
 tags: [design, tasks, master, quota, handoff]
 status: draft
 ---
 
 # Automatic Handoff Proposal
 
-This draft makes the Hub hand over work that is now left behind: the Master role when the Master reaches its usage limit, and open tasks when a member is removed. It follows [Writing Specs](../playbooks/workflows/writing-specs.md). Part B (removed members) is implemented; Part A (Master) is not. "Current Rules" describes the code before either.
+The Hub hands over work that would be left behind: the Master role when the Master reaches its usage limit, and open tasks when a member is removed. It follows [Writing Specs](../playbooks/workflows/writing-specs.md). Both parts are implemented: Part A (Master) and Part B (removed members). "Current Rules" describes the code before either.
 
 Facts come from `docs/targeted-test-runs` at `5a67ccd9`. The 117 tests under `tasks::` passed on that commit. A rule without a test name was read from the code and is **Unverified**.
 
@@ -76,7 +76,7 @@ The user interface was not reviewed.
 
 ### Eligible member
 
-A member is exhausted while its `quota_until` is more than 15 minutes away, or while it carries a no-reset mark. Any member gets the mark when a turn fails on a usage limit without a reset time. A successful turn, Resume, Restart, or one hour clears it. A shorter limit, or a rate limit without a reset time, does not exhaust a member: it waits and retries. An eligible member is Strix-launched, in the room, not exhausted, not waiting for any quota reset, and not stopped after three failed turns.
+A member is exhausted while its `quota_until` is more than 15 minutes away, or while it carries a no-reset mark. Any member gets the mark when a turn fails on a usage limit without a reset time. A successful turn, Resume, Restart, or one hour clears it. A usage limit is any recognized quota error other than a rate limit. A shorter limit, or a rate limit without a reset time, does not exhaust a member: it waits and retries. An eligible member is Strix-launched, in the room, not exhausted, not waiting for any quota reset, and not stopped after three failed turns.
 
 Picking an exhausted member as Master is refused. The error shows the reset time, or asks for Resume when none is known.
 
@@ -89,8 +89,8 @@ One database transaction does this:
 1. Choose an eligible member. Prefer the `Planning` label, then the lowest member ID.
 2. Make it Master, only if the exhausted member is still Master.
 3. Forward the pending work: user requests, plan reports, and agent questions, both unread and read by the failed turn.
-4. Remove the old Master's wake for that work and expire the permission requests of its failed turn.
-5. Post a room event, send everyone a full briefing, and wake the new Master as after a user action.
+4. Remove the old Master's wake for that work and expire its pending permission requests that belong to no task. An answer about the old Master's own task is not forwarded; the task keeps its requests and moves by T2.
+5. Post a room event and send everyone a full briefing. When work moved, wake the new Master as after a user action.
 
 After a failed turn, the transaction is the one that returns read messages to pending, before the read marks are cleared. A turn that was already running on the new Master does not settle the forwarded rows.
 
@@ -120,11 +120,11 @@ The task stores who worked on it before. Whenever it is dispatched, the assignme
 | T3 | Tasks are cancelled only when no member remains. | Dependents, plan reports. |
 | T5 | A waiting task's answers follow the new assignee. | Unanswered-question handling. |
 
-A [schema migration](../playbooks/agent-guidance.md#change-the-repository-and-update-documentation) adds the no-reset mark, the history of a forwarded request, and a task's former assignees. Existing rows start empty. [`status.rs`](../../crates/hub/src/tasks/status.rs) needs a Hub handoff event, which also clears a pending completion.
+A [schema migration](../playbooks/agent-guidance.md#change-the-repository-and-update-documentation) adds the no-reset mark, the history of a request a failed turn had taken, and a task's former assignee. Existing rows start empty. [`status.rs`](../../crates/hub/src/tasks/status.rs) needs a Hub handoff event, which also clears a pending completion.
 
 ## Cases
 
-Master handoff test names are planned. Removed-member tests are in [`tasks/tests.rs`](../../crates/hub/src/tasks/tests.rs); a row with no test is not covered by one yet.
+Master handoff tests are in [`scheduler/tests/master.rs`](../../crates/hub/src/agents/scheduler/tests/master.rs), except A12. A12 and the removed-member tests are in [`tasks/tests.rs`](../../crates/hub/src/tasks/tests.rs). A row with no test is not covered by one yet.
 
 ### Master handoff
 
@@ -132,13 +132,13 @@ Master handoff test names are planned. Removed-member tests are in [`tasks/tests
 | --- | --- | --- | --- |
 | A1 | Usage limit with a reset time | Role moves. | `master_moves_on_quota` |
 | A2 | Usage limit without a reset time | Role moves. The old Master gets the mark. | `master_moves_on_quota_without_reset` |
-| A3 | No eligible member | Role stays. One room event for each exhausted period. Checked again on the events in Part A. | `master_stays_without_candidate` |
+| A3 | No eligible member | Role stays. One room event for each exhausted period. Checked again on the events in Part A. | `candidate_appears_later` |
 | A4 | Other failure or timeout | No change. | `master_stays_on_other_failure` |
 | A5 | Turn stopped, or the user resumed or restarted during it | No change. | `stopped_turn_does_not_move_master` |
 | A6 | The user picked another Master while the turn ran | The new pick stays, because it is not exhausted. | `user_choice_stays` |
 | A7 | Unread user requests, plan reports, agent questions | Forwarded. The old Master loses the wake. | `new_master_gets_pending_work` |
-| A8 | Messages the failed turn had read, no plan created | Forwarded with a note. | `read_requests_move_with_note` |
-| A9 | Read requests, plan created in any attempt | Not forwarded. The new Master is told about the plan. | `created_plan_is_not_repeated` |
+| A8 | Messages the failed turn had read, no plan created | Forwarded with a note. | `master_moves_on_quota` |
+| A9 | Read requests, plan created in any attempt | Not forwarded. The new Master is told about the plan. | `created_plan_is_not_repeated`, `a_plan_of_an_earlier_attempt_is_not_repeated` |
 | A10 | The new Master is in a turn | It gains the Master tools at once and its prompt changes on the next turn. That turn does not settle the forwarded rows. | `busy_new_master_keeps_requests` |
 | A11 | The new Master fails before reading | The next Master gets the requests with the same note. | `note_survives_second_handoff` |
 | A12 | The Master was executing a task | The role moves first, then the task (T2). | `master_task_and_role_both_move` |
@@ -148,7 +148,7 @@ Master handoff test names are planned. Removed-member tests are in [`tasks/tests
 | A16 | The old Master's quota resets | It stays a member. The new Master keeps the role. | `reset_does_not_return_master` |
 | A17 | A limit that resets within 15 minutes, or a rate limit without a reset time | The role stays. The Master waits and retries. | `short_limit_keeps_master` |
 | A18 | Permission answered after the handoff | The request has expired. The old Master is not woken. | `old_master_permission_is_expired` |
-| A19 | Hub stops during a Master turn or a handoff | The handoff is complete or absent. Startup checks the condition. | `restart_completes_handoff` |
+| A19 | Hub stops during a Master turn or a handoff | The handoff is complete or absent. Startup checks the condition. | — |
 | A20 | Room is closed or deleted | No handoff. | `closed_room_keeps_master` |
 
 ### Tasks of a removed member
@@ -176,7 +176,7 @@ No free turn slot, low memory, and another room writing in the same working tree
 
 | ID | Invariant | Test |
 | --- | --- | --- |
-| I1 | A room with a Strix-launched member has exactly one Master. | `removing_master_moves_role_and_tasks` |
+| I1 | A room with a Strix-launched member has exactly one Master. | `removal_then_quota_handoff` |
 | I2 | The Hub moves the role only away from an exhausted Master. | `user_choice_stays` |
 | I3 | A Hub handoff only picks an eligible member. | `candidate_appears_later` |
 | I4 | After a handoff, exactly one member has a wake for each forwarded message. | `new_master_gets_pending_work` |
@@ -197,6 +197,8 @@ These exist today. They were read from the code, not reproduced.
 
 - A retried task that waits and then moves because of quota does not tell the new assignee to continue earlier work.
 - The reviewer is compared with the current assignee only, so a former assignee can review work it partly wrote.
+- A reset given with a date, for example a weekly limit, may not be read. The member then counts as exhausted for one hour at a time.
+- Antigravity can retry a quota error inside its own process until the turn times out. A timeout does not move the role.
 
 ## Review
 

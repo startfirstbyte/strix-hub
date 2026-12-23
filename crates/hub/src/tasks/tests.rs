@@ -3086,6 +3086,35 @@ fn exhaust_task_quota(h: &Hub, member: i64, task: i64, error: &str) {
         .unwrap();
 }
 
+#[test]
+fn master_task_and_role_both_move() {
+    let h = hub();
+    let (room, master, master_key, worker, _) = setup_room_with_worker(&h, "codex");
+    let mut task = spec(None, "Planning", "Start work", None);
+    task.provider = Some("claude".into());
+    h.create_tasks(&master_key, &[task]).unwrap();
+    h.dispatch_for_test(&room);
+    let turn = begin_assigned_task(&h, master, 1);
+    let limit = Some("Quota exceeded. Resets in 1 hour");
+
+    h.finish_turn_since(master, Instant::now(), false, limit.map(str::to_owned))
+        .unwrap();
+    h.settle_task_turn(master, Instant::now(), false, &turn, None, limit)
+        .unwrap();
+
+    let new_master: i64 = h
+        .conn()
+        .query_row(
+            "SELECT master_member_id FROM rooms WHERE code = ?1",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(new_master, worker);
+    assert_eq!(task_members(&h), vec![worker]);
+    assert_eq!(task_status(&h, 1), "queued");
+}
+
 fn finish_assigned_task(h: &Hub, member: i64, task: i64) {
     let turn = begin_assigned_task(h, member, task);
     h.settle_task_turn(

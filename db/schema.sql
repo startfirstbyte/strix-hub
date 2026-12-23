@@ -53,6 +53,7 @@ CREATE TABLE members (
   git_branch  TEXT,                         -- Git branch in the session worktree, detected by the Hub
   effort      TEXT,                         -- Effort selected when Strix launched the agent
   wake_error  TEXT,                         -- Most recent turn failure for a Strix-launched agent. NULL if the latest turn succeeded.
+  exhausted_until INTEGER,                  -- Usage limit without a reset time: not Master before this
   quota_until INTEGER,                      -- Provider-reported reset in Unix seconds
   UNIQUE (room_id, session_key)
 );
@@ -215,6 +216,12 @@ CREATE TABLE task_stage_history (
   at      INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
 );
 CREATE INDEX idx_task_stage_history_task ON task_stage_history(task_id, id);
+
+-- User requests a failed turn had taken, and the plan it created for them
+CREATE TABLE attempted_requests (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  plan_id    INTEGER REFERENCES plans(id) ON DELETE SET NULL
+);
 
 CREATE TABLE task_deps (
   task_id     INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

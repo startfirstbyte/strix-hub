@@ -6,7 +6,10 @@ use rusqlite::{Connection, params};
 
 use super::WaitReason;
 
-pub(super) fn record_failure(
+/// How long a usage limit without a reported reset keeps a member from being Master.
+const UNKNOWN_LIMIT_SECS: i64 = 60 * 60;
+
+pub(crate) fn record_failure(
     conn: &Connection,
     room_id: i64,
     member_id: i64,
@@ -21,6 +24,17 @@ pub(super) fn record_failure(
         if updated != 0 {
             tracing::info!(target: super::LOG_TARGET, room = room_id, member = member_id,
                 quota_until = reset, "Recorded provider quota reset");
+        }
+    } else if WaitReason::is_usage_limit(error) {
+        let updated = conn.execute(
+            "UPDATE members SET exhausted_until = unixepoch() + ?1
+             WHERE id = ?2
+               AND (exhausted_until IS NULL OR exhausted_until < unixepoch() + ?1)",
+            params![UNKNOWN_LIMIT_SECS, member_id],
+        )?;
+        if updated != 0 {
+            tracing::info!(target: super::LOG_TARGET, room = room_id, member = member_id,
+                "Recorded provider usage limit without a reset time");
         }
     }
     Ok(())
@@ -61,7 +75,8 @@ pub(crate) fn clear_after_recovery(
     member_id: i64,
 ) -> Result<Vec<i64>> {
     let cleared = conn.execute(
-        "UPDATE members SET quota_until = NULL WHERE id = ?1 AND quota_until IS NOT NULL",
+        "UPDATE members SET quota_until = NULL, exhausted_until = NULL
+         WHERE id = ?1 AND (quota_until IS NOT NULL OR exhausted_until IS NOT NULL)",
         [member_id],
     )?;
     let reopened = conn.execute(
