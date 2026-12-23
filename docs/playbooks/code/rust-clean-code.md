@@ -122,13 +122,15 @@ Each rule is a checklist line you can scan before coding and tick before opening
 
 ## Verification
 
-Run checks from the workspace root. Choose the affected package and tests. Use the workspace scope for changes shared by both crates.
+Run checks from the workspace root. Choose the affected package and tests. Use the workspace scope for changes shared by both crates. [Quality Gates](../agent-guidance.md#quality-gates) says when to run the full suite.
 
 ```sh
 cargo fmt --all --check
 cargo clippy -p strix-hub --all-targets -- -D warnings
-cargo test -p strix-hub
+cargo test -p strix-hub --lib tasks::
 ```
+
+The last command runs only the tests under the `tasks` module. Replace `tasks::` with the module or test name that covers your change.
 
 - [CI](../../../.github/workflows/ci.yml) runs the format check, then Clippy with `-D warnings` and the tests for the whole workspace on Ubuntu and Windows. It runs on pull requests and pushes to `main`, with a pinned Rust version. Lint levels live in `[workspace.lints]` in the root `Cargo.toml`.
 - Check new or edited code against `rustfmt` and fix compiler and Clippy warnings in the change. If a lint exception is needed, apply it at the smallest scope and explain the reason.[^rustfmt][^clippy]

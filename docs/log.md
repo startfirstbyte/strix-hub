@@ -2,6 +2,7 @@
 
 ## 2026-12-23
 
+- Change the [quality gates](playbooks/agent-guidance.md#quality-gates): agents run the tests that cover their change, and the full suite runs at the pre-push hook and in CI.
 - Record that the sidebar [saves collapsed project groups and marks pinned and current rooms](design/decisions.md#phòng-vai-quyền), with room and pending permission totals on a collapsed group and an emphasized **New room**.
 - Record that an agent can [ask to add a skill script](domain/permissions.md#skill-scripts) with `hub_skill_script_add`, and which [checks and risks](design/decisions.md#skills-library) apply.
 - Record that stopping a turn also ends [background processes whose parent already exited](architecture/technical-spec.md#6-agents-launched-by-strix-agents), and that the desktop app stops its agents on a stop signal.

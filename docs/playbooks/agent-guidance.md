@@ -75,14 +75,16 @@ Follow [Writing Documentation](workflows/writing-documentation.md) when creating
 
 These gates apply to every provider, because they run as repository scripts and Git hooks rather than provider settings.
 
-- Run `./scripts/check.sh` (or `npm run check`; on Windows use the Git Bash that ships with Git) before you report work as done. It runs the CI gates and [`rules-check`](../../scripts/rules-check.mjs). Add `--changed` to run only the gates for the areas you touched.
+- While developing, run only the tests that cover the code you are changing. Do not run the full suite after each change.
+- Before you report work as done, run `./scripts/check.sh --changed --no-test` (on Windows use the Git Bash that ships with Git) and the tests that cover your change. The script runs [`rules-check`](../../scripts/rules-check.mjs), formatting, lint and type checks for the areas you touched. Name the tests you ran and say that the full suite has not run yet.
+- The full suite for the changed areas runs at the pre-push hook, and CI runs it on the pull request. Run it yourself with `./scripts/check.sh --changed` before you report only when the user asks, or when you cannot tell which tests cover the change. A schema migration or a widely shared helper is a typical case.
 - `npm install` enables the hooks in `.githooks/` through the `prepare` script. The pre-commit hook checks staged lines, `rustfmt` and ESLint. The pre-push hook runs `check.sh --changed`. The post-merge hook syncs an existing CodeGraph index after `main` is pulled. Never bypass them with `--no-verify`.
 - `rules-check` checks only added lines against the playbook rules that Clippy and ESLint do not enforce. Each finding names its rule. Fix errors. Fix warnings unless the rule does not fit the code, then add `// rules-check: allow <rule-id> <reason>` on or above the line.
 
 <a name="kiểm-thử"></a>
 ## Testing
 
-Run checks from the repository root. Choose them by the files and behavior affected. See the [README](../../README.md#desktop-app) for desktop setup and startup.
+Run checks from the repository root. Choose them by the files and behavior affected, as [Quality Gates](#quality-gates) describes. The blocks below list the available commands. See the [README](../../README.md#desktop-app) for desktop setup and startup.
 
 ### Rust
 
