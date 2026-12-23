@@ -185,3 +185,48 @@ test("Full access confirmation handles eligibility loss and preserves keyboard n
     await act(async () => root.unmount());
   }
 });
+
+test("for a new room the menu names the folder and says when Full access starts", async (t) => {
+  const { document } = setupDom(t);
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: PermissionModeMenu } = await server.ssrLoadModule("/src/components/workspace/PermissionModeMenu.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const props = {
+    value: "auto", fullAccessWriters: [{ label: "Claude" }], saving: false, working: false, error: null,
+    newRoomFolder: "/work/shop", onSelect: () => {},
+  };
+  const render = (extra) => act(async () => root.render(createElement(PermissionModeMenu, { ...props, ...extra })));
+  const trigger = () => document.querySelector('[aria-haspopup="menu"]');
+  const confirm = async () => {
+    await act(async () => trigger().click());
+    await act(async () => document.querySelectorAll('[role="menuitemradio"]')[1].click());
+    return document.querySelector(".permission-mode-confirm").textContent;
+  };
+  try {
+    await render();
+    const text = await confirm();
+    assert.match(text, /Writers: ClaudeFolder: \/work\/shop/);
+    assert.match(text, /Starts when the room opens\. Lasts until you revoke it or Strix restarts\./);
+    await act(async () => trigger().click());
+
+    await render({ newRoomFolder: null });
+    assert.doesNotMatch(await confirm(), /Folder:/);
+    await act(async () => trigger().click());
+
+    await render({ value: "full_access" });
+    await act(async () => trigger().click());
+    assert.equal(document.querySelector('[role="status"]').textContent, "Starts for Claude when the room opens.");
+
+    await render({ disabled: true });
+    assert.equal(trigger().getAttribute("aria-disabled"), "true");
+    assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

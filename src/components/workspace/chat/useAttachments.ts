@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { hub, type Attachment, type ProjectFile } from "../../../lib/api";
+import { useFileDrop } from "./useFileDrop";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-interface PendingFileDetails {
+export interface PendingFileDetails {
   localId: string;
   source: { file: File } | { path: string; confirmed: boolean };
   name: string;
@@ -16,6 +17,8 @@ type UploadingFile = PendingFileDetails & { status: "uploading" };
 
 export type PendingFile =
   | UploadingFile
+  /** Waits for a room to exist before it can upload. */
+  | (PendingFileDetails & { status: "waiting" })
   | (PendingFileDetails & { status: "ready"; attachment: Attachment })
   | (PendingFileDetails & { status: "error"; error: string });
 
@@ -27,7 +30,7 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -60,8 +63,40 @@ function normalizePastedName(file: File, index: number): string {
   return index > 0 ? `pasted-${stamp}-${index + 1}.${ext}` : `pasted-${stamp}.${ext}`;
 }
 
-function hasFilesTransfer(e: DragEvent<HTMLDivElement>): boolean {
-  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+/** The files to attach from a paste. Keeps the browser from also inserting them as text. */
+export function filesFromPaste(e: ClipboardEvent<HTMLTextAreaElement>): File[] {
+  const dt = e.clipboardData;
+  if (!dt) return [];
+  const files: File[] = [];
+  if (dt.items) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  if (!files.length && dt.files?.length) {
+    files.push(...Array.from(dt.files));
+  }
+  // The Word/Excel part has both the letter and the image to the letter area: just the letter.
+  const hasText = !!dt.getData("text/plain");
+  const attach = hasText ? files.filter((f) => !isClipboardRender(f)) : files;
+  if (attach.length && !hasText) e.preventDefault();
+  return attach;
+}
+
+/** The chip details of a chosen, dropped or pasted file. Creates a preview URL for an image; the owner revokes it. */
+export function describeFile(file: File, index: number, fromPaste: boolean): PendingFileDetails {
+  const mime = file.type || "application/octet-stream";
+  return {
+    localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${index}`,
+    source: { file },
+    name: fromPaste ? normalizePastedName(file, index) : file.name || "file",
+    mime,
+    bytes: file.size,
+    previewUrl: mime.startsWith("image/") ? URL.createObjectURL(file) : null,
+  };
 }
 
 export function useAttachments({
@@ -76,8 +111,6 @@ export function useAttachments({
   onError: (message: string | null) => void;
 }) {
   const [pending, setPending] = useState<PendingFile[]>([]);
-  const [dragging, setDragging] = useState(false);
-  const dragDepth = useRef(0);
   const pendingRef = useRef<PendingFile[]>([]);
   // Uploaded but not yet sent, keyed by localId. A ref, so cleanup sees an upload before React re-renders.
   const uploadedIds = useRef(new Map<string, number>());
@@ -149,17 +182,7 @@ export function useAttachments({
     }
     onError(null);
     const next: PendingFile[] = files.map((file, idx) => {
-      const name = fromPaste ? normalizePastedName(file, idx) : file.name || "file";
-      const mime = file.type || "application/octet-stream";
-      const previewUrl = mime.startsWith("image/") ? URL.createObjectURL(file) : null;
-      const details: PendingFileDetails = {
-        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`,
-        source: { file },
-        name,
-        mime,
-        bytes: file.size,
-        previewUrl,
-      };
+      const details = describeFile(file, idx, fromPaste);
       return file.size > MAX_ATTACHMENT_BYTES
         ? { ...details, status: "error", error: "Exceeds 25 MB limit" }
         : { ...details, status: "uploading" };
@@ -207,26 +230,8 @@ export function useAttachments({
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const dt = e.clipboardData;
-    if (!dt) return;
-    const files: File[] = [];
-    if (dt.items) {
-      for (const item of Array.from(dt.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) files.push(f);
-        }
-      }
-    }
-    if (!files.length && dt.files?.length) {
-      files.push(...Array.from(dt.files));
-    }
-    // The Word/Excel part has both the letter and the image to the letter area: just the letter.
-    const hasText = !!dt.getData("text/plain");
-    const attach = hasText ? files.filter((f) => !isClipboardRender(f)) : files;
-    if (!attach.length) return;
-    if (!hasText) e.preventDefault();
-    addFiles(attach, true);
+    const files = filesFromPaste(e);
+    if (files.length) addFiles(files, true);
   }
 
   /** Files being sent are no longer "unsent": leaving the room during the send must not delete them. */
@@ -251,32 +256,7 @@ export function useAttachments({
     });
   }
 
-  const dragProps = {
-    onDragEnter(e: DragEvent<HTMLDivElement>) {
-      if (!hasFilesTransfer(e)) return;
-      e.preventDefault();
-      dragDepth.current += 1;
-      setDragging(true);
-    },
-    onDragOver(e: DragEvent<HTMLDivElement>) {
-      if (!hasFilesTransfer(e)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-    },
-    onDragLeave(e: DragEvent<HTMLDivElement>) {
-      if (!hasFilesTransfer(e)) return;
-      dragDepth.current = Math.max(0, dragDepth.current - 1);
-      if (dragDepth.current === 0) setDragging(false);
-    },
-    onDrop(e: DragEvent<HTMLDivElement>) {
-      if (!hasFilesTransfer(e)) return;
-      e.preventDefault();
-      dragDepth.current = 0;
-      setDragging(false);
-      const dropped = Array.from(e.dataTransfer.files ?? []);
-      if (dropped.length) addFiles(dropped);
-    },
-  };
+  const { dragging, dragProps } = useFileDrop(addFiles);
 
   const readyFiles = pending.filter((file): file is ReadyFile => file.status === "ready");
   const hasUploading = pending.some((p) => p.status === "uploading");

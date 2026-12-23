@@ -1185,3 +1185,54 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
   padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--viewer-line);
   font-size: var(--fs-xs); color: var(--viewer-muted);
 }
+
+/* --- New room setup (New room v2) --- */
+.setup-box { padding: var(--sp-3); }
+.setup-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setup-box textarea { min-height: 72px; padding: var(--sp-1); }
+.setup-box textarea::placeholder { color: var(--muted); opacity: 1; }
+.setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
+.setup-item { position: relative; min-width: 0; flex: 0 1 auto; }
+.setup-actions { display: inline-flex; align-items: center; gap: var(--sp-1); margin-inline-start: auto; }
+.setup-actions .pri { padding-inline: 14px; }
+.setup-shell { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+.setup-page { flex: 1; min-height: 0; display: flex; }
+.setup-chip { min-height: 40px; max-width: 232px; font-size: var(--fs-sm); }
+.setup-chip[data-mode="full_access"] { background: var(--warn-bg); color: var(--warn); }
+.setup-chip[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); color: var(--err); }
+.setup-sub { color: var(--muted); }
+.setup-stack { padding: 0; margin-inline-end: 4px; }
+.setup-stack .prov-stack-item:last-child { margin-right: 0; }
+.setup-menu { top: auto; bottom: calc(100% + var(--sp-2)); }
+.setup-menu .field.sm { margin-bottom: var(--sp-1); font-size: var(--fs-sm); }
+.setup-menu .prov-line > svg { color: var(--accent); }
+.setup-hr { margin: var(--sp-1) 0; }
+.prov-line-sub.is-wrap { white-space: normal; overflow-wrap: anywhere; }
+.setup-agent { display: flex; align-items: center; gap: var(--sp-1); }
+.setup-agent .prov-line { flex: 1; min-width: 0; }
+.setup-agent .btn-sm { flex: none; white-space: nowrap; }
+.setup-check { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--muted); border-radius: var(--r-sm); color: var(--on-accent); }
+[aria-checked="true"] > .setup-check { background: var(--accent); border-color: var(--accent); }
+.c-accent { color: var(--accent); display: inline-flex; }
+.setup-foot { padding: var(--sp-2); color: var(--muted); font-size: var(--fs-xs); line-height: 1.45; }
+.setup-group { display: flex; flex-direction: column; gap: var(--sp-2); }
+.setup-box.is-raised { background: var(--sunk); }
+.composer-attach { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--ink-2); cursor: pointer; }
+.setup-box .composer-attach:hover { background: var(--line); color: var(--ink); }
+.setup-context { padding-inline: var(--sp-1); }
+.setup-hint { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1) var(--sp-4); color: var(--muted); font-size: var(--fs-sm); }
+.setup-hint kbd { font-family: var(--font-mono); font-size: var(--fs-xs); }
+.setup-access-note { color: var(--ink-2); font-size: var(--fs-sm); }
+.setup-notice-text { color: var(--ink-2); }
+.composer-big .field-error { font-size: var(--fs-sm); }
+.setup-files { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.setup-file { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 260px; padding: var(--sp-1); border-radius: var(--r); background: var(--sunk); font-size: var(--fs-sm); }
+.setup-thumb { width: 32px; height: 32px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); }
+.room-preview .permission-mode-menu.align-left { right: auto; left: 0; bottom: calc(100% + var(--sp-2)); }
+.room-preview .permission-mode-option[aria-checked="true"] { color: var(--ink-2); }
+.permission-mode-confirm { display: grid; gap: var(--sp-2); padding: 4px 6px 6px; font-size: var(--fs-xs); color: var(--muted); }
+.permission-mode-confirm .permission-mode-title { padding: 0; }
+.permission-mode-target { color: var(--ink-2); overflow-wrap: anywhere; }
+.permission-mode-target strong { color: var(--ink); }
+.permission-mode-note { line-height: 1.45; }
+.permission-mode-actions { display: flex; justify-content: flex-end; gap: 6px; }
