@@ -139,17 +139,7 @@ fn record(queue: &OwnedFd, root: libc::pid_t) -> BTreeSet<libc::pid_t> {
 
 /// Record the children of `parent` and theirs, and watch each for more.
 fn add_children(queue: &OwnedFd, parent: libc::pid_t, seen: &mut BTreeSet<libc::pid_t>) {
-    let mut children: [libc::pid_t; 256] = [0; 256];
-    // The unit of the result differs between macOS releases, so every filled entry is read.
-    // SAFETY: The kernel writes at most the given number of bytes.
-    unsafe {
-        libc::proc_listchildpids(
-            parent,
-            children.as_mut_ptr().cast(),
-            std::mem::size_of_val(&children) as libc::c_int,
-        )
-    };
-    for pid in children.into_iter().filter(|&pid| pid > 0) {
+    for pid in children_of(parent) {
         if !seen.insert(pid) {
             continue;
         }
@@ -159,6 +149,33 @@ fn add_children(queue: &OwnedFd, parent: libc::pid_t, seen: &mut BTreeSet<libc::
         }
         add_children(queue, pid, seen);
     }
+}
+
+fn children_of(parent: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut children: Vec<libc::pid_t> = vec![0; 256];
+    loop {
+        // SAFETY: The kernel writes at most the given number of bytes.
+        let result = unsafe {
+            libc::proc_listchildpids(
+                parent,
+                children.as_mut_ptr().cast(),
+                std::mem::size_of_val(children.as_slice()) as libc::c_int,
+            )
+        };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            tracing::debug!(%error, parent, "Could not list the children of a process of a turn");
+            return Vec::new();
+        }
+        // The unit of the result differs between macOS releases, so a filled last entry tells
+        // that the list may be cut.
+        if children.last() == Some(&0) {
+            break;
+        }
+        children.resize(children.len() * 2, 0);
+    }
+    children.retain(|&pid| pid > 0);
+    children
 }
 
 /// Whether the process or the group it leads still exists.

@@ -158,20 +158,23 @@ impl Drop for ProcessGroup {
         // SAFETY: Signal 0 only checks whether the process exists.
         let running = unsafe { libc::kill(self.leader, 0) } == 0;
         // List them first: descendants of a dead parent can no longer be found.
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut below = if running {
+        let below = if running {
             descendants(self.leader)
         } else {
             Vec::new()
         };
         #[cfg(target_os = "macos")]
-        if let Some(watch) = self.watch.take() {
-            let recorded = watch.finish();
-            // A command that exited by itself ends only its own group.
-            if running {
-                below.extend(recorded);
+        let below = {
+            let mut below = below;
+            if let Some(watch) = self.watch.take() {
+                let recorded = watch.finish();
+                // A command that exited by itself ends only its own group.
+                if running {
+                    below.extend(recorded);
+                }
             }
-        }
+            below
+        };
         // SAFETY: A negative PID addresses the process group created for this command.
         unsafe { libc::kill(-self.leader, libc::SIGKILL) };
         for pid in below {
