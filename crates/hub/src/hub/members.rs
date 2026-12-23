@@ -280,6 +280,13 @@ fn pending_user_requests(conn: &Connection, member_id: i64) -> Result<Vec<i64>> 
 
 fn remove_inner(conn: &Connection, m: &Member) -> Result<RemovalOutcome> {
     let pending_user_msgs = pending_user_requests(conn, m.id)?;
+    // Removal ends the running turn, so report what it read and left unanswered. Those requests
+    // are not forwarded: the turn can have done part of the work already.
+    crate::agents::report_unanswered_requests(conn, Some(m.id), " left the room before replying.")?;
+    conn.execute(
+        "UPDATE inbox SET turn_read_mark = NULL WHERE member_id = ?1 AND turn_read_mark IS NOT NULL",
+        [m.id],
+    )?;
     conn.execute(
         "UPDATE members SET status = 'removed' WHERE id = ?1",
         [m.id],
