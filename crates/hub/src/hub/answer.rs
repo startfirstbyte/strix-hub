@@ -8,7 +8,7 @@
 use super::digest::room_decisions;
 use super::turns::cap_reply;
 use super::*;
-use crate::agents::{AnswerJob, Provider};
+use crate::agents::{AnswerJob, Provider, agy_project_starts_programs};
 use anyhow::{Context, bail, ensure};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -19,9 +19,11 @@ const MAX_ANSWER_RUNS: usize = 3;
 pub(crate) const ANSWERED_MARKER: &str = "STRIX_ANSWERED";
 /// The most recent messages a run sees, within [`CONTEXT_MESSAGE_BUDGET`].
 const CONTEXT_MESSAGES: i64 = 40;
-const CONTEXT_MESSAGE_BUDGET: usize = 4_000;
 const CONTEXT_MESSAGE_TOKENS: usize = 400;
-const CONTEXT_TASK_TOKENS: usize = 1_500;
+/// The token budgets of the recent messages and the tasks. agy takes its prompt on the command
+/// line, so it gets less.
+const CONTEXT_BUDGETS: (usize, usize) = (4_000, 1_500);
+const AGY_CONTEXT_BUDGETS: (usize, usize) = (2_000, 800);
 /// How much of a task title, tool call or approval request a run sees.
 const CONTEXT_DETAIL_CHARS: usize = 120;
 
@@ -38,8 +40,9 @@ pub(crate) enum SendNowBlock {
     Replied,
     /// It waits neither for the writer lock nor for the member's own turn.
     NotWaiting,
-    /// A running turn's saved allow rules may beat an Antigravity run's deny list.
-    Antigravity,
+    /// agy starts the project's own MCP servers, hooks and plugins whenever it starts, outside
+    /// its deny list.
+    ProjectStartsPrograms,
     /// A task waits for the user, so the message is that task's answer.
     TaskWaits,
 }
@@ -49,6 +52,7 @@ pub(crate) enum SendNowBlock {
 pub(crate) fn send_now_block(
     reason: &str,
     app: &str,
+    folder: Option<&str>,
     task_waits: bool,
     replied: bool,
 ) -> Option<SendNowBlock> {
@@ -56,8 +60,10 @@ pub(crate) fn send_now_block(
         Some(SendNowBlock::Replied)
     } else if !matches!(reason, "busy" | "working") {
         Some(SendNowBlock::NotWaiting)
-    } else if Provider::from_stored_app(app) == Provider::Antigravity {
-        Some(SendNowBlock::Antigravity)
+    } else if Provider::from_stored_app(app) == Provider::Antigravity
+        && folder.is_none_or(|folder| agy_project_starts_programs(folder.as_ref()))
+    {
+        Some(SendNowBlock::ProjectStartsPrograms)
     } else if task_waits {
         Some(SendNowBlock::TaskWaits)
     } else {
@@ -254,10 +260,17 @@ work ends, and do not add that line.\n",
             out.push('\n');
             out.push_str(&decisions.fresh_section());
         }
-        out.push_str(&digest_tasks(conn, member.room_id, CONTEXT_TASK_TOKENS)?);
+        let (message_budget, task_budget) =
+            if Provider::from_stored_app(&member.app) == Provider::Antigravity {
+                AGY_CONTEXT_BUDGETS
+            } else {
+                CONTEXT_BUDGETS
+            };
+        out.push_str(&digest_tasks(conn, member.room_id, task_budget)?);
         self.append_running_turns(conn, member, &mut out)?;
         let folders = work_folders(conn, member.id)?;
-        append_recent_messages(conn, member.room_id, message_id, &folders, &mut out)?;
+        let recent = recent_messages(conn, member.room_id, message_id, &folders, message_budget)?;
+        out.push_str(&recent);
 
         let mut asked = load_messages(conn, member.room_id, message_id - 1, message_id, None, 1)?;
         localize_attachments(&mut asked, &folders);
@@ -291,9 +304,10 @@ work ends, and do not add that line.\n",
                 "Send now is available only while {} is busy or waiting for another agent",
                 member.label
             ),
-            Some(SendNowBlock::Antigravity) => {
-                bail!("Send now is not available for Antigravity yet")
-            }
+            Some(SendNowBlock::ProjectStartsPrograms) => bail!(
+                "Send now is not available for {} here: the project's .agents folder starts programs of its own",
+                member.label
+            ),
             Some(SendNowBlock::TaskWaits) => bail!(
                 "A task of {} is waiting for your answer, so this message goes to the task",
                 member.label
@@ -446,13 +460,13 @@ fn detail(text: &str) -> String {
 }
 
 /// The newest messages that fit, oldest first, without the one to answer.
-fn append_recent_messages(
+fn recent_messages(
     conn: &Connection,
     room_id: i64,
     asked: i64,
     folders: &Option<(PathBuf, PathBuf)>,
-    out: &mut String,
-) -> Result<()> {
+    budget: usize,
+) -> Result<String> {
     let after: i64 = conn
         .query_row(
             "SELECT id FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2",
@@ -472,16 +486,16 @@ fn append_recent_messages(
             message.id,
         );
         used += text::estimate_tokens(&line);
-        if used > CONTEXT_MESSAGE_BUDGET {
+        if used > budget {
             break;
         }
         lines.push(line);
     }
-    if !lines.is_empty() {
-        lines.reverse();
-        out.push_str(&format!("\n## Recent messages\n{}\n", lines.join("\n")));
+    if lines.is_empty() {
+        return Ok(String::new());
     }
-    Ok(())
+    lines.reverse();
+    Ok(format!("\n## Recent messages\n{}\n", lines.join("\n")))
 }
 
 #[cfg(test)]

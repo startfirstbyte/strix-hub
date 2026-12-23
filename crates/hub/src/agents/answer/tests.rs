@@ -85,6 +85,14 @@ fn antigravity_answers_without_write_tools_or_strix() {
     }
     assert!(!args.iter().any(|a| a == "--conversation"), "{args:?}");
     assert!(providers::answer_input(&job).is_empty());
+
+    // A project that starts programs of its own gets no run.
+    let hooks = dir.path().join(".agents");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("hooks.json"), "{}").unwrap();
+    let engine = engine(dir.path(), dir.path().join("codex"));
+    let error = providers::answer_command(&job, &engine).unwrap_err();
+    assert!(error.to_string().contains("programs of its own"), "{error}");
 }
 
 #[tokio::test]

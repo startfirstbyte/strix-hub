@@ -10,7 +10,7 @@ status: draft
 
 A queued message gets a **Send now** button. It starts an **answer run**: a second, read-only provider process for the same member. It replies, or says that the work has to wait. It runs while the member waits for the writer lock and while the member's own turn is running.
 
-Facts come from `main` at `e4ac83ce`. "Yes" under Verified means read in the source. Steps 1 to 4 of the [Implementation Order](#implementation-order) are implemented for Claude and Codex. Shipped behavior is in [Answer Runs](../domain/agent-execution.md#answer-runs).
+Facts come from `main` at `e4ac83ce`. "Yes" under Verified means read in the source. Steps 1 to 4 of the [Implementation Order](#implementation-order) are implemented. Shipped behavior is in [Answer Runs](../domain/agent-execution.md#answer-runs).
 
 ## Request
 
@@ -63,7 +63,7 @@ Each queued message has **Send now** when its member waits for the writer lock o
 - once a run has replied to the message, which then reads **Replied, runs later**;
 - for quota, retry, and stopped waits;
 - while the member has a task waiting on the user, because the message is that task's answer;
-- for an Antigravity member, until a live test shows that its deny list beats a saved allow rule.
+- for an Antigravity member whose project starts programs of its own, because agy starts them whenever it starts.
 
 The Hub refuses a press when the message is no longer queued, the member already has a run, or three runs are active. Runs have their own list and limit. They are never in `RunningTurns` and take no turn slot.
 
@@ -72,7 +72,7 @@ The Hub refuses a press when the message is no longer queued, the member already
 - A small runner of its own builds the command and starts it. It does not use `agent_job`, the turn runner, or the Codex adapter.
 - It has the restricted read profile in every permission mode, no permission rules, and never Full access.
 - It starts a new provider session and saves nothing about it.
-- **Claude:** the tools `Read`, `Grep`, and `Glob`, with no MCP server and no permission prompt tool. **Codex:** `codex exec` in a read-only sandbox that never asks, with no Strix server, so it needs its own path (C8). It loads neither the user's config, which can add MCP servers, nor their execpolicy rules. **Antigravity:** the read deny list plus `mcp(strix/*)`.
+- **Claude:** the tools `Read`, `Grep`, and `Glob`, with no MCP server and no permission prompt tool. **Codex:** `codex exec` in a read-only sandbox that never asks, with no Strix server, so it needs its own path (C8). It loads neither the user's config, which can add MCP servers, nor their execpolicy rules. **Antigravity:** the read deny list plus `mcp(strix/*)`, and a smaller context, because it takes the prompt on the command line.
 - The Hub writes the context into the prompt: room decisions, recent messages including this member's replies, open tasks with their states, and the queued message. It also says which agents of the project are running a turn: for a teammate in the room, the messages it started for, its task, current tool and pending approval, and for another room only that it runs and whether it waits for the user. Building the context marks nothing as read and takes no key or access from a running turn.
 - Stop, Restart, Resume, member removal, room deletion, and Hub shutdown cancel it. A project folder cannot be moved while it runs.
 
@@ -96,6 +96,7 @@ The Hub refuses a press when the message is no longer queued, the member already
 The request asks why agents do not lock only the files they will edit. An answer run needs no lock, because it writes nothing. For letting two writers run together, per-file locks do not hold today:
 
 - The Hub does not see an edit before it happens (C13). Claude could be made to ask for every edit. Codex and Antigravity could not without changing how they run.
+- An Antigravity run starts the MCP servers of the user's global configuration, as every turn does. A project's own programs are recognized by file name, so another way of declaring them would pass.
 - A shell command, such as a formatter, an install, or a Git command, writes files that no one names in advance.
 - Both agents share one Git index and branch, so one commit can take the other's changes.
 - Builds and tests read the other agent's half-made files.
@@ -135,7 +136,7 @@ Turns, restarts, Master handoff, and member removal keep writing `inbox` as they
 | K4 | Press again, or a fourth run | Run active | Refused. | `answer_runs_are_limited` |
 | K5 | The running turn reads the message | Run active | The turn handles it. The run delivers nothing. Both may reply. | `a_taken_message_is_not_delivered_again` |
 | K6 | Lock becomes free | Run active | The write turn starts without waiting. | `a_run_does_not_delay_the_turn` |
-| K7 | Message waits | Quota, retry, stopped, a task waiting on the user, or an Antigravity member | No button. | `send_now_is_offered_only_when_safe` |
+| K7 | Message waits | Quota, retry, stopped, a task waiting on the user, or an Antigravity project with programs of its own | No button. | `send_now_is_offered_only_when_safe` |
 | K8 | Run fails, times out, or hits a limit | | An event. The message stays queued. No quota, retry, or Master change. | `a_failed_run_changes_no_member_state` |
 | K9 | Stop, Restart, Resume, member removed, room deleted, shutdown | Run active or about to commit | Cancelled. No reply, nothing delivered. | `a_cancelled_run_commits_nothing` |
 | K10 | Hub restarts | Run active | The message stays queued. | The list is in memory only |
@@ -177,7 +178,7 @@ Label changes, permission answers and expiry, Cancel, Mark done, Retry, permissi
 ## Implementation Order
 
 1. The runner, the context builder, the run list, and the commit, with no way to start a run.
-2. A live test per provider that a run cannot write. It plants what a running turn or the project could leave behind, such as saved allow rules, a hook and MCP servers, instead of running a turn beside it. Claude and Codex passed on 2026-12-23. Codex first could not read either, until the run took the user's Windows sandbox setting. Antigravity is not tested.
+2. A live test per provider that a run cannot write. It plants what a running turn or the project could leave behind, such as saved allow rules, a hook and MCP servers, instead of running a turn beside it. Claude and Codex passed on 2026-12-23. Codex first could not read either, until the run took the user's Windows sandbox setting. Antigravity (agy 1.6.3, tested 2026-12-24) did not pass. With `write_file(*)` and command allow rules in the global settings, its deny list still refused every write. But it started an MCP server from the project's `.agents/mcp_config.json` with no tool used, and that server wrote a file. So **Send now** is offered for Antigravity only in a project without programs of its own.
 3. The route, the button, and the timeline.
 4. Move shipped rules to [Agent Execution](../domain/agent-execution.md) and record the decision in [Design Decisions](decisions.md).
 
@@ -185,7 +186,7 @@ This does not depend on the [Room Worktree Proposal](room-worktree-proposal.md).
 
 ## Open Questions
 
-The requester answered Q1 to Q5 on 2026-12-23. Q5 came from the review, and Q6 from trying the button on 2026-12-24.
+The requester answered Q1 to Q5 on 2026-12-23. Q5 came from the review, Q6 from trying the button on 2026-12-24, and Q7 from the Antigravity test that day.
 
 | Question | Recommendation | Decides | Answer |
 | --- | --- | --- | --- |
@@ -195,6 +196,7 @@ The requester answered Q1 to Q5 on 2026-12-23. Q5 came from the review, and Q6 f
 | Q4. Does it apply when a task of the room is waiting too? | Yes. | Requester | Accepted |
 | Q5. Is **Send now** hidden for Antigravity until a live test passes? | Yes. A running turn writes allow rules into the global settings, and it is unknown whether the run's deny list beats them. | Requester | Accepted. Hide it until the test passes. |
 | Q6. After a reply that keeps the message queued, is the button still offered, and does a run know what the agents are doing? | Hide the button, and tell the run. Three presses gave three replies, and "what are you doing?" got a guess. | Requester | Accepted |
+| Q7. Antigravity refused every write but started a project's MCP server. Is **Send now** offered for it? | Yes, except in a project that starts programs of its own. | Requester | Accepted on 2026-12-24 |
 
 ## Review
 

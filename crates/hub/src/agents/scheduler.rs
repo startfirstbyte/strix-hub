@@ -291,7 +291,8 @@ impl Hub {
                     EXISTS(SELECT 1 FROM tasks t WHERE t.member_id = m.id
                            AND t.status = 'running' AND t.waiting_on = 'user'),
                     EXISTS(SELECT 1 FROM messages a WHERE a.reply_to_id = msg.id
-                           AND a.member_id = m.id AND a.from_answer_run = 1)
+                           AND a.member_id = m.id AND a.from_answer_run = 1),
+                    m.folder
              FROM members m JOIN rooms r ON r.id = m.room_id
              JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
              WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
@@ -310,12 +311,23 @@ impl Hub {
                 r.get::<_, String>(6)?,
                 r.get::<_, bool>(7)?,
                 r.get::<_, bool>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (member_id, label, message_id, body, working, quota, app, task_waits, replied) =
-                row?;
+            let (
+                member_id,
+                label,
+                message_id,
+                body,
+                working,
+                quota,
+                app,
+                task_waits,
+                replied,
+                folder,
+            ) = row?;
             let reason = if quota {
                 "quota"
             } else if retry.get(&member_id) == Some(&RETRY_STOPPED) {
@@ -337,7 +349,7 @@ impl Hub {
                 .chars()
                 .take(120)
                 .collect();
-            let block = send_now_block(reason, &app, task_waits, replied);
+            let block = send_now_block(reason, &app, folder.as_deref(), task_waits, replied);
             let run = answering.get(&member_id);
             out.push(QueuedRequest {
                 member_id,

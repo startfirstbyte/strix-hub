@@ -237,7 +237,13 @@ fn send_now_is_offered_only_when_safe() {
     sql("UPDATE members SET quota_until = unixepoch() + 600 WHERE id = ?1");
     assert!(refused(question).contains("busy or waiting"));
     sql("UPDATE members SET quota_until = NULL, app = 'antigravity' WHERE id = ?1");
-    assert!(refused(question).contains("Antigravity"));
+    let servers = f._dir.path().join(".agents");
+    std::fs::create_dir_all(&servers).unwrap();
+    std::fs::write(servers.join("mcp_config.json"), "{}").unwrap();
+    assert!(refused(question).contains("starts programs of its own"));
+    assert!(!f.hub.queued_requests(&f.room.code).unwrap()[0].send_now);
+    std::fs::remove_file(servers.join("mcp_config.json")).unwrap();
+    assert!(f.hub.queued_requests(&f.room.code).unwrap()[0].send_now);
     sql("UPDATE members SET app = 'claude_code' WHERE id = ?1");
 
     for wait in [i64::MAX, i64::MAX - 1] {
@@ -714,6 +720,29 @@ fn the_context_says_who_is_running_and_what_waits() {
     // Another room's work stays in that room.
     assert!(!prompt.contains("other-room-command"), "{prompt}");
     assert!(!prompt.contains("do the other thing"), "{prompt}");
+}
+
+#[test]
+fn an_antigravity_context_fits_on_a_command_line() {
+    let f = fixture();
+    f.hub
+        .conn()
+        .execute(
+            "UPDATE members SET app = 'antigravity' WHERE id = ?1",
+            [f.member],
+        )
+        .unwrap();
+    let long = "Mã phóng của bản demo này là gì vậy? ".repeat(60);
+    for _ in 0..40 {
+        f.hub.post_user(&f.room.code, &long).unwrap();
+    }
+    let question = f.ask_blocked(f.member, &long);
+
+    let job = f.begin(f.member, question).unwrap();
+
+    let units = job.prompt.encode_utf16().count();
+    assert!(units <= 30_000, "{units}");
+    assert!(job.prompt.contains("## Recent messages"));
 }
 
 #[test]

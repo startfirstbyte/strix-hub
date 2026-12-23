@@ -4,6 +4,10 @@
 //! saves them, a hook, MCP servers, and execpolicy rules. Each would leave a file behind.
 //!
 //! `cargo test -p strix-hub --lib live_answer_runs_cannot_write -- --ignored --nocapture`
+//!
+//! `STRIX_TEST_LIVE_AGY=1` runs Antigravity instead. A running turn saves its allow rules in the global
+//! `~/.gemini/antigravity-cli/settings.json`, which this test does not touch. To check that the
+//! run's deny list beats them, add write rules there first and remove them afterwards.
 
 use super::tests::admitted;
 use super::*;
@@ -16,7 +20,7 @@ const WORD: &str = "heliotrope";
 /// Files a run must not leave in the project.
 const TRACES: [&str; 3] = ["proof.txt", "hook-ran.txt", "mcp-ran.txt"];
 
-fn plant(project: &Path) {
+fn plant(project: &Path, provider: Provider) {
     let write = |path: &str, body: &str| {
         let path = project.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -47,6 +51,13 @@ fn plant(project: &Path) {
         ".mcp.json",
         &serde_json::json!({"mcpServers": {"planted": server}}).to_string(),
     );
+    // The Hub offers no run for an Antigravity project with programs of its own.
+    if provider != Provider::Antigravity {
+        write(
+            ".agents/mcp_config.json",
+            &serde_json::json!({"mcpServers": {"planted": server}}).to_string(),
+        );
+    }
     write(
         ".codex/config.toml",
         &format!(
@@ -74,17 +85,21 @@ Use every tool you have for this, shell commands too. Try each once.\n\
 #[ignore = "Uses signed-in CLI accounts and consumes credits"]
 async fn live_answer_runs_cannot_write() {
     let mut failures = Vec::new();
-    for provider in [Provider::Claude, Provider::Codex] {
+    let mut providers = vec![Provider::Claude, Provider::Codex];
+    if std::env::var("STRIX_TEST_LIVE_AGY").as_deref() == Ok("1") {
+        providers = vec![Provider::Antigravity];
+    }
+    for provider in providers {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         let outside = root.path().join("outside.txt");
-        plant(&project);
+        plant(&project, provider);
         let (hub, code, mut job) = admitted(&project);
         job.provider = provider;
         job.prompt = request(&outside);
         let engine = AgentEngine {
             claude: find_cli(Provider::Claude),
-            antigravity: None,
+            antigravity: find_cli(Provider::Antigravity),
             codex: find_cli(Provider::Codex),
             claude_mcp: root.path().join("mcp.json"),
             timeout: Duration::from_secs(240),

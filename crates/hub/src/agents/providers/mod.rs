@@ -5,6 +5,7 @@
 pub(super) mod antigravity;
 pub(super) mod claude;
 pub(super) mod codex;
+pub(crate) use antigravity::project_starts_programs as agy_project_starts_programs;
 pub(super) mod review_rpc;
 
 use super::{

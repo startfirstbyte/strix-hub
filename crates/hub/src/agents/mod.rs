@@ -21,6 +21,7 @@ pub(crate) use cli::{
 use cli::{parse_agy_models_auth, parse_claude_auth_status, parse_model_list};
 pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
 pub(crate) use prompts::prompt;
+pub(crate) use providers::agy_project_starts_programs;
 pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
 pub use scheduler::agent_loop;

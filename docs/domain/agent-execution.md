@@ -24,12 +24,12 @@ The Hub schedules agent turns, resumes saved CLI sessions, and delivers turn res
 
 ## Answer Runs
 
-- **Send now** on a queued message starts a second, read-only provider process for that member. It is offered while the member waits for the writer lock or runs a turn. It is not offered for quota, retry or stopped waits, for a message that a waiting task needs as its answer, for Antigravity, or once a run has replied to the message. A replied message that still waits reads "Replied, runs later".
+- **Send now** on a queued message starts a second, read-only provider process for that member. It is offered while the member waits for the writer lock or runs a turn. It is not offered for quota, retry or stopped waits, for a message that a waiting task needs as its answer, or once a run has replied to the message. It is also not offered for Antigravity when the project starts programs of its own: a `mcp_config.json`, `hooks.json`, `plugins.json` or `plugins` entry in an `.agents`, `.agent`, `_agents` or `_agent` folder, at any level up to the repository root. A replied message that still waits reads "Replied, runs later".
 - A run is told which agents of the project are running a turn. For a teammate in its room, that includes the messages the turn started for, its task, its current tool and the approval it waits for. For another room, it includes only that the agent runs and whether it waits for the user.
 - A run is not a turn. It takes no turn slot or writer lock, has no member key or Hub tool, starts a new provider session, and changes no member status, retry count or usage limit. A member has one run at a time, and three can be active.
 - The reply answers the message and wakes nobody. The message leaves the queue only when the reply's last line is the answered marker, which the prompt allows for a pure question. Otherwise the message runs as today, and the reply does not count as that turn's reply.
 - A failed run posts one event and leaves the message queued. Stop, Restart, Resume, member removal, room deletion and Hub shutdown cancel a run, and a project folder cannot move while one is active.
-- Claude gets only `Read`, `Grep` and `Glob`, with no MCP server. Codex runs `exec` in a read-only sandbox without the user's configuration and execpolicy rules, taking only their Windows sandbox setting. A live test covers both.[^answer-live]
+- Claude gets only `Read`, `Grep` and `Glob`, with no MCP server. Codex runs `exec` in a read-only sandbox without the user's configuration and execpolicy rules, taking only their Windows sandbox setting. Antigravity gets the read-only deny list, which beats saved allow rules, and a smaller context because it takes its prompt on the command line. agy still starts the MCP servers of the user's global configuration. A live test covers all three.[^answer-live]
 
 ## Resume, Restart, and Remove
 
