@@ -1,0 +1,3 @@
+ALTER TABLE rooms ADD COLUMN folder TEXT;
+ALTER TABLE rooms ADD COLUMN worktree TEXT;
+ALTER TABLE rooms ADD COLUMN worktree_start TEXT;

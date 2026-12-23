@@ -350,8 +350,9 @@ fn replace_large_session(
     Ok(())
 }
 
-/// Point the project's Strix agents at its new folder. Agents in a separate worktree keep their
-/// folder. A Claude session is stored per working directory, so every moved agent starts a new
+/// Point the project's Strix agents at its new folder. Agents in a separate worktree, and every
+/// agent of a room with a work folder of its own, keep theirs. A Claude session is stored per
+/// working directory, so every moved agent starts a new
 /// CLI session; it keeps its handoff, and the full briefing tells it where it is now.
 pub(crate) fn move_project_agents(
     conn: &rusqlite::Connection,
@@ -362,7 +363,8 @@ pub(crate) fn move_project_agents(
     let moved: Vec<(i64, String)> = conn
         .prepare(
             "SELECT m.id, m.app FROM members m JOIN rooms r ON r.id = m.room_id
-             WHERE r.project_id = ?1 AND m.folder = ?2 AND m.launched_by_hub = 1",
+             WHERE r.project_id = ?1 AND r.folder IS NULL AND m.folder = ?2
+               AND m.launched_by_hub = 1",
         )?
         .query_map(params![project_id, old], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;

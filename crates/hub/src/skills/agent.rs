@@ -401,7 +401,7 @@ impl Hub {
 
     /// The canonical project folder of a room. `consequence` ends the error for a room without one.
     pub(super) fn project_root(&self, room: i64, consequence: &str) -> Result<PathBuf> {
-        let Some(folder) = self.project_folder(room)? else {
+        let Some(folder) = self.room_folder(room)? else {
             anyhow::bail!("The room has no project folder, so {consequence}.");
         };
         folder

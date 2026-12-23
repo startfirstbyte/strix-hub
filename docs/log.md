@@ -2,7 +2,7 @@
 
 ## 2026-12-23
 
-- Add the draft [Room Worktree Proposal](design/room-worktree-proposal.md) for rooms of one project that write at the same time. It is not implemented.
+- Add the draft [Room Worktree Proposal](design/room-worktree-proposal.md) for rooms of one project that write at the same time. Only its first step is in the code: a room can store its own work folder, and the Hub reads and writes there (schema v49). No room can create a worktree yet.
 - Removing a member now [moves its open tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks) to another member (schema v47).
 - The Hub now [moves the Master role](domain/rooms-and-chat.md#membership-and-the-master) when the Master reaches a usage limit (schema v48).
 - Add the [Writing Specs](playbooks/workflows/writing-specs.md) playbook for changes to states, locks, task handoff, permissions, and recovery. The [agent guide](playbooks/agent-guidance.md#plan-a-change) now applies it when planning or starting a task.

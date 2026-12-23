@@ -25,7 +25,11 @@ CREATE TABLE rooms (
   master_member_id INTEGER,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
   -- NULL keeps a room's legacy settings. Full access is never stored.
-  permission_mode TEXT CHECK (permission_mode IN ('auto'))
+  permission_mode TEXT CHECK (permission_mode IN ('auto')),
+  -- The next three are NULL for a room without a Git worktree.
+  folder      TEXT,                         -- The room's work folder, in place of the project folder
+  worktree    TEXT,                         -- Root of the room's worktree
+  worktree_start TEXT                       -- Commit the worktree branch started from
 );
 CREATE INDEX idx_rooms_recent ON rooms(last_opened_at DESC);
 CREATE INDEX idx_rooms_project ON rooms(project_id, status);

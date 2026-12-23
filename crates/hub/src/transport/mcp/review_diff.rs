@@ -39,7 +39,7 @@ pub(super) async fn run(hub: &Arc<Hub>, request: Request) -> Result<String> {
                 .cloned()
                 .context("Turn ended")?;
             let folder = h
-                .project_folder(member.room_id)?
+                .room_folder(member.room_id)?
                 .context("The room has no project folder")?;
             Ok((member, cancel, folder))
         })
@@ -398,6 +398,75 @@ mod tests {
         assert!(run(&["status", "--porcelain"]).contains("?? added.txt"));
         assert!(git_diff(folder, Some("--help")).await.is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "second version\n");
+    }
+
+    #[tokio::test]
+    async fn reads_the_working_tree_of_a_worktree_room() {
+        let project = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let git = git::find_program("git").unwrap();
+        for folder in [project.path(), work.path()] {
+            let run = |args: &[&str]| {
+                let status = std::process::Command::new(&git)
+                    .args(args)
+                    .current_dir(folder)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git {args:?}");
+            };
+            run(&["init", "-q"]);
+            run(&[
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=.disabled-hooks",
+                "commit",
+                "-qm",
+                "Initial",
+                "--allow-empty",
+            ]);
+        }
+        std::fs::write(project.path().join("project.txt"), "project change\n").unwrap();
+        std::fs::write(work.path().join("work.txt"), "work change\n").unwrap();
+
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+        let providers = [crate::hub::NewRoomProvider {
+            provider: "claude".into(),
+            master: true,
+            label_ids: vec![],
+            model: None,
+            effort: None,
+        }];
+        let room = hub
+            .create_labels_room(project.path().to_str().unwrap(), &providers)
+            .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE rooms SET folder = ?2 WHERE code = ?1",
+                rusqlite::params![room.code, work.path().to_str().unwrap()],
+            )
+            .unwrap();
+        let member = hub.members(&room.code).unwrap().remove(0);
+        let _activity = hub.begin_activity(member.id);
+        let turn = hub.turn_start(member.id).unwrap();
+        hub.begin_task_turn(member.id, &turn).unwrap();
+        hub.agent_runs
+            .lock()
+            .unwrap()
+            .insert(member.id, tokio_util::sync::CancellationToken::new());
+        let request = Request {
+            member_key: hub.agent_job(member.id).unwrap().unwrap().key,
+            target: Target::WorkingTree,
+        };
+
+        let diff = super::run(&hub, request).await.unwrap();
+
+        assert!(diff.contains("+work change"), "{diff}");
+        assert!(!diff.contains("project change"), "{diff}");
     }
 
     #[tokio::test]

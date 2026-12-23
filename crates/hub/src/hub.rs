@@ -15,6 +15,7 @@ mod master;
 mod members;
 mod messages;
 mod projects;
+mod room_folder;
 mod rooms;
 mod skill_list;
 #[cfg(test)]
@@ -236,12 +237,16 @@ pub struct RoomInfo {
     /// Project number (to get the project permission rule); None if the room does not have a directory yet.
     pub(crate) project_id: Option<i64>,
     pub(crate) folder: Option<String>,
+    /// The room's own work folder in a Git worktree; `None` when it works in `folder`.
+    pub(crate) work_folder: Option<String>,
     /// The agent's authorization number is waiting for the user's approval.
     pub(crate) pending_permissions: i64,
     /// The user has the room in the top left of the menu.
     pub(crate) pinned: bool,
     /// The project folder is gone from disk, for example after the user moved it.
     pub(crate) folder_missing: bool,
+    /// The work folder is gone from disk. The project folder may still be there.
+    pub(crate) work_folder_missing: bool,
 }
 
 impl RoomInfo {
@@ -250,7 +255,8 @@ impl RoomInfo {
             "SELECT r.id, r.code, r.name, r.goal, r.mode,
                     p.name, p.folder, r.project_id, r.pinned,
                     (SELECT count(*) FROM permission_requests
-                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode
+                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode,
+                    r.folder
              FROM rooms r LEFT JOIN projects p ON p.id = r.project_id"
         )
     }
@@ -270,15 +276,17 @@ impl RoomInfo {
             pinned: row.get(8)?,
             pending_permissions: row.get(9)?,
             permission_mode: row.get(10)?,
+            work_folder: row.get(11)?,
+            work_folder_missing: false,
         })
     }
 
-    /// Check whether the room's project folder exists on disk. Call after releasing `Hub::conn()`.
+    /// Check whether the room's folders exist on disk. Call after releasing `Hub::conn()`.
     pub(crate) fn check_folder_missing(&mut self) {
-        self.folder_missing = self
-            .folder
-            .as_deref()
-            .is_some_and(|f| !Path::new(f).is_dir());
+        let missing =
+            |folder: &Option<String>| folder.as_deref().is_some_and(|f| !Path::new(f).is_dir());
+        self.folder_missing = missing(&self.folder);
+        self.work_folder_missing = missing(&self.work_folder);
     }
 }
 
