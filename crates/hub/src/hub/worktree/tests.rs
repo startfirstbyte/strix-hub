@@ -689,3 +689,50 @@ fn the_offer_follows_the_lock_holder() {
 
     assert_eq!(waiting.blocked_room(&waiter), None);
 }
+
+#[tokio::test]
+async fn worktree_room_waits_for_a_free_slot() {
+    let repo = Repo::new();
+    let (room, _) = created(&repo).await;
+    let member = repo.member(&room.code);
+    repo.hub.post_user(&room.code, "edit").unwrap();
+    // Three write turns of other rooms fill every slot.
+    let mut running: RunningTurns = (1..=3).map(|n| (member + n, (room.id + n, true))).collect();
+    let cancel = CancellationToken::new();
+
+    let started = admit_agent_turn(&repo.hub, &mut running, member, &cancel).unwrap();
+    assert!(started.is_none());
+
+    running.clear();
+    let started = admit_agent_turn(&repo.hub, &mut running, member, &cancel).unwrap();
+    assert!(started.is_some());
+}
+
+#[tokio::test]
+async fn worktree_room_belongs_to_the_project() {
+    let repo = Repo::new();
+    let folder = repo.path();
+    let project_room = repo
+        .hub
+        .create_labels_room(folder.to_str().unwrap(), &repo.team())
+        .unwrap();
+
+    let (room, _) = created(&repo).await;
+
+    // Saved permission rules and skill script trust are keyed on the project.
+    assert_eq!(room.project_id, project_room.project_id);
+}
+
+#[tokio::test]
+async fn handoff_stays_in_the_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    let master = repo.member(&room.code);
+    let (next, _) = repo.hub.add_test_member(&room.code, "codex").unwrap();
+
+    repo.hub.set_master(&room.code, next).unwrap();
+    repo.hub.remove_member(master).unwrap();
+
+    let info = repo.hub.room_info(&room.code).unwrap();
+    assert_eq!(info.work_folder.as_deref(), work.to_str());
+}
