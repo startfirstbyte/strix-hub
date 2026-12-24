@@ -13,6 +13,21 @@ export type TaskState =
   | "failed"
   | "cancelled";
 
+export interface BlockingTask {
+  id: number;
+  label: string;
+  title: string;
+}
+
+/** Why a task is not progressing. Times are Unix seconds. */
+export type TaskWait =
+  | { kind: "dependencies"; tasks: BlockingTask[] }
+  | { kind: "approval"; request_id: number }
+  | { kind: "user"; question: string | null }
+  | { kind: "provider"; question: string | null; retry_at: number | null }
+  | { kind: "quota"; retry_at: number | null }
+  | { kind: "retry"; retry_at: number };
+
 export interface TaskView {
   id: number;
   member_id: number;
@@ -22,6 +37,7 @@ export interface TaskView {
   brief: string;
   state: TaskState;
   waiting_for: string | null;
+  wait: TaskWait | null;
   /** The review is stuck and the user may ask for another one. */
   can_request_review: boolean;
   note: string | null;

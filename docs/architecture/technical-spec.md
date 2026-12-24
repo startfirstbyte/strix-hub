@@ -180,6 +180,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Dispatch ready tasks, rebalance pending assignments, cascade cancellations, and report plan outcomes | [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) |
 | Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
+| Read why a task is not progressing for the room task view | [wait.rs](../../crates/hub/src/tasks/wait.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
 | Recheck pending harness completions when their deadlines arrive and dispatch newly eligible work | [gate_timeouts.rs](../../crates/hub/src/tasks/gate_timeouts.rs) |
 | Record task evidence and review decisions within the task transaction | [Migration 030](../../db/migrations/030_software_checks.sql) stores checks and numbered review rounds. [Migration 045](../../db/migrations/045_task_retries_and_review_rounds.sql) adds the retry count, extra rounds, and skipped reviewers. The [software workflow](../../crates/hub/src/harness/profiles/software/workflow.rs) submits outcomes through the task state machine. |

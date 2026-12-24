@@ -723,3 +723,96 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
   assert.equal(docMock.mock.callCount(), 1);
   assert.match(document.querySelectorAll('[role="dialog"]')[1].textContent, /echo checked/);
 });
+
+const waitingTask = (id, fields) => ({
+  id, member_id: 1, provider: "claude", label: "Code", title: `Task ${id}`, brief: "", state: "queued",
+  waiting_for: null, wait: null, can_request_review: false, note: null,
+  run_seconds: 0, tool_count: 0, steps: [], tools: [], ...fields,
+});
+const taskRow = (id) => document.querySelector(`[data-task-id="${id}"]`);
+const status = (id) => taskRow(id).querySelector(".task-status").textContent;
+
+test("a dependency wait opens the blocking task", async (t) => {
+  const blocked = waitingTask(2, {
+    state: "waiting_dep", waiting_for: "Design",
+    wait: { kind: "dependencies", tasks: [{ id: 1, label: "Design", title: "Draw it" }] },
+  });
+  const plans = [
+    { id: 1, message_id: null, created_at: 400, tasks: [waitingTask(1, { label: "Design" })] },
+    { id: 2, message_id: null, created_at: 500, tasks: [blocked] },
+  ];
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => plans);
+  await renderChat(t);
+
+  assert.equal(status(2), "Waiting for design");
+  assert.match(taskRow(2).textContent, /#1 Design: Draw it/);
+  assert.equal(taskRow(1).open, undefined);
+  await act(async () => taskRow(2).querySelector(".task-status .task-link").click());
+  assert.equal(taskRow(1).open, true);
+});
+
+test("a waiting task says who must act and when Strix retries", async (t) => {
+  const tasks = [
+    waitingTask(1, {
+      state: "needs_user", note: "Which color?", wait: { kind: "user", question: "Which color?" },
+    }),
+    waitingTask(2, {
+      state: "waiting_provider", waiting_for: "Codex",
+      wait: { kind: "provider", question: "@Codex which API?", retry_at: 1_800_000_000 },
+    }),
+    waitingTask(3, { wait: { kind: "quota", retry_at: 1_800_000_000 } }),
+    waitingTask(4, { wait: { kind: "quota", retry_at: null } }),
+    waitingTask(5, { state: "failed", wait: { kind: "retry", retry_at: 1_800_000_000 } }),
+  ];
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => [{ id: 1, message_id: null, created_at: 400, tasks }]);
+  await renderChat(t);
+
+  assert.equal(status(1), "Waiting for you");
+  assert.equal(taskRow(1).textContent.split("Which color?").length, 2, "the question is shown once");
+  assert.match(status(2), /^Waiting for Codex · retries \w{3} \d+/);
+  assert.match(taskRow(2).textContent, /Codex needs to answer\. @Codex which API\?/);
+  assert.match(status(3), /^Waiting for quota · retries \w{3} \d+/);
+  assert.equal(status(4), "Waiting for quota");
+  assert.match(taskRow(4).textContent, /The reset time is unknown/);
+  assert.match(status(5), /^Failed · retries /);
+});
+
+test("a task waiting for approval leads to the permission card", async (t) => {
+  const task = waitingTask(1, { state: "needs_user", wait: { kind: "approval", request_id: 9 } });
+  const permission = {
+    id: 9, member_id: 1, from: "Claude", provider: "claude", tool_name: "Bash", command: "cargo test",
+    rule: "Bash(cargo test)", agy_rule: null, rules: [], dangerous: false, in_turn: false, once_only: false,
+    script_trust: false, already_allowed: [], status: "pending", note: null, created_at: 500, decided_at: null,
+  };
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => [{ id: 1, message_id: null, created_at: 400, tasks: [task] }]);
+  await renderChat(t, { permissions: [permission] });
+  const card = document.querySelector('[data-permission-id="9"]');
+  const focused = t.mock.method(card, "focus", () => {});
+
+  await act(async () => taskRow(1).querySelector(".task-status .task-link").click());
+  assert.equal(focused.mock.callCount(), 1);
+});
+
+test("a dependency wait opens a blocking task that is scrolled out of a long chat", async (t) => {
+  const history = longHistory();
+  const blocked = waitingTask(2, {
+    state: "waiting_dep", waiting_for: "Design",
+    wait: { kind: "dependencies", tasks: [{ id: 1, label: "Design", title: "Draw it" }] },
+  });
+  t.mock.method(hub, "messages", async (_code, after) => history.filter((m) => m.id > after));
+  t.mock.method(hub, "tasks", async () => [
+    { id: 1, message_id: null, created_at: 0, tasks: [waitingTask(1, { label: "Design" })] },
+    { id: 2, message_id: null, created_at: 2000, tasks: [blocked] },
+  ]);
+  await renderChat(t);
+  // Far past the end: rows not measured yet have an estimated height.
+  await scrollTo(200_000);
+  assert.ok(taskRow(2), `mounted rows: ${rowNumbers()}`);
+  assert.equal(taskRow(1), null, "the blocking task starts unmounted");
+
+  await act(async () => taskRow(2).querySelector(".task-status .task-link").click());
+  assert.equal(taskRow(1).open, true);
+});

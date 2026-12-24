@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { hub, type Message, type MessageSkill, type PermissionDecision, type PlanView, type Member, type QueuedRequest, type TaskAction } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import AgentActivity from "../AgentActivity";
@@ -107,6 +108,37 @@ export default function Timeline(props: TimelineProps) {
     }
   }
 
+  /** Bring a blocker into view and move focus to it, so keyboard users land there too. */
+  function reveal(element: HTMLElement | null | undefined) {
+    element?.scrollIntoView({ block: "nearest" });
+    element?.focus({ preventScroll: true });
+  }
+
+  function openTask(taskId: number) {
+    const plan = visiblePlans.find((p) => p.tasks.some((t) => t.id === taskId));
+    const item = plan && items.find((i) =>
+      i.kind === "plan" ? i.plan.id === plan.id : i.kind === "msg" && i.m.id === plan.message_id);
+    if (!item) return;
+    // Stay on the task instead of following the newest message.
+    stickRef.current = false;
+    // Its row may be scrolled out and unmounted.
+    flushSync(() => keepRow(item.key));
+    const row = timeline.current?.querySelector<HTMLDetailsElement>(`[data-task-id="${taskId}"]`);
+    if (!row) return;
+    row.open = true;
+    reveal(row.querySelector("summary"));
+  }
+
+  function openApproval(requestId: number) {
+    const card = timeline.current?.querySelector<HTMLElement>(`[data-permission-id="${requestId}"]`);
+    if (!card) {
+      setError("That approval request is no longer pending.");
+      return;
+    }
+    stickRef.current = false;
+    reveal(card);
+  }
+
   // Stable arrays per plan, so TaskRow's memoized filters survive renders caused by typing.
   const messagesByPlan = useMemo(
     () => new Map(visiblePlans.map((plan) => [plan.id, plan.tasks.flatMap((t) => allTaskMessages.get(t.id) ?? [])])),
@@ -124,6 +156,8 @@ export default function Timeline(props: TimelineProps) {
         onAction={handleTaskAction}
         onOpenFile={props.onOpenFile}
         onOpenPath={props.onOpenPath}
+        onOpenTask={openTask}
+        onOpenApproval={openApproval}
       />
     );
   }

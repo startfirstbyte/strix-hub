@@ -1,7 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Member, TaskView } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { ToolText } from "../ToolText";
+import { retryTime } from "./retryTime";
+import SummaryLink from "./SummaryLink";
+import type { BlockerLinks } from "./TaskBlocker";
 
 export function duration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -22,7 +25,43 @@ export function Elapsed({ since, className = "num muted" }: { since: number; cla
   return <span className={className}>{duration(now - since)}</span>;
 }
 
-export function taskStatus(task: TaskView, member?: Member) {
+/** "Queued", or what holds a task that is ready to run. */
+function queuedStatus({ wait }: TaskView): string {
+  if (wait?.kind === "quota") {
+    return wait.retry_at === null ? "Waiting for quota" : `Waiting for quota · retries ${retryTime(wait.retry_at)}`;
+  }
+  return wait?.kind === "retry" ? `Retries ${retryTime(wait.retry_at)}` : "Queued";
+}
+
+function dependencyStatus(task: TaskView, onOpenTask: (taskId: number) => void): ReactNode {
+  if (task.wait?.kind !== "dependencies") return "Waiting";
+  // One element, so the flex gap of the status does not spread the sentence.
+  return (
+    <span>
+      Waiting for{" "}
+      {task.wait.tasks.map((blocking, i) => (
+        <Fragment key={blocking.id}>
+          {i > 0 && ", "}
+          <SummaryLink onClick={() => onOpenTask(blocking.id)}>{blocking.label.toLowerCase()}</SummaryLink>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+function needsUserStatus({ wait }: TaskView, onOpenApproval: (requestId: number) => void): ReactNode {
+  if (wait?.kind === "user") return "Waiting for you";
+  if (wait?.kind !== "approval") return "Waiting for your OK";
+  return <SummaryLink onClick={() => onOpenApproval(wait.request_id)}>Waiting for your OK</SummaryLink>;
+}
+
+function providerStatus({ wait, waiting_for }: TaskView): string {
+  const status = `Waiting for ${waiting_for ?? "provider"}`;
+  if (wait?.kind !== "provider" || wait.retry_at === null) return status;
+  return `${status} · retries ${retryTime(wait.retry_at)}`;
+}
+
+export function taskStatus(task: TaskView, member: Member | undefined, links: BlockerLinks) {
   let statusIcon: ReactNode;
   let statusIconClass: string;
   let statusClass = "task-status";
@@ -68,23 +107,23 @@ export function taskStatus(task: TaskView, member?: Member) {
     case "todo":
       statusIcon = Icon.dashCircle(16);
       statusIconClass = "st-wait";
-      statusContent = "Queued";
+      statusContent = queuedStatus(task);
       break;
     case "waiting_dep":
       statusIcon = Icon.dashCircle(16);
       statusIconClass = "st-wait";
-      statusContent = task.waiting_for ? `Waiting for ${task.waiting_for.toLowerCase()}` : "Waiting";
+      statusContent = dependencyStatus(task, links.onOpenTask);
       break;
     case "needs_user":
       statusIcon = Icon.hand(16);
       statusIconClass = "st-ask";
       statusClass = "task-status ask";
-      statusContent = "Waiting for your OK";
+      statusContent = needsUserStatus(task, links.onOpenApproval);
       break;
     case "waiting_provider":
       statusIcon = Icon.dashCircle(16);
       statusIconClass = "st-wait";
-      statusContent = task.waiting_for ? `Waiting for ${task.waiting_for}` : "Waiting for provider";
+      statusContent = providerStatus(task);
       break;
     case "blocked":
       statusIcon = Icon.hand(16);
@@ -96,7 +135,7 @@ export function taskStatus(task: TaskView, member?: Member) {
       statusIcon = Icon.xCircle(16);
       statusIconClass = "st-err";
       statusClass = "task-status err";
-      statusContent = "Failed";
+      statusContent = task.wait?.kind === "retry" ? `Failed · retries ${retryTime(task.wait.retry_at)}` : "Failed";
       break;
     case "cancelled":
     default:

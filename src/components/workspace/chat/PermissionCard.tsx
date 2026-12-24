@@ -169,7 +169,7 @@ export default function PermissionCard(props: {
   }
 
   return (
-    <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
+    <div className="strip" data-permission-id={p.id} tabIndex={-1} style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
       {scriptTitle ? (
         <div><b>{scriptTitle}</b> · requested by <b>{p.from}</b></div>
       ) : (
