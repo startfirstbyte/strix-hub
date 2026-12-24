@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CanvasBoard } from "../../../lib/api";
+import type { ReceivedProbeMessage } from "../../../lib/canvasProbeMessage";
 import { groupBoards } from "./groupBoards";
 
 export type Tool = "select" | "pan" | "comment";
@@ -219,14 +220,11 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     return () => area.removeEventListener("wheel", onWheel);
   }, [wheelZoom]);
 
-  // Artboard does not declare size: iframe self-measures content and reports (see SIZE_PROBE in src-tauri).
+  // Artboard does not declare size: iframe self-measures content and reports (see src/canvas-probe/probe.js).
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as {
-        strixSize?: { w: unknown; h: unknown; live?: unknown };
-        strixWheel?: { dy: unknown; x: unknown; y: unknown };
-        strixKey?: unknown;
-      } | null;
+      // Only the field names are asserted: every value is checked before use.
+      const data = e.data as ReceivedProbeMessage | null;
       const area = areaRef.current;
       if (!area) return;
       const frame = Array.from(area.querySelectorAll<HTMLIFrameElement>("iframe.board")).find(
