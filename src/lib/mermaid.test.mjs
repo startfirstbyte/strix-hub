@@ -30,6 +30,11 @@ test("zoom steps stay between 60% and 200% and reset returns to 100%", () => {
   assert.equal(zoomLevel(1, "in"), 1.2);
 });
 
+test("a diagram that cannot be drawn leaves no node in the page", () => {
+  // Without it, each failed render keeps Mermaid's error picture in document.body.
+  assert.equal(MERMAID_OPTIONS.suppressErrorRendering, true);
+});
+
 test("labels are plain SVG text set by the root option that Mermaid 12 reads", () => {
   // HTML labels put <br> and &nbsp; in a <foreignObject>, and the <img> then fails to load the SVG.
   assert.equal(MERMAID_OPTIONS.htmlLabels, false);
