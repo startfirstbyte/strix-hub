@@ -70,6 +70,9 @@ export const MERMAID_OPTIONS = {
   startOnLoad: false,
   securityLevel: "strict",
   theme: "base",
+  // Otherwise Mermaid draws its own error picture for invalid source and leaves that node in
+  // `document.body` after it throws, once per attempt. The chat shows the source instead.
+  suppressErrorRendering: true,
   // Plain SVG text: an <img> cannot show <foreignObject> labels in every WebView, and HTML labels
   // hold `<br>` and `&nbsp;`, which make the SVG invalid XML so the image does not load at all.
   // Mermaid 12 reads only this root setting; `flowchart.htmlLabels` is deprecated and overridden.

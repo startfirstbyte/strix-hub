@@ -3,6 +3,29 @@ import { hub, type Attachment, type ProjectFile } from "../../../lib/api";
 import { useFileDrop } from "./useFileDrop";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** Each running upload holds its whole file in memory as base64, several times over on the way to the Hub. */
+const UPLOAD_CONCURRENCY = 2;
+
+/** Run queued tasks, at most `limit` at once, in the order they were queued. Tasks must not reject. */
+function createQueue(limit: number) {
+  const waiting: (() => Promise<void>)[] = [];
+  let running = 0;
+  function start() {
+    while (running < limit) {
+      const task = waiting.shift();
+      if (!task) return;
+      running += 1;
+      void task().finally(() => {
+        running -= 1;
+        start();
+      });
+    }
+  }
+  return (task: () => Promise<void>) => {
+    waiting.push(task);
+    start();
+  };
+}
 
 export interface PendingFileDetails {
   localId: string;
@@ -119,6 +142,7 @@ export function useAttachments({
   const mounted = useRef(true);
   const linkedPaths = useRef(new Map<string, string>());
   const nextLinkId = useRef(0);
+  const [queueUpload] = useState(() => createQueue(UPLOAD_CONCURRENCY));
 
   useEffect(() => {
     pendingRef.current = pending;
@@ -151,6 +175,8 @@ export function useAttachments({
   }, []);
 
   async function uploadItem(item: UploadingFile) {
+    // Removed, or the chat closed, while it waited its turn: never read or send it.
+    if (removedIds.current.delete(item.localId) || !mounted.current) return;
     try {
       const uploaded = "file" in item.source
         ? await hub.uploadFile(code, item.name, item.mime, await fileToBase64(item.source.file))
@@ -174,6 +200,12 @@ export function useAttachments({
     }
   }
 
+  /** A linked file sends only its path, so only files with bytes wait in the queue. */
+  function startUpload(item: UploadingFile) {
+    if ("file" in item.source) queueUpload(() => uploadItem(item));
+    else void uploadItem(item);
+  }
+
   function addFiles(files: File[], fromPaste = false) {
     if (!files.length) return;
     if (hasFolder === false) {
@@ -189,7 +221,7 @@ export function useAttachments({
     });
     setPending((old) => [...old, ...next]);
     for (const item of next) {
-      if (item.status === "uploading") void uploadItem(item);
+      if (item.status === "uploading") startUpload(item);
     }
   }
 
@@ -205,7 +237,7 @@ export function useAttachments({
       });
     }
     setPending((old) => [...old, ...next]);
-    for (const item of next) void uploadItem(item);
+    for (const item of next) startUpload(item);
   }
 
   function removePending(localId: string) {
@@ -226,7 +258,7 @@ export function useAttachments({
     const { error: _previousError, ...details } = item;
     const retry: UploadingFile = { ...details, status: "uploading" };
     setPending((files) => files.map((file) => (file.localId === localId ? retry : file)));
-    void uploadItem(retry);
+    startUpload(retry);
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {

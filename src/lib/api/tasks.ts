@@ -34,7 +34,6 @@ export interface TaskView {
   provider: Provider;
   label: string;
   title: string;
-  brief: string;
   state: TaskState;
   waiting_for: string | null;
   wait: TaskWait | null;

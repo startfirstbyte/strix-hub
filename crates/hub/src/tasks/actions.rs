@@ -216,7 +216,6 @@ struct RawTask {
     provider: String,
     label: String,
     title: String,
-    brief: String,
     status: TaskStatus,
     waiting_on: Option<String>,
     note: Option<String>,
@@ -229,7 +228,7 @@ struct RawTask {
 fn load_raw_tasks(conn: &Connection, rid: i64) -> Result<Vec<RawTask>> {
     Ok(conn
         .prepare(
-            "SELECT t.id, t.plan_id, t.member_id, m.label, l.name, t.title, t.brief,
+            "SELECT t.id, t.plan_id, t.member_id, m.label, l.name, t.title,
                     t.status, t.waiting_on, t.note, t.run_seconds, t.tool_count,
                     t.steps_json, t.tools_json
              FROM tasks t
@@ -247,14 +246,13 @@ fn load_raw_tasks(conn: &Connection, rid: i64) -> Result<Vec<RawTask>> {
                 provider: r.get(3)?,
                 label: r.get(4)?,
                 title: r.get(5)?,
-                brief: r.get(6)?,
-                status: r.get(7)?,
-                waiting_on: r.get(8)?,
-                note: r.get(9)?,
-                run_seconds: r.get(10)?,
-                tool_count: r.get(11)?,
-                steps_json: r.get(12)?,
-                tools_json: r.get(13)?,
+                status: r.get(6)?,
+                waiting_on: r.get(7)?,
+                note: r.get(8)?,
+                run_seconds: r.get(9)?,
+                tool_count: r.get(10)?,
+                steps_json: r.get(11)?,
+                tools_json: r.get(12)?,
             })
         })?
         .collect::<Result<_, _>>()?)
@@ -283,7 +281,6 @@ fn map_task_view(
         provider: rt.provider,
         label: rt.label,
         title: rt.title,
-        brief: rt.brief,
         state: shown.state.to_string(),
         waiting_for: shown.waiting_for,
         wait: shown.wait,

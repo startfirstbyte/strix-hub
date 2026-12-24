@@ -266,6 +266,70 @@ test("deletes the saved copy when a file is removed during or after its upload",
   assert.deepEqual(deletedIds(), [11, 12]);
 });
 
+/** Chat with stubbed file reads and uploads that stay pending until the test resolves them. */
+async function renderWithUploads(t) {
+  t.mock.method(hub, "messages", async () => []);
+  const original = globalThis.FileReader;
+  t.after(() => { globalThis.FileReader = original; });
+  const reads = [];
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      reads.push(file.name);
+      this.result = "data:text/plain;base64,aGk=";
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const uploads = [];
+  t.mock.method(hub, "uploadFile", (_code, name) => {
+    const upload = { name, ...Promise.withResolvers() };
+    uploads.push(upload);
+    return upload.promise;
+  });
+  const deleted = t.mock.method(hub, "deleteFile", async () => {});
+  const { render } = await renderChat(t);
+  const input = document.querySelector('input[type="file"]');
+  const attach = (...names) => act(async () => {
+    const files = names.map((name) => new File(["hi"], name, { type: "text/plain" }));
+    Object.defineProperty(input, "files", { configurable: true, value: files });
+    input.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  const finish = (index) => act(async () => uploads[index].resolve({ id: index + 1 }));
+  const sent = () => uploads.map((upload) => upload.name);
+  return { attach, finish, sent, reads, deleted, render };
+}
+
+test("reads and uploads at most two files at once", async (t) => {
+  const { attach, finish, sent, reads, deleted } = await renderWithUploads(t);
+
+  await attach("a.txt", "b.txt", "c.txt", "d.txt", "e.txt");
+  assert.deepEqual(sent(), ["a.txt", "b.txt"]);
+  assert.deepEqual(reads, ["a.txt", "b.txt"]);
+
+  await finish(0);
+  assert.deepEqual(sent(), ["a.txt", "b.txt", "c.txt"]);
+
+  // A file removed while it waits its turn is never read, sent or deleted.
+  await act(async () => document.querySelector('[aria-label="Remove d.txt"]').click());
+  await finish(1);
+  await finish(2);
+  await finish(3);
+  assert.deepEqual(sent(), ["a.txt", "b.txt", "c.txt", "e.txt"]);
+  assert.deepEqual(reads, ["a.txt", "b.txt", "c.txt", "e.txt"]);
+  assert.equal(deleted.mock.callCount(), 0);
+});
+
+test("files still waiting are not uploaded after the chat closes", async (t) => {
+  const { attach, finish, sent, render } = await renderWithUploads(t);
+
+  await attach("a.txt", "b.txt", "c.txt");
+  // The room changes: the chat of the old room unmounts.
+  await render({ code: "other", key: "other" });
+  await finish(0);
+  await finish(1);
+
+  assert.deepEqual(sent(), ["a.txt", "b.txt"]);
+});
+
 test("only user messages use bubbles and provider controls follow the reply", async (t) => {
   const names = ["You", "Claude", "Antigravity", "Codex", "Unknown"];
   const read = Promise.withResolvers();
@@ -477,7 +541,7 @@ test("a row the reader used keeps its state after scrolling away", async (t) => 
 
 test("a task with a stuck review offers another round", async (t) => {
   const task = {
-    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "needs_user",
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", state: "needs_user",
     waiting_for: null, can_request_review: true, note: "Independent review round 2 left open findings.",
     run_seconds: 0, tool_count: 0, steps: [], tools: [],
   };
@@ -510,7 +574,7 @@ test("a long chat renders a message again only when that message changes", async
     ...message(id), from: "Claude", body: `@Codex talk ${id}`, task_id: 7,
   }));
   const task = {
-    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "running",
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", state: "running",
     waiting_for: null, note: null, run_seconds: 0, tool_count: 0, steps: [], tools: [],
   };
   const plan = (toolCount) => [{ id: 1, message_id: null, created_at: 400, tasks: [{ ...task, tool_count: toolCount }] }];
@@ -725,7 +789,7 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
 });
 
 const waitingTask = (id, fields) => ({
-  id, member_id: 1, provider: "claude", label: "Code", title: `Task ${id}`, brief: "", state: "queued",
+  id, member_id: 1, provider: "claude", label: "Code", title: `Task ${id}`, state: "queued",
   waiting_for: null, wait: null, can_request_review: false, note: null,
   run_seconds: 0, tool_count: 0, steps: [], tools: [], ...fields,
 });

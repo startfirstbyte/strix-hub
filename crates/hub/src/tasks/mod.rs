@@ -71,7 +71,6 @@ pub(crate) struct TaskView {
     pub(crate) provider: String,
     pub(crate) label: String,
     pub(crate) title: String,
-    pub(crate) brief: String,
     pub(crate) state: String,
     pub(crate) waiting_for: Option<String>,
     /// Why the task is not progressing, when the Hub knows.
