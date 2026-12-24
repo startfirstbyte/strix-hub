@@ -20,9 +20,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 impl Provider {
-    /// Every provider, in the order the Hub lists them.
-    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::Antigravity, Self::Codex];
-
     /// The name the HTTP API uses.
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -43,13 +40,13 @@ impl Provider {
 
     /// The provider of a stored `members.app`, legacy values included. `None` for any other text.
     pub(crate) fn known_app(app: &str) -> Option<Self> {
-        match app {
-            "claude_code" => Some(Self::Claude),
-            "antigravity" | "gemini_cli" => Some(Self::Antigravity),
-            "codex" => Some(Self::Codex),
-            // rules-check: allow rust-5-wildcard-arm the app is stored text, not a closed set
-            _ => None,
-        }
+        // The Gemini CLI became Antigravity, and its stored rows keep the old name.
+        let app = if app == "gemini_cli" {
+            Self::Antigravity.app()
+        } else {
+            app
+        };
+        Self::ALL.into_iter().find(|provider| provider.app() == app)
     }
 
     pub fn parse(s: &str) -> Result<Self> {

@@ -2903,16 +2903,12 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
 }
 
 #[test]
-fn provider_all_lists_every_provider_under_its_api_name() {
+fn every_provider_is_read_back_from_its_api_name_and_stored_app() {
     for provider in Provider::ALL {
-        // A new variant does not compile here until it has a place in `ALL`.
-        let place = match provider {
-            Provider::Claude => 0,
-            Provider::Antigravity => 1,
-            Provider::Codex => 2,
-        };
-        assert_eq!(Provider::ALL[place], provider);
         assert_eq!(serde_json::to_value(provider).unwrap(), provider.id());
+        // `parse` matches text, so the compiler does not ask for a new provider's names.
+        assert_eq!(Provider::parse(provider.id()).unwrap(), provider);
+        assert_eq!(Provider::parse(provider.app()).unwrap(), provider);
         assert_eq!(Provider::known_app(provider.app()), Some(provider));
     }
 }
