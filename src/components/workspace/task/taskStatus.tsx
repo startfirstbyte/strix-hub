@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Member, TaskView } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { ToolText } from "../ToolText";
-import { retryTime } from "./retryTime";
+import { retryTime } from "../../../lib/api/format.ts";
 import SummaryLink from "./SummaryLink";
 import type { BlockerLinks } from "./TaskBlocker";
 

@@ -36,6 +36,8 @@ pub(crate) struct QueuedRequest {
     pub(crate) member_id: i64,
     pub(crate) label: String,
     pub(crate) reason: &'static str,
+    /// When the member's quota resets, in Unix seconds. Set only for `quota`.
+    pub(crate) retry_at: Option<i64>,
     pub(crate) message_id: i64,
     pub(crate) preview: String,
     /// Offer **Send now**: the message can be answered and the member has no run.
@@ -309,7 +311,7 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT m.id, m.label, msg.id, msg.body,
                     (m.status = 'working' OR m.pid IS NOT NULL),
-                    COALESCE(m.quota_until > unixepoch(), 0), m.app,
+                    CASE WHEN m.quota_until > unixepoch() THEN m.quota_until END, m.app,
                     EXISTS(SELECT 1 FROM tasks t WHERE t.member_id = m.id
                            AND t.status = 'running' AND t.waiting_on = 'user'),
                     EXISTS(SELECT 1 FROM messages a WHERE a.reply_to_id = msg.id
@@ -329,7 +331,7 @@ impl Hub {
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, bool>(4)?,
-                r.get::<_, bool>(5)?,
+                r.get::<_, Option<i64>>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, bool>(7)?,
                 r.get::<_, bool>(8)?,
@@ -344,13 +346,13 @@ impl Hub {
                 message_id,
                 body,
                 working,
-                quota,
+                quota_reset,
                 app,
                 task_waits,
                 replied,
                 folder,
             ) = row?;
-            let reason = if quota {
+            let reason = if quota_reset.is_some() {
                 "quota"
             } else if retry.get(&member_id) == Some(&RETRY_STOPPED) {
                 "stopped"
@@ -384,6 +386,7 @@ impl Hub {
                 member_id,
                 label,
                 reason,
+                retry_at: quota_reset,
                 message_id,
                 preview,
                 send_now: block.is_none() && run.is_none(),

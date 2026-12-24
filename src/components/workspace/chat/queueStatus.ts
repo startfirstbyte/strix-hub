@@ -1,4 +1,5 @@
 import type { QueuedRequest } from "../../../lib/api";
+import { retryTime } from "../../../lib/api/format.ts";
 
 const QUEUE_REASONS: Record<QueuedRequest["reason"], string> = {
   queued: "",
@@ -13,7 +14,10 @@ export function queuedStatus(request: QueuedRequest): string {
   // A reply does not end a quota, retry or stopped wait, which the user may need to act on.
   const replied = request.replied && ["queued", "working", "busy"].includes(request.reason);
   const where = request.reason === "busy" && request.blocked_room ? ` in ${request.blocked_room}` : "";
-  const reason = replied ? "Replied, runs later" : `${QUEUE_REASONS[request.reason]}${where}`;
+  const waits = request.reason === "quota" && request.retry_at
+    ? `Quota resets ${retryTime(request.retry_at)}`
+    : `${QUEUE_REASONS[request.reason]}${where}`;
+  const reason = replied ? "Replied, runs later" : waits;
   return `Queued for ${request.label}${reason ? ` · ${reason}` : ""}`;
 }
 

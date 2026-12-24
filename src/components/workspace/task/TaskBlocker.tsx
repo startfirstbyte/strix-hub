@@ -1,5 +1,5 @@
 import type { TaskView } from "../../../lib/api";
-import { retryTime } from "./retryTime";
+import { retryTime } from "../../../lib/api/format.ts";
 
 /** Where a waiting task can take the reader. */
 export interface BlockerLinks {
