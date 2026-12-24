@@ -2901,3 +2901,14 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
     hub.read(&key).unwrap();
     assert!(hub.queued_requests(&room.code).unwrap().is_empty());
 }
+
+#[test]
+fn every_provider_is_read_back_from_its_api_name_and_stored_app() {
+    for provider in Provider::ALL {
+        assert_eq!(serde_json::to_value(provider).unwrap(), provider.id());
+        // `parse` matches text, so the compiler does not ask for a new provider's names.
+        assert_eq!(Provider::parse(provider.id()).unwrap(), provider);
+        assert_eq!(Provider::parse(provider.app()).unwrap(), provider);
+        assert_eq!(Provider::known_app(provider.app()), Some(provider));
+    }
+}

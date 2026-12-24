@@ -1225,6 +1225,14 @@ fn room_defaults_picks_seed_then_latest_labels_room() {
         d0.providers[1].label_ids,
         [label_id(&h, "Design"), label_id(&h, "Design review")]
     );
+    assert_eq!(d0.providers[2].provider, "codex");
+    assert!(!d0.providers[2].enabled && !d0.providers[2].master);
+    assert_eq!(d0.providers[2].label_ids, [label_id(&h, "Code")]);
+    assert!(
+        d0.providers
+            .iter()
+            .all(|p| p.model.is_none() && p.effort.is_none())
+    );
 
     // Create a labelled room and close it -> still take it from the nearest room (even closed).
     let dir = tempfile::tempdir().unwrap();
@@ -2944,4 +2952,59 @@ fn repeated_final_reply_wakes_master_without_duplicating_message() {
     assert_eq!(woken(&h, &[m]), [false]);
     let note = last_body(&h, &code);
     assert!(note.contains("limit") && note.contains("@Claude"), "{note}");
+}
+
+#[test]
+fn stored_apps_are_named_and_unknown_ones_are_left_as_they_are() {
+    use crate::agents::Provider;
+    for (app, name, provider) in [
+        ("claude_code", "Claude", Provider::Claude),
+        ("antigravity", "Antigravity", Provider::Antigravity),
+        ("gemini_cli", "Antigravity", Provider::Antigravity),
+        ("codex", "Codex", Provider::Codex),
+        // Only the job loader falls back to Claude; a name is never guessed.
+        ("claude", "claude", Provider::Claude),
+        ("other", "other", Provider::Claude),
+    ] {
+        assert_eq!(provider_display(app), name, "{app}");
+        assert_eq!(Provider::from_stored_app(app), provider, "{app}");
+    }
+}
+
+#[test]
+fn room_defaults_copy_each_provider_of_the_latest_room_and_its_master() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let member = |provider: &str, master: bool, label: &str, effort: &str| NewRoomProvider {
+        provider: provider.into(),
+        master,
+        label_ids: vec![label_id(&h, label)],
+        model: None,
+        effort: Some(effort.into()),
+    };
+    // Codex leads, so neither "Claude is the Master" nor "every member is" passes.
+    h.create_labels_room(
+        dir.path().to_str().unwrap(),
+        &[
+            member("claude", false, "Testing", "low"),
+            member("codex", true, "Planning", "high"),
+        ],
+    )
+    .unwrap();
+
+    let [claude, antigravity, codex]: [_; 3] = h
+        .room_defaults()
+        .unwrap()
+        .providers
+        .try_into()
+        .ok()
+        .unwrap();
+    assert!(claude.enabled && !claude.master);
+    assert_eq!(claude.label_ids, [label_id(&h, "Testing")]);
+    assert_eq!(claude.effort.as_deref(), Some("low"));
+    assert!(!antigravity.enabled && !antigravity.master);
+    assert!(codex.enabled && codex.master);
+    assert_eq!(codex.provider, "codex");
+    assert_eq!(codex.label_ids, [label_id(&h, "Planning")]);
+    assert_eq!(codex.effort.as_deref(), Some("high"));
 }

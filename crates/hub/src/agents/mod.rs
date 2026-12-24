@@ -120,13 +120,23 @@ pub(crate) enum SessionSize {
     Grew(i64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Claude,
-    Antigravity,
-    Codex,
+/// Declares `Provider` and `Provider::ALL` from one list, so no variant can be left out of `ALL`.
+macro_rules! providers {
+    ($($variant:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Provider {
+            $($variant),+
+        }
+
+        impl Provider {
+            /// Every provider, in the order room defaults list them.
+            pub(crate) const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
+        }
+    };
 }
+
+providers!(Claude, Antigravity, Codex);
 
 /// Access for a labels-room turn, captured at admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

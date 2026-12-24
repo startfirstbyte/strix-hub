@@ -181,9 +181,9 @@ pub(crate) struct Revoked {
 
 /// The `provider` value of the rule: the same as `members.app`; the old Gemini CLI has moved to antigravity.
 fn provider_of(app: &str) -> &str {
-    match app {
-        "gemini_cli" | "antigravity" => Provider::Antigravity.app(),
-        other => other,
+    match Provider::known_app(app) {
+        Some(provider) => provider.app(),
+        None => app,
     }
 }
 
@@ -214,27 +214,48 @@ pub(crate) enum PromptOutcome {
     Deny(String),
 }
 
+/// Text that marks a permission notice wherever it appears. The Vietnamese wordings here and
+/// below are still in older room history.
+const REQUEST_MARKERS: [&str; 2] = [" requested permission: ", " xin quyền: "];
+
+/// How the other permission notices open, apart from grant notices.
+const NOTICE_OPENINGS: [&str; 7] = [
+    "Allowed once `",
+    "Always allowed `",
+    "User denied permission for `",
+    "Permission request #",
+    "Đã cho phép một lần `",
+    "Người dùng từ chối quyền `",
+    "Yêu cầu quyền #",
+];
+
+/// How the notice of a decision that grants a permission opens.
+const GRANT_OPENINGS: [&str; 2] = ["Granted permission for `", "Đã cấp quyền `"];
+
+/// How the notice for a rule granted during the previous turn opens and ends.
+const RETRY_NOTICES: [(&str, &str); 2] = [
+    ("Permission for `", "retry the blocked step."),
+    ("Quyền `", "chạy lại bước bị chặn."),
+];
+
 /// Recognize permission notices, including those already stored in room history.
 pub(crate) fn is_permission_notice(body: &str) -> bool {
-    body.contains(" requested permission: ")
-        || is_grant_notice(body)
-        || body.starts_with("Allowed once `")
-        || body.starts_with("Always allowed `")
-        || body.starts_with("User denied permission for `")
-        || body.starts_with("Permission request #")
-        || body.contains(" xin quyền: ")
-        || body.starts_with("Đã cho phép một lần `")
-        || body.starts_with("Người dùng từ chối quyền `")
-        || body.starts_with("Yêu cầu quyền #")
+    is_grant_notice(body)
+        || REQUEST_MARKERS.iter().any(|marker| body.contains(marker))
+        || NOTICE_OPENINGS
+            .iter()
+            .any(|opening| body.starts_with(opening))
 }
 
 /// Recognize the grant notices that wake the requesting member to retry the blocked step:
 /// the decision notice and the notice for a rule granted during the previous turn.
 pub(crate) fn is_grant_notice(body: &str) -> bool {
-    body.starts_with("Granted permission for `")
-        || body.starts_with("Đã cấp quyền `")
-        || (body.starts_with("Permission for `") && body.ends_with("retry the blocked step."))
-        || (body.starts_with("Quyền `") && body.ends_with("chạy lại bước bị chặn."))
+    GRANT_OPENINGS
+        .iter()
+        .any(|opening| body.starts_with(opening))
+        || RETRY_NOTICES
+            .iter()
+            .any(|(opening, ending)| body.starts_with(opening) && body.ends_with(ending))
 }
 
 /// Write a line of events into the room and let it wake up a member alone.
