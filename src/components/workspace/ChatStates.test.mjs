@@ -477,7 +477,7 @@ test("a row the reader used keeps its state after scrolling away", async (t) => 
 
 test("a task with a stuck review offers another round", async (t) => {
   const task = {
-    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "needs_user",
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", state: "needs_user",
     waiting_for: null, can_request_review: true, note: "Independent review round 2 left open findings.",
     run_seconds: 0, tool_count: 0, steps: [], tools: [],
   };
@@ -510,7 +510,7 @@ test("a long chat renders a message again only when that message changes", async
     ...message(id), from: "Claude", body: `@Codex talk ${id}`, task_id: 7,
   }));
   const task = {
-    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "running",
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", state: "running",
     waiting_for: null, note: null, run_seconds: 0, tool_count: 0, steps: [], tools: [],
   };
   const plan = (toolCount) => [{ id: 1, message_id: null, created_at: 400, tasks: [{ ...task, tool_count: toolCount }] }];
@@ -725,7 +725,7 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
 });
 
 const waitingTask = (id, fields) => ({
-  id, member_id: 1, provider: "claude", label: "Code", title: `Task ${id}`, brief: "", state: "queued",
+  id, member_id: 1, provider: "claude", label: "Code", title: `Task ${id}`, state: "queued",
   waiting_for: null, wait: null, can_request_review: false, note: null,
   run_seconds: 0, tool_count: 0, steps: [], tools: [], ...fields,
 });

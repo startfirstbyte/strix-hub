@@ -1755,6 +1755,8 @@ async fn room_tasks_and_task_actions_api() {
         assert_eq!(tasks[0]["state"], "queued");
         assert_eq!(tasks[0]["provider"], "Antigravity");
         assert_eq!(tasks[0]["label"], "Design");
+        // The UI polls this list every two seconds and never shows a brief.
+        assert!(tasks[0].get("brief").is_none());
         assert_eq!(tasks[1]["state"], "waiting_dep");
         assert_eq!(tasks[1]["waiting_for"], "Design");
         assert_eq!(tasks[2]["state"], "waiting_dep");
