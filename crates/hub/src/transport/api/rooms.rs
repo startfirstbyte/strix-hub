@@ -15,9 +15,23 @@ pub(super) struct NewRoom {
     folder: Option<String>,
     #[serde(default)]
     providers: Vec<crate::hub::NewRoomProvider>,
+    /// Give the room a Git worktree of its own.
+    #[serde(default)]
+    worktree: bool,
 }
 
 pub(super) async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom>) -> ApiResult {
+    if r.worktree {
+        // Its own task: a client that disconnects must not leave a half-made worktree.
+        let room = tokio::spawn(async move {
+            let folder = r.folder.unwrap_or_default();
+            h.create_worktree_room(&folder, &r.providers).await
+        })
+        .await??;
+        return Ok(Json(
+            serde_json::to_value(room).map_err(anyhow::Error::from)?,
+        ));
+    }
     blocking_json(h, move |h| {
         let folder = r.folder.as_deref().map(str::trim).unwrap_or_default();
         h.create_labels_room(folder, &r.providers)

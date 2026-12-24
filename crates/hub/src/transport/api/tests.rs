@@ -2590,3 +2590,51 @@ async fn send_now_route_admits_only_a_waiting_message() {
     assert_eq!((status, body), (200, json!({ "ok": true })));
     assert_eq!(hub.take_answer_jobs().len(), 1);
 }
+
+#[tokio::test]
+async fn creation_survives_a_dropped_request() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(&repo);
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(name);
+        }
+        assert!(cmd.status().unwrap().success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "core.hooksPath", ".git/hooks"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
+    let request = serde_json::from_value(serde_json::json!({
+        "folder": repo, "providers": [{"provider": "claude"}], "worktree": true,
+    }))
+    .unwrap();
+
+    let response = rooms::create_room(State(hub.clone()), axum::Json(request));
+    let dropped = tokio::time::timeout(std::time::Duration::from_millis(500), response).await;
+    assert!(dropped.is_err(), "the request ended before it was dropped");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while hub.list_rooms().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no room was created");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}

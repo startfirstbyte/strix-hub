@@ -25,6 +25,7 @@ mod skill_tests;
 mod tests;
 mod turns;
 mod usage;
+mod worktree;
 
 use briefing::*;
 pub(crate) use master::{hand_off_after_failure, record_failed_turn};
@@ -122,6 +123,8 @@ pub struct Hub {
     /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
     /// Do not delete the uploaded file or `hub_attach`.
     pub(crate) files: Mutex<()>,
+    /// Held while a room worktree is created, so creations clean up only after themselves.
+    worktree_creation: tokio::sync::Mutex<()>,
     /// Per member: cancelled once the agent loop task of its latest turn has ended.
     pub(crate) turn_exits: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
     /// Active answer runs by member. Kept apart from `agent_runs`: a run is not a turn.
@@ -378,6 +381,7 @@ impl Hub {
             owner_key_hash: std::sync::OnceLock::new(),
             task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
+            worktree_creation: tokio::sync::Mutex::new(()),
             turn_exits: Mutex::new(HashMap::new()),
         }
     }

@@ -12,7 +12,7 @@ New Room can create a Git worktree for the room. Agents in that room work there,
 
 Facts come from `feat/master-handoff` at `1dfa96e6`. "Yes" under Verified means it was run in a scratch repository or read at the cited line. No Hub test or app run backs any rule.
 
-Step 1 of the [implementation order](#implementation-order) is merged (schema v49, pull request 90), so Current Rules C4 and C6 to C9 describe the code before it.
+Step 1 of the [implementation order](#implementation-order) is merged (schema v49, pull request 90), so Current Rules C4 and C6 to C9 describe the code before it. Step 2 adds `worktree: true` to `POST /api/rooms`; no screen offers it yet.
 
 ## Request
 
@@ -54,9 +54,10 @@ Step 1 of the [implementation order](#implementation-order) is merged (schema v4
 | C13 | The app gives up on a Hub call after 60 seconds. | [lib.rs](../../src-tauri/src/lib.rs) | Yes |
 | C14 | The Hub's Git runner keeps an inherited `GIT_DIR`. | `run` in [git.rs](../../crates/hub/src/projects/git.rs) | Yes |
 | C15 | In an Auto room, a Claude turn gets no saved rule, and every permission request goes to the user. Antigravity gets saved command rules only. Codex gets none. | `uses_saved_rule` in [claude.rs](../../crates/hub/src/agents/providers/claude.rs), `begin_in_turn_permission` in [live.rs](../../crates/hub/src/permissions/live.rs), `load_turn_rules` in [mod.rs](../../crates/hub/src/agents/providers/mod.rs) | Yes |
-| C16 | A Codex turn may write only under its member folder. | [codex.rs](../../crates/hub/src/agents/providers/codex.rs) | Unverified |
+| C16 | A Codex turn may write only under its member folder, and never to `.git`, so it asks before a commit in a project folder and in a worktree alike. | [codex.rs](../../crates/hub/src/agents/providers/codex.rs), `codex exec` 0.179.0 with `--sandbox workspace-write` on Windows | Yes |
 | C17 | A turn that waits for the writer lock posts one room event, and each waiting user message shows "Another agent is editing". Neither says which room holds the lock. | `note_queued_turn` in [scheduler.rs](../../crates/hub/src/agents/scheduler.rs), [queueStatus.ts](../../src/components/workspace/chat/queueStatus.ts) | Yes |
 | C18 | The user cannot cancel or move a waiting message. | No route or action does it; removing the member drops it, in [members.rs](../../crates/hub/src/hub/members.rs) | Yes |
+| C19 | An Antigravity writer edits files outside its folder with no card, in the Auto and default profiles, and commits in a worktree. A `write_file(<path>)` deny rule refuses both its file tool and its shell under that path. | agy 1.6.3 on Windows, in scratch repositories | Yes |
 
 C3 is why a worktree made by hand works today but loses the project's settings.
 
@@ -126,6 +127,10 @@ The agent gets no signal. A turn that waits for the writer lock has not started,
 
 A wait inside one room gets no suggestion, because a worktree room has one folder for all its agents.
 
+### The project folder of a worktree room
+
+The writer lock of a worktree room does not cover the project folder. Claude asks before editing it (C15), and Codex cannot write it without asking (C16). An Antigravity turn gets one deny rule for each entry at the root of the project's working tree except `.git` (C19). Denying the whole root would also deny `.git`, where the worktree keeps its index and commits. Full access gets no rule (K34).
+
 ## Changes
 
 | Rule | Becomes | Depends on the old rule |
@@ -173,7 +178,7 @@ C5 needs no change, because members already carry their own folder. C3 is avoide
 | K16 | Project deleted | Has worktree rooms | Each room follows K13 or K14. | `deleting_a_project_keeps_used_worktrees` |
 | K17 | Turn starts | Worktree removed by hand | Fails: "Project folder ... does not exist". The room shows its worktree as missing. The project is not marked missing. | `missing_worktree_does_not_mark_the_project_missing` |
 | K18 | Project moved | Worktree outside the project | Room folder is unchanged, and the room gets no move notice. The dialog says to run `git worktree repair`. | `moving_a_project_never_moves_worktree_room_members` |
-| K19 | Another room opens the worktree path | Worktree room writes | Waits, because of C1. | `a_room_on_a_worktree_path_waits` |
+| K19 | Another room opens the worktree path | Worktree room writes | Waits, because of C1. | `worktree_room_writes_beside_the_project_room` |
 | K20 | Watch or manual refresh | Worktree room on its own branch | The room shows that branch and links its PR, not the project folder's. | `refreshing_a_worktree_room_reads_its_worktree` |
 | K21 | Room deleted | No message, but new commits, a detached `HEAD`, or a rebase in progress | Worktree stays. | `deleting_a_room_keeps_a_worktree_with_commits` |
 | K22 | Room deleted | Untracked files hidden by config, or `assume-unchanged` edits | Worktree stays. | `deleting_keeps_hidden_changes` |
@@ -185,7 +190,7 @@ C5 needs no change, because members already carry their own folder. C3 is avoide
 | K28 | Create | Project moved or deleted meanwhile | Rejected and cleaned up. | `project_change_during_creation_rejects_the_room` |
 | K29 | Project folder changed to a worktree path, then back | Worktree room | Its members keep the worktree. | `moving_a_project_never_moves_worktree_room_members` |
 | K30 | Parent folder renamed, moving the repository and `.worktrees` | Worktree rooms | They show a missing worktree. No repair in the first version. | Accepted limit |
-| K31 | A worktree agent edits a project folder file | Auto room | The user is asked, as today (C15). | `worktree_writer_asks_before_editing_the_project_folder` |
+| K31 | A worktree agent edits a project folder file | Auto room | Claude asks the user (C15). Antigravity is refused (C19). | `a_worktree_turn_cannot_edit_the_project_folder` for Antigravity |
 | K32 | User opens a canvas link with a path in the worktree | Worktree room | The artboard opens. | `canvas_links_resolve_in_a_worktree_room` |
 | K33 | A writing agent edits a file in its worktree | Worktree room | Allowed without a prompt, as in a project folder today. | `worktree_writer_edits_its_own_folder` |
 | K34 | A worktree agent edits a project folder file | Full access | Not asked, because Full access is the user's answer. The writer lock does not cover the edit. | Accepted limit |
@@ -197,6 +202,7 @@ C5 needs no change, because members already carry their own folder. C3 is avoide
 | K40 | Lock holder changes | From another room to the same room | The offer goes away. | `the_offer_follows_the_lock_holder` |
 | K41 | User opens the offer | Message is waiting | New Room opens with the switch on. The message stays queued where it is. | `opening_the_offer_sends_nothing` |
 | K42 | User picks a folder in New Room | A write turn runs there | A hint names the room. The switch stays off. | `new_room_hints_at_a_busy_folder` |
+| K44 | An Antigravity worktree agent creates a file directly in the project root | Auto room | Allowed, because no rule names a file that does not exist yet. | Accepted limit |
 | K43 | A task that another agent woke waits | Another room writes | No offer, because only user messages are listed. | Accepted limit |
 
 Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark done, Cancel, label changes, usage limits, permission answers, low memory, closing a room, and a Hub restart during a turn keep their current results. None of them reads or changes which folder a room uses.
@@ -219,16 +225,15 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 
 - A new worktree has no ignored or untracked files. Agents may need to install dependencies, and the first build is slower and uses more disk.
 - A large repository may not check out within 45 seconds, so it cannot get a worktree.
-- An Antigravity turn may change files in the project folder without a card, through a saved command rule or its own file tools. **Unverified**. Test K31 with Antigravity before step 2.
+- An Antigravity worktree turn can still create a new file, or a new folder, directly in the project root (K44).
 - All worktrees share one stash. `git stash pop` in one room can apply another room's changes.
-- A linked worktree keeps its Git data in the main repository. Under C16, a Codex turn may be unable to commit there. **Unverified**.
 - Git exports `GIT_DIR` to hooks in a linked worktree. Tests run by a hook can then write to the main repository. This repository's `pre-push` hook unsets it. Other projects' hooks may not.
 - `git worktree add` runs the repository's `post-checkout` hook and does not initialize submodules.
 
 ## Implementation Order
 
 1. Done. Migration, `room_folder`, and every reader in C4 and C6 to C9, with no way to create a worktree yet. Nothing changes for users.
-2. Worktree creation and its failure cleanup.
+2. Done. Worktree creation, its failure cleanup, and the Antigravity deny rules. Deleting a worktree room keeps its worktree and branch until step 3.
 3. Deletion rules.
 4. New Room switch, header, environment panel, canvas links, and delete dialog.
 5. The worktree suggestion, after New Room can create one.
@@ -236,7 +241,7 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 
 ## Open Questions
 
-The requester answered every question on 2026-12-23, each as recommended. Q7 came from the review.
+The requester answered Q1 to Q8 on 2026-12-23 and Q9 on 2026-12-24. Q7 came from the review, and Q9 from the tests before step 2.
 
 | Question | Recommendation | Decides | Answer |
 | --- | --- | --- | --- |
@@ -248,6 +253,7 @@ The requester answered every question on 2026-12-23, each as recommended. Q7 cam
 | Q6. What if Codex cannot commit in a worktree (C16)? | Test it before step 2. Keep the sandbox as it is and let Codex ask for permission, because write access to the main `.git` also covers its hooks. | Requester | Accepted |
 | Q7. Must a worktree agent ask before editing files in the project folder, where it holds no writer lock? | Yes. | Requester | Yes. Auto rooms already ask a Claude agent (C15), so this needs no new rule code. |
 | Q8. Does the offer move the waiting message to the new room? | Not in the first version. C18 means it needs a way to cancel a queued message first. Until then the message still runs in its room, so sending it again in the new room would do the work twice. | Requester | No. A message belongs to the work of its room. While it waits, the user wants an answer, or to be told to wait. |
+| Q9. An Antigravity worktree agent can still create a new file in the project root (K44). Is that accepted? | Yes. Blocking it would also block commits in the worktree. | Requester | Accepted on 2026-12-24 |
 
 ## Review
 

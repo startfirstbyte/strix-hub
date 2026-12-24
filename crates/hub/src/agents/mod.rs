@@ -162,6 +162,9 @@ pub struct AgentJob {
     pub session: Option<String>,
     pub(crate) handoff_due: bool,
     pub(crate) folder: PathBuf,
+    /// The project folder of a room that works in a worktree. The room's writer lock does not
+    /// cover it, so a turn must not edit it.
+    pub(crate) protected_folder: Option<PathBuf>,
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     pub(crate) turn_access: Option<TurnAccess>,

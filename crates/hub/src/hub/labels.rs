@@ -191,25 +191,7 @@ impl Hub {
                     break c;
                 }
             };
-            tx.execute(
-                "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at)
-                 VALUES (?1, ?2, ?3, 'New room', '', 'review', 'auto', unixepoch())",
-                params![next_id(&tx, "rooms")?, code, project_id],
-            )?;
-            let rid = tx.last_insert_rowid();
-
-            let label_names = load_label_names(&tx, &parsed)?;
-            let mut master_member_id: Option<i64> = None;
-            for item in &parsed {
-                let mid = insert_room_provider(&tx, rid, folder, item, &label_names)?;
-                if item.master {
-                    master_member_id = Some(mid);
-                }
-            }
-            tx.execute(
-                "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
-                params![master_member_id, rid],
-            )?;
+            insert_labels_room(&tx, &code, project_id, folder, &parsed)?;
             tx.commit()?;
             code
         };
@@ -384,7 +366,8 @@ impl Hub {
     }
 }
 
-struct ParsedProvider {
+#[derive(Clone)]
+pub(super) struct ParsedProvider {
     provider: crate::agents::Provider,
     master: bool,
     label_ids: Vec<i64>,
@@ -393,7 +376,7 @@ struct ParsedProvider {
 }
 
 /// Check the request and pick the Master. The database is not read here.
-fn parse_room_providers(providers: &[NewRoomProvider]) -> Result<Vec<ParsedProvider>> {
+pub(super) fn parse_room_providers(providers: &[NewRoomProvider]) -> Result<Vec<ParsedProvider>> {
     if providers.is_empty() || providers.len() > 3 {
         bail!("Select one to three providers");
     }
@@ -438,7 +421,7 @@ fn parse_room_providers(providers: &[NewRoomProvider]) -> Result<Vec<ParsedProvi
     Ok(parsed)
 }
 
-fn load_label_names(
+pub(super) fn load_label_names(
     conn: &Connection,
     providers: &[ParsedProvider],
 ) -> Result<HashMap<i64, String>> {
@@ -455,6 +438,36 @@ fn load_label_names(
         }
     }
     Ok(label_names)
+}
+
+/// Write a new room and its team, whose members work in `folder`. Return the room ID.
+pub(super) fn insert_labels_room(
+    conn: &Connection,
+    code: &str,
+    project_id: i64,
+    folder: &str,
+    team: &[ParsedProvider],
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at)
+         VALUES (?1, ?2, ?3, 'New room', '', 'review', 'auto', unixepoch())",
+        params![next_id(conn, "rooms")?, code, project_id],
+    )?;
+    let rid = conn.last_insert_rowid();
+
+    let label_names = load_label_names(conn, team)?;
+    let mut master_member_id: Option<i64> = None;
+    for item in team {
+        let mid = insert_room_provider(conn, rid, folder, item, &label_names)?;
+        if item.master {
+            master_member_id = Some(mid);
+        }
+    }
+    conn.execute(
+        "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
+        params![master_member_id, rid],
+    )?;
+    Ok(rid)
 }
 
 /// Add one provider to the room with its labels and launch event. Return the member ID.
