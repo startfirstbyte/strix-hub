@@ -23,6 +23,11 @@ export default defineConfig(
     languageOptions: { globals: globals.browser },
   },
   {
+    // Embedded into artboards as a classic script, not an ES module.
+    files: ["src/canvas-probe/**/*.js"],
+    languageOptions: { sourceType: "script", globals: globals.browser },
+  },
+  {
     files: ["**/*.mjs"],
     languageOptions: { globals: globals.node },
   },

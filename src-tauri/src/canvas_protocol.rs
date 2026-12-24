@@ -4,10 +4,12 @@ use tauri::http::{Response, StatusCode};
 
 use super::call_raw;
 
-/// The script measures the size of the artboard content: after the upload is complete sends `{strixSize: {w, h}}` to the parent window (during 150 ms and 1.2 s to capture the late build content).
-/// Canvas uses it to show enough design when the agent doesn't declare `strix:size`.
-/// The script also moves the pinch/Ctrl+wheel and Ctrl+/-/0 in the iframe to the parent window for canvas zoom.
-const SIZE_PROBE: &str = "<script id=\"strix-probe\">(function(){function live(){var s=document.scripts,i;for(i=0;i<s.length;i++){if(s[i].id!=='strix-probe')return true;}return !!document.querySelector('[onclick],[onchange],[oninput],[onsubmit],[onkeydown],[onpointerdown],[onmousedown]');}function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{live:live(),w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});\naddEventListener('wheel',function(e){if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();\nparent.postMessage({strixWheel:{dy:e.deltaY,x:e.clientX,y:e.clientY}},'*');},{passive:false});\naddEventListener('keydown',function(e){if(e.key==='Escape'){parent.postMessage({strixKey:'Escape'},'*');return;}if(!(e.ctrlKey||e.metaKey)||e.altKey)return;var k=e.key;\nif(k==='='||k==='+'||k==='-'||k==='_'||k==='0'){e.preventDefault();parent.postMessage({strixKey:k},'*');}});})();</script>";
+/// The script added to each artboard: it reports the content size and forwards zoom input to the canvas.
+const SIZE_PROBE: &str = concat!(
+    "<script id=\"strix-probe\">",
+    include_str!("../../src/canvas-probe/probe.js"),
+    "</script>"
+);
 
 /// Insert the measured script before the last `</body>` (not connected to the end of the file).
 fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {

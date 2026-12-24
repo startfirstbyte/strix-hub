@@ -32,7 +32,8 @@ rust=true
 frontend=true
 if $changed; then
     files="$(git diff --name-only "$base"; git ls-files --others --exclude-standard)"
-    grep -qE '\.rs$|Cargo\.(toml|lock)$|^db/|clippy\.toml$' <<<"$files" || rust=false
+    # src/canvas-probe/ is compiled into the desktop app with include_str!.
+    grep -qE '\.rs$|Cargo\.(toml|lock)$|^db/|clippy\.toml$|^src/canvas-probe/' <<<"$files" || rust=false
     grep -qE '^src/|^scripts/.*\.mjs$|package(-lock)?\.json$|tsconfig|eslint|vite' <<<"$files" || frontend=false
 fi
 

@@ -12,7 +12,10 @@
     "isolatedModules": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    // For src/canvas-probe/probe.js; a `.js` file is checked only when it starts with `// @ts-check`.
+    "allowJs": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts"],
+  "exclude": ["src/**/*.mjs"]
 }
