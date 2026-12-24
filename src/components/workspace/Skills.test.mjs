@@ -217,6 +217,25 @@ test("stale save conflict shows notice, keeps draft, disables Save, and Load lat
   assert.equal(button("Save").disabled, true);
 });
 
+test("Discard during a save conflict starts over from the latest revision", async (t) => {
+  const client = newClient(t);
+  const serverLatest = { ...activeSkill, revision: 4, revision_id: 40, instructions: "Server revision 4 instructions." };
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: serverLatest }));
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "My unsaved draft text.");
+  await click(button("Save"));
+
+  await click(button("Discard changes"));
+
+  assert.doesNotMatch(text(), /This skill changed since you opened it/);
+  assert.equal(document.getElementById("skill-instructions").value, "Server revision 4 instructions.");
+  assert.match(text(), /Revision 4/);
+  assert.equal(button("Save").disabled, true);
+  assert.equal(button("Discard changes").disabled, true);
+});
+
 const isReadOnly = (el) => el.hasAttribute("readOnly") || el.hasAttribute("readonly") || Boolean(el.readOnly);
 
 test("archived skill opens read-only with Restore and restores back to active", async (t) => {

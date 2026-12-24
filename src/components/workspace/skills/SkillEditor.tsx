@@ -173,20 +173,25 @@ export default function SkillEditor({
   const canSave = !busy && !archived && conflict === null && readingFiles === 0 && (isNew || dirty);
   const canDiscard = !busy && !archived && (isNew || dirty || conflict !== null);
 
+  /** Starts the draft over from a saved revision, dropping what belonged to the old one. */
+  function startFrom(saved: SkillDetail) {
+    draftEpochRef.current += 1;
+    setBase(saved);
+    setName(saved.name);
+    setDescription(saved.description);
+    setInstructions(saved.instructions);
+    docs.reset(saved.documents);
+    scripts.reset(saved.scripts);
+    setFieldErrors({});
+    setConflict(null);
+    setCopiedDraft(false);
+    setActionError(null);
+  }
+
   function applyOutcome(outcome: SaveOutcome, wasNew: boolean) {
     switch (outcome.status) {
       case "saved":
-        draftEpochRef.current += 1;
-        setBase(outcome.skill);
-        setName(outcome.skill.name);
-        setDescription(outcome.skill.description);
-        setInstructions(outcome.skill.instructions);
-        docs.reset(outcome.skill.documents);
-        scripts.reset(outcome.skill.scripts);
-        setFieldErrors({});
-        setConflict(null);
-        setCopiedDraft(false);
-        setActionError(null);
+        startFrom(outcome.skill);
         onSaved(outcome.skill, wasNew);
         return;
       case "invalid":
@@ -248,35 +253,14 @@ export default function SkillEditor({
       onDiscardNew();
       return;
     }
-    const target = conflict ?? base;
-    draftEpochRef.current += 1;
-    setBase(target);
-    setName(target.name);
-    setDescription(target.description);
-    setInstructions(target.instructions);
-    docs.reset(target.documents);
-    scripts.reset(target.scripts);
-    setFieldErrors({});
-    setConflict(null);
-    setCopiedDraft(false);
-    setActionError(null);
+    startFrom(conflict ?? base);
     if (conflict) onLoadLatest(conflict);
   }
 
   function loadLatest() {
     if (!conflict) return;
     const latest = conflict;
-    draftEpochRef.current += 1;
-    setBase(latest);
-    setName(latest.name);
-    setDescription(latest.description);
-    setInstructions(latest.instructions);
-    docs.reset(latest.documents);
-    scripts.reset(latest.scripts);
-    setFieldErrors({});
-    setConflict(null);
-    setCopiedDraft(false);
-    setActionError(null);
+    startFrom(latest);
     onLoadLatest(latest);
   }
 
