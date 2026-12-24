@@ -385,12 +385,25 @@ mod tests {
             .collect()
     }
 
+    /// Whether `prompt` belongs to a turn in the room `code`. A code is random, so it can also spell
+    /// part of an ordinary word of the prompt.
+    fn is_turn_in(prompt: &str, code: &str) -> bool {
+        prompt.contains(&format!("in Strix room {code}."))
+    }
+
+    #[test]
+    fn a_room_code_that_spells_part_of_a_word_matches_only_its_own_turn() {
+        let prompt = "You are Coder in Strix room abcd. State the reason.";
+        assert!(is_turn_in(prompt, "abcd"));
+        assert!(!is_turn_in(prompt, "reas"));
+    }
+
     /// Each room runs correctly once.
     fn assert_ran_once_each(dir: &Path, codes: &[String]) {
         let prompts = runs(dir);
         assert_eq!(prompts.len(), codes.len());
         for code in codes {
-            let n = prompts.iter().filter(|p| p.contains(code.as_str())).count();
+            let n = prompts.iter().filter(|p| is_turn_in(p, code)).count();
             assert_eq!(n, 1, "Room {code}");
         }
     }
@@ -456,7 +469,7 @@ mod tests {
                 let ran_in: Vec<usize> = runs(dir)
                     .iter()
                     .enumerate()
-                    .filter(|(_, prompt)| prompt.contains(c.as_str()))
+                    .filter(|(_, prompt)| is_turn_in(prompt, c))
                     .map(|(n, _)| n + 1)
                     .collect();
                 format!(
