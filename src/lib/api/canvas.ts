@@ -10,6 +10,11 @@ export interface CanvasBoard {
   height: number | null;
   /** Topic group declared in <meta name="strix:group" content="Header">; null boards group by device width. */
   group: string | null;
+  /**
+   * Changes when what the artboard shows does, so only its own frame reloads. Absent when the app is
+   * using an older Hub that was already running on the port.
+   */
+  version?: string;
 }
 
 export interface Canvas {
@@ -18,7 +23,7 @@ export interface Canvas {
 }
 
 /** URL for the iframe artboard: `strixcanvas` special protocol, carrying the sandbox CSP header. */
-export function canvasUrl(code: string, page: string, file: string, version: number): string {
+export function canvasUrl(code: string, page: string, file: string, version: number | string): string {
   return `${convertFileSrc(`${code}/${page}/${file}`, "strixcanvas")}?v=${version}`;
 }
 

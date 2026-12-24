@@ -951,3 +951,38 @@ async fn project_files_reject_symlinks_that_leave_the_project() {
         serde_json::json!([])
     );
 }
+
+#[test]
+fn an_artboard_version_changes_with_its_own_file_or_the_kit_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join(".strix/canvas");
+    std::fs::create_dir_all(c.join("home")).unwrap();
+    std::fs::create_dir_all(c.join("_kit")).unwrap();
+    std::fs::write(c.join("home/A.html"), "<p>a</p>").unwrap();
+    std::fs::write(c.join("home/B.html"), "<p>b</p>").unwrap();
+    let versions = || {
+        let pages = serde_json::to_value(listed_pages(dir.path())).unwrap();
+        let of = |index: usize| {
+            pages[0]["boards"][index]["version"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(pages[0]["boards"][0]["file"], "A.html");
+        (of(0), of(1))
+    };
+
+    let (a, b) = versions();
+    assert_eq!(versions(), (a.clone(), b.clone()));
+
+    // A different size, so the change shows even within one second.
+    std::fs::write(c.join("home/A.html"), "<p>a, changed</p>").unwrap();
+    let (changed_a, same_b) = versions();
+    assert_ne!(changed_a, a);
+    assert_eq!(same_b, b);
+
+    std::fs::write(c.join("_kit/kit.css"), ":root{--ink:#111}").unwrap();
+    let (with_kit_a, with_kit_b) = versions();
+    assert_ne!(with_kit_a, changed_a);
+    assert_ne!(with_kit_b, same_b);
+}

@@ -377,3 +377,57 @@ test("Run shows a desktop artboard edge to edge and keeps a phone artboard at it
     notifyManager.setScheduler((callback) => setTimeout(callback, 0));
   }
 });
+
+/** Renders the panel over two declared-size artboards of one page. */
+async function renderBoards(t, boards) {
+  // Registered first, so the panel unmounts while the DOM is still installed.
+  let root, client;
+  t.after(async () => {
+    await act(async () => root?.unmount());
+    client?.clear();
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  });
+  const { window, document } = installDom(t);
+  installTauri(window, async ({ path }) => {
+    assert.equal(path, "/rooms/demo/canvas");
+    return { version: 7, pages: [{ name: "Home", boards }] };
+  });
+  const { Canvas, createRoot } = await loadCanvas(t);
+  client = new QueryClient();
+  root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
+    code: "demo", version: 7, full: false, onExpand() {}, onClose() {},
+  }))));
+  return { window, document };
+}
+
+const sized = (file, fields) => ({ file, bytes: 10, modified: 100, width: 400, height: 300, group: null, ...fields });
+
+test("each artboard is loaded with its own version, or the canvas version from an older Hub", async (t) => {
+  const { document } = await renderBoards(t, [sized("A.html", { version: "a1" }), sized("B.html")]);
+
+  assert.deepEqual([...document.querySelectorAll("iframe.board")].map((frame) => frame.getAttribute("src")),
+    ["about:blank?v=a1", "about:blank?v=7"]);
+});
+
+test("panning moves the canvas without rendering the artboards again", async (t) => {
+  // Each render of an artboard formats its modification time once.
+  const rendered = t.mock.method(Date.prototype, "toLocaleTimeString");
+  const { window, document } = await renderBoards(t, [sized("A.html"), sized("B.html")]);
+  const fire = (type, clientX) => act(async () => {
+    const event = Object.assign(new window.Event(type, { bubbles: true }), { clientX, clientY: 0 });
+    document.querySelector(".canvas-area").dispatchEvent(event);
+  });
+  await act(async () => document.querySelector('[aria-label="Pan"]').click());
+  const position = () => document.querySelector(".boards").style.transform;
+  const before = { renders: rendered.mock.callCount(), position: position() };
+
+  await fire("pointerdown", 0);
+  await fire("pointermove", 40);
+  await fire("pointermove", 80);
+  await fire("pointerup", 80);
+
+  assert.notEqual(position(), before.position);
+  assert.equal(rendered.mock.callCount(), before.renders);
+});
