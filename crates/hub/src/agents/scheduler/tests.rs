@@ -884,3 +884,26 @@ fn a_stopped_member_does_not_restart_for_another_attempt_at_its_failed_task() {
         .unwrap();
     assert!(!is_paused(&hub, &mut cooldown, codex));
 }
+
+#[test]
+fn a_request_queued_for_quota_carries_the_reset_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let member = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    hub.post_user(&room.code, "@Claude start").unwrap();
+    let queued = || hub.queued_requests(&room.code).unwrap().remove(0);
+    assert_eq!((queued().reason, queued().retry_at), ("queued", None));
+
+    let reset: i64 = hub
+        .conn()
+        .query_row(
+            "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1 RETURNING quota_until",
+            [member],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((queued().reason, queued().retry_at), ("quota", Some(reset)));
+}

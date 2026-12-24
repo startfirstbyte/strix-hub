@@ -40,6 +40,8 @@ export interface QueuedRequest {
   member_id: number;
   label: string;
   reason: "queued" | "working" | "busy" | "retry" | "stopped" | "quota";
+  /** When the quota resets, in Unix seconds; set only for `quota`. */
+  retry_at: number | null;
   message_id: number;
   preview: string;
   /** The message can be answered now, beside the member's turns. */

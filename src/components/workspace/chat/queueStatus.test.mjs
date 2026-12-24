@@ -17,3 +17,12 @@ test("says a replied message runs later, unless it waits for something the user 
   assert.equal(queuedStatus(request), "Queued for Claude · Replied, runs later");
   assert.equal(queuedStatus({ ...request, reason: "quota" }), "Queued for Claude · Waiting for quota reset");
 });
+
+test("shows when the quota resets, when the Hub knows it", () => {
+  const request = { member_id: 1, label: "Claude", reason: "quota", message_id: 9, preview: "status?" };
+  assert.match(
+    queuedStatus({ ...request, retry_at: 1_800_000_000 }),
+    /^Queued for Claude · Quota resets \w{3} \d+/,
+  );
+  assert.equal(queuedStatus({ ...request, retry_at: null }), "Queued for Claude · Waiting for quota reset");
+});
