@@ -5137,10 +5137,15 @@ fn task_action_takes_only_its_four_exact_words() {
             "{action}"
         );
     }
-    for action in ["retry", "cancel", "done"] {
+    for (action, error) in [
+        ("retry", "Task #1 does not exist"),
+        ("cancel", "Task #1 does not exist"),
+        ("done", "Task #1 does not exist"),
+        ("review", "Task #1 is not waiting for a review decision"),
+    ] {
         assert_eq!(
             h.task_action(1, action).unwrap_err().to_string(),
-            "Task #1 does not exist",
+            error,
             "{action}"
         );
     }

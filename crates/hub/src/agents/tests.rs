@@ -2923,7 +2923,7 @@ fn every_provider_is_read_back_from_its_api_name_and_stored_app() {
 }
 
 #[test]
-fn the_longest_hold_names_the_queue_reason_and_only_a_run_in_the_way_offers_send_now() {
+fn a_hold_on_the_member_outranks_a_run_in_the_way_and_only_the_run_offers_send_now() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
@@ -2950,6 +2950,9 @@ fn the_longest_hold_names_the_queue_reason_and_only_a_run_in_the_way_offers_send
     hub.set_agent_status(id, "working", Some(1)).unwrap();
     holds("working", true);
     hub.note_queued_turn(id, "Claude");
+    holds("busy", true);
+    // An entry stays while the retried turn runs; once expired it holds nothing.
+    retry_until(super::scheduler::unix_now() - 1);
     holds("busy", true);
     retry_until(super::scheduler::unix_now() + 60);
     holds("retry", false);

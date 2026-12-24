@@ -28,7 +28,7 @@ enum TaskAction {
 }
 
 /// An action that moves the task to another status.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum TaskChange {
     Retry,
     Cancel,
@@ -342,9 +342,12 @@ impl Hub {
 
             let target = Target::Known(task_id, from);
             // Validate the source before reporting a removed assignee, as in the original API.
-            if change == TaskChange::Retry && m_status == "removed" {
-                status::validate_retry(task_id, from)?;
-                bail!("{m_label} has left the room");
+            match change {
+                TaskChange::Retry if m_status == "removed" => {
+                    status::validate_retry(task_id, from)?;
+                    bail!("{m_label} has left the room");
+                }
+                TaskChange::Retry | TaskChange::Cancel | TaskChange::Done => {}
             }
             status::apply(&tx, target, Actor::User, event)?;
             let woken = match change {
@@ -380,15 +383,17 @@ impl Hub {
                 TaskChange::Done => dispatch_and_report(&tx, room_id)?,
             };
             tx.commit()?;
-            if change == TaskChange::Cancel {
-                self.cancel_task_turn(member_id, task_id);
+            match change {
+                TaskChange::Cancel => {
+                    self.cancel_task_turn(member_id, task_id);
+                }
+                TaskChange::Retry | TaskChange::Done => {}
             }
             woken
         };
-        if change == TaskChange::Retry {
-            self.wake_for_user(&woken);
-        } else {
-            self.wake(&woken);
+        match change {
+            TaskChange::Retry => self.wake_for_user(&woken),
+            TaskChange::Cancel | TaskChange::Done => self.wake(&woken),
         }
         Ok(())
     }

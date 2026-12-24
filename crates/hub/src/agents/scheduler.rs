@@ -43,7 +43,7 @@ pub(crate) enum QueueReason {
 }
 
 impl QueueReason {
-    /// The first reason that applies, starting with the one that holds a request longest.
+    /// The first reason that applies: a hold on the member outranks a run that is in the way.
     /// `retry_until` is the member's unexpired entry in `Hub::retry_until`.
     fn of(quota_reset: Option<i64>, retry_until: Option<i64>, busy: bool, working: bool) -> Self {
         match (quota_reset, retry_until, busy, working) {
