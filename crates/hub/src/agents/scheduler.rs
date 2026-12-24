@@ -131,6 +131,16 @@ impl Hub {
             .collect()
     }
 
+    /// When the next automatic attempt is due, by member, for those waiting out a failed turn.
+    pub(crate) fn pending_retries(&self) -> HashMap<i64, i64> {
+        let now = unix_now();
+        crate::lock_or_recover(&self.retry_until, "retry_until")
+            .iter()
+            .filter(|(_, until)| **until > now && **until != RETRY_STOPPED)
+            .map(|(&member, &until)| (member, until))
+            .collect()
+    }
+
     /// A cancelled or superseded turn must not replace the agent's error state.
     pub(crate) fn finish_turn_since(
         &self,

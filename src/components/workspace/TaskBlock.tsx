@@ -2,9 +2,10 @@ import { useMemo } from "react";
 import type { Attachment, Member, Message, PlanView, TaskAction } from "../../lib/api";
 import type { FileRef } from "../../lib/reply";
 import { groupTaskMessages } from "./task/taskMessages";
+import type { BlockerLinks } from "./task/TaskBlocker";
 import TaskRow from "./task/TaskRow";
 
-export interface TaskBlockProps {
+export interface TaskBlockProps extends BlockerLinks {
   plan: PlanView;
   members: Member[];
   messages: Message[];
@@ -22,6 +23,8 @@ export function TaskBlock({
   onAction,
   onOpenFile,
   onOpenPath,
+  onOpenTask,
+  onOpenApproval,
 }: TaskBlockProps) {
   const byTaskId = useMemo(() => groupTaskMessages(messages), [messages]);
   if (!plan.tasks.length) return null;
@@ -40,6 +43,8 @@ export function TaskBlock({
           onAction={onAction}
           onOpenFile={onOpenFile}
           onOpenPath={onOpenPath}
+          onOpenTask={onOpenTask}
+          onOpenApproval={onOpenApproval}
         />
       ))}
     </div>

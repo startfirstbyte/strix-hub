@@ -90,4 +90,18 @@ When the room has no other provider at all, the task records a visible self-chec
 - A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
 - The Master gets a plan report each time a task of the plan is blocked or uses up its attempts. Once no task of the plan is stopped, the next outcome of the plan is reported again. Automatic attempts in between are not reported.
 
+### What a Waiting Task Shows
+
+The task list says what holds a task that is not progressing. It only reads what the Hub stores, so it changes no task state. [Wait reasons](../../crates/hub/src/tasks/wait.rs).
+
+| Cause | What the task row and its detail show |
+| --- | --- |
+| Unfinished dependency | The labels of the blocking tasks. Choosing one opens that task. |
+| Pending permission request | A link to the approval card. It comes before any other reason of a running task. |
+| Question for the user or an agent | Who must answer and the question: the note of the wait, else the assignee's last message on the task. |
+| Usage limit | The reported reset as the retry time, or that the reset is unknown. A task that waits for an agent with a known reset shows it too. |
+| Failed turn with an automatic attempt pending | The time of the next attempt. |
+
+A task that waits for the writer lock, a busy agent or free memory still shows **Queued**.
+
 [^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.

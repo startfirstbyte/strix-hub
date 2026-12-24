@@ -5,6 +5,7 @@ import { Icon } from "../../../lib/icons";
 import { groupRuns } from "../../../lib/activity";
 import { ToolText } from "../ToolText";
 import { providerMeta } from "./providerMeta";
+import TaskBlocker, { type BlockerLinks } from "./TaskBlocker";
 import TaskFile, { stopSummaryKey } from "./TaskFile";
 import { duration, Elapsed, taskStatus } from "./taskStatus";
 import TaskTalk from "./TaskTalk";
@@ -33,7 +34,9 @@ export default function TaskRow({
   onAction,
   onOpenFile,
   onOpenPath,
-}: {
+  onOpenTask,
+  onOpenApproval,
+}: BlockerLinks & {
   task: TaskView;
   member?: Member;
   members: Member[];
@@ -66,7 +69,7 @@ export default function TaskRow({
   const isMutedTitle = state === "waiting_dep" || state === "cancelled";
   const isTerminal = state === "done" || state === "cancelled";
 
-  const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member);
+  const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member, { onOpenTask, onOpenApproval });
   const fileChips = state === "done" && taskAttachments.map((file) => (
     <TaskFile key={file.id} summary file={file} onOpenFile={onOpenFile} />
   ));
@@ -95,12 +98,13 @@ export default function TaskRow({
   const currentTool = live?.current ?? null;
   const hasSteps = steps.length > 0;
   const hasTools = tools.length > 0 || currentTool !== null;
-  const waitingText = task.waiting_for ? `Starts when ${task.waiting_for} is done.` : "Waiting for dependencies.";
+  // The blocker line already quotes the note of a question.
+  const noteIsQuestion = (task.wait?.kind === "user" || task.wait?.kind === "provider") && task.wait.question !== null;
   const showDoneToolSummary =
     state === "done" && !hasSteps && !hasTools && taskMessages.length === 0 && (!task.note || task.tool_count > 0);
 
   return (
-    <details className={compact ? "task task-narrow" : "task"}>
+    <details className={compact ? "task task-narrow" : "task"} data-task-id={task.id}>
       <summary>
         <span className={`st ${statusIconClass}`}>{statusIcon}</span>
         {compact ? (
@@ -165,8 +169,9 @@ export default function TaskRow({
             )}
           </div>
         )}
-        {task.note && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
-        {!task.note && state === "waiting_dep" && <div className="small muted">{waitingText}</div>}
+        <TaskBlocker task={task} assignee={member?.label ?? prov.name}
+          onOpenTask={onOpenTask} onOpenApproval={onOpenApproval} />
+        {task.note && !noteIsQuestion && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
         {showDoneToolSummary && (
           <div className="small muted num">
             {task.tool_count} {task.tool_count === 1 ? "tool call" : "tool calls"}

@@ -4954,3 +4954,175 @@ fn a_handoff_logs_ids_without_task_text() {
     }
     assert!(!line.contains("Work"), "{line}");
 }
+
+fn shown(h: &Hub, room: &str, task: usize) -> serde_json::Value {
+    serde_json::to_value(&h.room_tasks(room).unwrap()[0].tasks[task]).unwrap()
+}
+
+fn set_quota(h: &Hub, member: i64, until: i64) {
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = ?2 WHERE id = ?1",
+            params![member, until],
+        )
+        .unwrap();
+}
+
+fn in_one_hour() -> i64 {
+    chrono::Utc::now().timestamp() + 3600
+}
+
+/// The worker's running turn on task 1, so it can report a wait.
+fn running_turn(h: &Hub, worker: i64, key: &str) -> TurnStart {
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(key).unwrap();
+    turn
+}
+
+#[test]
+fn a_dependency_wait_names_the_blocking_task_until_it_is_done() {
+    let h = hub();
+    let (room, _, key, _, _) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(Some("ui"), "Design", "Design login", None),
+            spec(Some("code"), "Code", "Code login", Some(vec!["ui"])),
+        ],
+    )
+    .unwrap();
+
+    let view = shown(&h, &room, 1);
+    assert_eq!(view["state"], "waiting_dep");
+    assert_eq!(view["waiting_for"], "Design");
+    assert_eq!(
+        view["wait"],
+        serde_json::json!({
+            "kind": "dependencies",
+            "tasks": [{"id": 1, "label": "Design", "title": "Design login"}],
+        })
+    );
+
+    h.task_action(1, "done").unwrap();
+    assert!(shown(&h, &room, 1)["wait"].is_null());
+}
+
+#[test]
+fn a_wait_for_the_user_shows_the_question() {
+    let h = hub();
+    let (room, _, worker, key) = assigned_worker(&h, "Code");
+    running_turn(&h, worker, &key);
+    assert!(shown(&h, &room, 0)["wait"].is_null());
+
+    h.update_task(&key, 1, "waiting", Some("user"), Some("Which color?"))
+        .unwrap();
+
+    let view = shown(&h, &room, 0);
+    assert_eq!(view["state"], "needs_user");
+    assert_eq!(
+        view["wait"],
+        serde_json::json!({"kind": "user", "question": "Which color?"})
+    );
+}
+
+#[test]
+fn a_provider_wait_shows_the_question_and_the_quota_reset_of_who_must_answer() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    running_turn(&h, worker, &key);
+    h.update_task(
+        &key,
+        1,
+        "waiting",
+        Some("provider"),
+        Some("@Claude which API?"),
+    )
+    .unwrap();
+
+    let view = shown(&h, &room, 0);
+    assert_eq!(view["state"], "waiting_provider");
+    assert_eq!(view["waiting_for"], "Claude");
+    assert_eq!(
+        view["wait"],
+        serde_json::json!({"kind": "provider", "question": "@Claude which API?", "retry_at": null})
+    );
+
+    let reset = in_one_hour();
+    set_quota(&h, master, reset);
+    assert_eq!(shown(&h, &room, 0)["wait"]["retry_at"], reset);
+}
+
+#[test]
+fn a_permission_wait_points_at_the_pending_request() {
+    let h = hub();
+    let (room, _, worker, key) = assigned_worker(&h, "Code");
+    running_turn(&h, worker, &key);
+    let request = h
+        .add_permission_requests(
+            worker,
+            &[crate::permissions::Denial {
+                tool_name: "Bash".into(),
+                input: serde_json::json!({"command": "cargo test"}),
+            }],
+        )
+        .unwrap()[0];
+
+    let view = shown(&h, &room, 0);
+    assert_eq!(view["state"], "needs_user");
+    assert_eq!(
+        view["wait"],
+        serde_json::json!({"kind": "approval", "request_id": request})
+    );
+
+    h.decide_permission(request, "once", None, None).unwrap();
+    assert!(shown(&h, &room, 0)["wait"].is_null());
+}
+
+#[test]
+fn a_task_held_by_quota_shows_the_reset_time_when_one_is_known() {
+    let h = hub();
+    let (room, _, worker, _) = assigned_worker(&h, "Code");
+    assert!(shown(&h, &room, 0)["wait"].is_null());
+
+    let reset = in_one_hour();
+    set_quota(&h, worker, reset);
+    assert_eq!(
+        shown(&h, &room, 0)["wait"],
+        serde_json::json!({"kind": "quota", "retry_at": reset})
+    );
+
+    // A limit without a reported reset is only in the recorded stage.
+    h.conn()
+        .execute("UPDATE members SET quota_until = NULL", [])
+        .unwrap();
+    h.conn()
+        .execute(
+            "INSERT INTO task_stage_history(task_id, stage, reason) VALUES (1, 'wait', 'quota')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        shown(&h, &room, 0)["wait"],
+        serde_json::json!({"kind": "quota", "retry_at": null})
+    );
+}
+
+#[test]
+fn a_failed_turn_shows_when_the_hub_tries_again() {
+    let h = hub();
+    let (room, _, worker, key) = assigned_worker(&h, "Code");
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(shown(&h, &room, 0)["state"], "failed");
+
+    let retry_at = in_one_hour();
+    crate::lock_or_recover(&h.retry_until, "retry_until").insert(worker, retry_at);
+    assert_eq!(
+        shown(&h, &room, 0)["wait"],
+        serde_json::json!({"kind": "retry", "retry_at": retry_at})
+    );
+
+    // A member that used up its attempts has no next one.
+    crate::lock_or_recover(&h.retry_until, "retry_until").insert(worker, i64::MAX);
+    assert!(shown(&h, &room, 0)["wait"].is_null());
+}

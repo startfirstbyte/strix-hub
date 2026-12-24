@@ -34,7 +34,7 @@ impl TaskStatus {
         Self::Cancelled,
     ];
 
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Todo => "todo",
             Self::Queued => "queued",

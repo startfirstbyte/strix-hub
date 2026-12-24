@@ -9,6 +9,7 @@ use super::dispatch::{
 use super::handoff;
 use super::retry;
 use super::status::{self, Actor, Event, Target, TaskStatus};
+use super::wait::{Blockers, Subject};
 use super::{PlanView, TaskView, UpdateState};
 use crate::{
     activity::{DoneTool, Step},
@@ -16,45 +17,8 @@ use crate::{
         verification::{self, Evidence},
         workflow,
     },
-    hub::{Hub, insert_message, room_id, room_members},
-    permissions::REQUEST_TTL_SECS,
-    text,
+    hub::{Hub, insert_message, room_id},
 };
-
-fn find_target_provider(
-    conn: &Connection,
-    room_id: i64,
-    task_id: i64,
-    owner_id: i64,
-    note: Option<&str>,
-) -> Result<Option<String>> {
-    let members = room_members(conn, room_id)?;
-    let match_in = |text: &str| -> Option<String> {
-        let mentions = text::mentions(text);
-        for name in &mentions {
-            if let Some(rm) = members
-                .iter()
-                .find(|rm| rm.id != owner_id && text::same_name(name, &rm.label))
-            {
-                return Some(rm.label.clone());
-            }
-        }
-        None
-    };
-    if let Some(n) = note
-        && let Some(found) = match_in(n)
-    {
-        return Ok(Some(found));
-    }
-    let last_body: Option<String> = conn
-        .query_row(
-            "SELECT body FROM messages WHERE task_id = ?1 AND member_id = ?2 ORDER BY id DESC LIMIT 1",
-            params![task_id, owner_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(last_body.as_deref().and_then(match_in))
-}
 
 impl Hub {
     #[cfg(test)]
@@ -184,33 +148,13 @@ struct RawTask {
     label: String,
     title: String,
     brief: String,
-    status: String,
+    status: TaskStatus,
     waiting_on: Option<String>,
     note: Option<String>,
     run_seconds: i64,
     tool_count: i64,
     steps_json: String,
     tools_json: String,
-}
-
-fn load_incomplete_deps(conn: &Connection, rid: i64) -> Result<HashMap<i64, Vec<String>>> {
-    let mut incomplete_deps: HashMap<i64, Vec<String>> = HashMap::new();
-    let mut dep_stmt = conn.prepare(
-        "SELECT d.task_id, l.name
-         FROM task_deps d
-         JOIN tasks t ON t.id = d.task_id
-         JOIN plans p ON p.id = t.plan_id
-         JOIN tasks dep ON dep.id = d.depends_on
-         JOIN labels l ON l.id = dep.label_id
-         WHERE p.room_id = ?1
-           AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
-         ORDER BY dep.id ASC",
-    )?;
-    for row in dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (tid, label) = row?;
-        incomplete_deps.entry(tid).or_default().push(label);
-    }
-    Ok(incomplete_deps)
 }
 
 fn load_raw_tasks(conn: &Connection, rid: i64) -> Result<Vec<RawTask>> {
@@ -251,30 +195,17 @@ fn map_task_view(
     conn: &Connection,
     rid: i64,
     rt: RawTask,
-    incomplete_deps: &HashMap<i64, Vec<String>>,
-    pending_perm_tasks: &HashSet<i64>,
+    blockers: &Blockers,
     review_decisions: &HashSet<i64>,
 ) -> Result<TaskView> {
-    let (state, waiting_for) = match rt.status.as_str() {
-        "todo" => match incomplete_deps.get(&rt.id) {
-            Some(labels) if !labels.is_empty() => {
-                ("waiting_dep".to_string(), Some(labels.join(", ")))
-            }
-            _ => ("todo".to_string(), None),
-        },
-        "running" => {
-            if pending_perm_tasks.contains(&rt.id) || rt.waiting_on.as_deref() == Some("user") {
-                ("needs_user".to_string(), None)
-            } else if rt.waiting_on.as_deref() == Some("provider") {
-                let target =
-                    find_target_provider(conn, rid, rt.id, rt.member_id, rt.note.as_deref())?;
-                ("waiting_provider".to_string(), target)
-            } else {
-                ("running".to_string(), None)
-            }
-        }
-        other => (other.to_string(), None),
+    let subject = Subject {
+        id: rt.id,
+        member_id: rt.member_id,
+        status: rt.status,
+        waiting_on: rt.waiting_on.as_deref(),
+        note: rt.note.as_deref(),
     };
+    let shown = blockers.show(conn, rid, &subject)?;
     let steps: Vec<Step> = serde_json::from_str(&rt.steps_json).unwrap_or_default();
     let tools: Vec<DoneTool> = serde_json::from_str(&rt.tools_json).unwrap_or_default();
     Ok(TaskView {
@@ -284,8 +215,9 @@ fn map_task_view(
         label: rt.label,
         title: rt.title,
         brief: rt.brief,
-        state,
-        waiting_for,
+        state: shown.state.to_string(),
+        waiting_for: shown.waiting_for,
+        wait: shown.wait,
         can_request_review: review_decisions.contains(&rt.id),
         note: rt.note,
         run_seconds: rt.run_seconds,
@@ -298,6 +230,8 @@ fn map_task_view(
 impl Hub {
     /// A list of plans and tasks of a room to display on the interface.
     pub(crate) fn room_tasks(&self, code: &str) -> Result<Vec<PlanView>> {
+        // Read before the database lock: the retry times have their own.
+        let retries = self.pending_retries();
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let raw_plans: Vec<(i64, Option<i64>, i64)> = conn
@@ -310,28 +244,14 @@ impl Hub {
             return Ok(Vec::new());
         }
 
-        let incomplete_deps = load_incomplete_deps(&conn, rid)?;
-        let pending_perm_tasks: HashSet<i64> = conn
-            .prepare(
-                "SELECT DISTINCT task_id FROM permission_requests
-                 WHERE room_id = ?1 AND task_id IS NOT NULL AND status = 'pending' AND created_at >= unixepoch() - ?2",
-            )?
-            .query_map(params![rid, REQUEST_TTL_SECS], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+        let blockers = Blockers::load(&conn, rid, retries)?;
         let review_decisions = workflow::tasks_awaiting_review_decision(&conn, rid)?;
         let raw_tasks = load_raw_tasks(&conn, rid)?;
 
         let mut by_plan: HashMap<i64, Vec<TaskView>> = HashMap::new();
         for rt in raw_tasks {
             let plan_id = rt.plan_id;
-            let view = map_task_view(
-                &conn,
-                rid,
-                rt,
-                &incomplete_deps,
-                &pending_perm_tasks,
-                &review_decisions,
-            )?;
+            let view = map_task_view(&conn, rid, rt, &blockers, &review_decisions)?;
             by_plan.entry(plan_id).or_default().push(view);
         }
 
