@@ -102,14 +102,12 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
                 <span className="nav-project-name">{group.title}</span>{Icon.chevronDown(14)}
                 {isCollapsed && <span className="nav-count">{group.rooms.length}</span>}
                 {hiddenPending > 0 && <span className="badge">{hiddenPending}</span>}</button>
-              {group.folder && <button className="nav-pin nav-project-add" aria-label={`New room in ${group.title}`}
-                title={`New room in ${group.title}`}
-                onClick={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}>{Icon.plus(16)}</button>}
               {group.folder && group.projectId != null && <ProjectActions
                 project={{ id: group.projectId, name: group.title, folder: group.folder,
                   openRooms: group.rooms.length,
                   folderMissing: group.rooms.some(room => room.folder_missing),
                   hasWorktrees: group.rooms.some(room => room.work_folder) }}
+                onNewRoom={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}
                 onUpdateProject={props.onUpdateProject} onDeleteProject={props.onDeleteProject} />}
             </div>
             {!isCollapsed && group.rooms.map(renderRoom)}

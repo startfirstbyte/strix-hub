@@ -20,10 +20,10 @@ interface ProjectSummary {
 }
 
 /** Position of "Change folder" in the menu. */
-const CHANGE_FOLDER = 1;
+const CHANGE_FOLDER = 2;
 
-export default function ProjectActions({ project, onUpdateProject, onDeleteProject }:
-  ProjectHandlers & { project: ProjectSummary }) {
+export default function ProjectActions({ project, onNewRoom, onUpdateProject, onDeleteProject }:
+  ProjectHandlers & { project: ProjectSummary; onNewRoom: () => void }) {
   const menu = useRef<ActionMenuHandle>(null);
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
@@ -49,6 +49,7 @@ export default function ProjectActions({ project, onUpdateProject, onDeleteProje
       onClick={() => menu.current?.openDialog(CHANGE_FOLDER)}>⚠</button>}
     <ActionMenu ref={menu} className="nav-pin nav-project-more" ariaLabel={`More actions for project ${project.name}`}
       title="Project actions" menuLabel="Project actions" actions={[
+        { label: "New room", onSelect: onNewRoom },
         { label: "Rename", dialog: {
           title: "Rename project", action: "rename", confirm: "Save", disabled: invalidName,
           onOpen: () => setName(project.name),

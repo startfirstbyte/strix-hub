@@ -15,12 +15,9 @@ export interface DialogSpec {
   onConfirm: () => Promise<void>;
 }
 
-/** One menu item. `danger` marks both the item and its confirm button. */
-export interface MenuAction {
-  label: string;
-  danger?: boolean;
-  dialog: DialogSpec;
-}
+/** One menu item: it opens `dialog` or runs `onSelect`. `danger` marks both the item and its confirm button. */
+export type MenuAction = { label: string; danger?: boolean } & (
+  { dialog: DialogSpec; onSelect?: never } | { onSelect: () => void; dialog?: never });
 
 /** Lets the owner open an item's dialog without going through the menu. */
 export interface ActionMenuHandle {
@@ -38,7 +35,7 @@ function moveFocus(key: string, items: NodeListOf<HTMLButtonElement>, from: Even
 }
 
 interface ActionMenuProps {
-  /** Class of the ⋮ trigger button. */
+  /** Class of the ⋯ trigger button. */
   className: string;
   ariaLabel: string;
   title: string;
@@ -66,8 +63,16 @@ export default function ActionMenu({ className, ariaLabel, title, menuLabel, act
   }
 
   function openDialog(index: number) {
-    actions[index].dialog.onOpen?.();
+    const spec = actions[index].dialog;
+    if (!spec) return;
+    spec.onOpen?.();
     setPanel({ kind: "dialog", index });
+  }
+
+  function select(item: MenuAction, index: number) {
+    if (!item.onSelect) return openDialog(index);
+    close();
+    item.onSelect();
   }
 
   useImperativeHandle(ref, () => ({ openDialog }));
@@ -127,7 +132,7 @@ export default function ActionMenu({ className, ariaLabel, title, menuLabel, act
           event.preventDefault();
           setPanel({ kind: "menu", focus: event.key === "ArrowDown" ? "first" : "last" });
         }
-      }}>⋮</button>
+      }}>⋯</button>
     {expanded && <div className="menu room-actions" ref={menu} role="menu" aria-label={menuLabel}
       onKeyDown={event => {
         if (event.key === "Tab") return close();
@@ -141,7 +146,7 @@ export default function ActionMenu({ className, ariaLabel, title, menuLabel, act
         }
       }}>
       {actions.map((item, index) => <button key={item.label} role="menuitem" tabIndex={-1}
-        className={item.danger ? "btn room-delete" : "btn"} onClick={() => openDialog(index)}>{item.label}</button>)}
+        className={item.danger ? "btn room-delete" : "btn"} onClick={() => select(item, index)}>{item.label}</button>)}
     </div>}
     {active && <dialog ref={dialog} className="dialog room-action-dialog" aria-label={active.title}
       onCancel={event => {

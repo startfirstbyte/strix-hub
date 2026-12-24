@@ -222,7 +222,7 @@ test("sidebar marks only pinned rooms with a pin", async (t) => {
   }
 });
 
-test("project shortcut opens the Lobby with that folder and is absent without one", async (t) => {
+test("New room in the project menu opens the Lobby with that folder and is absent without one", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   class ResizeObserver { observe() {} disconnect() {} }
   for (const [name, value] of Object.entries({ window, document, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true,
@@ -246,10 +246,14 @@ test("project shortcut opens the Lobby with that folder and is absent without on
       onRename: async () => {}, onDelete: async () => {}, onUpdateProject: async () => {}, onDeleteProject: async () => {},
       rooms: [room("a", 1, "shop", "/work/shop", true), room("b", 1, "shop", "/work/shop"), room("c", null, null, null)]
     })));
-    const shortcuts = document.querySelectorAll(".nav-project-add");
-    assert.deepEqual(Array.from(shortcuts, button => button.getAttribute("aria-label")), ["New room in shop"]);
-    await act(() => shortcuts[0].click());
+    const menus = document.querySelectorAll(".nav-project-row [aria-haspopup='menu']");
+    assert.deepEqual(Array.from(menus, button => button.getAttribute("aria-label")), ["More actions for project shop"]);
+    assert.equal(document.querySelector(".nav-project-add"), null);
+    await act(() => menus[0].click());
+    await act(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find(item => item.textContent === "New room").click());
     assert.deepEqual(views, [{ kind: "lobby", folder: "/work/shop" }]);
+    assert.equal(document.querySelector('[role="menu"]'), null);
   } finally {
     await act(() => root.unmount());
   }
@@ -296,8 +300,8 @@ test("project menu renames, changes the folder and deletes the project", async (
     });
     await key(more, "ArrowDown");
     assert.deepEqual(Array.from(nav.querySelectorAll('[role="menuitem"]'), item => item.textContent),
-      ["Rename", "Change folder", "Delete"]);
-    await act(() => nav.querySelector('[role="menuitem"]').click());
+      ["New room", "Rename", "Change folder", "Delete"]);
+    await act(() => nav.querySelectorAll('[role="menuitem"]')[1].click());
     const input = nav.querySelector("dialog input");
     assert.equal(input.value, "strix");
     // linkedom reports no input type, and React only wires onChange for known text types.
@@ -310,7 +314,7 @@ test("project menu renames, changes the folder and deletes the project", async (
     await key(input, "Enter");
     assert.deepEqual(updates, [[1, { name: "New" }]]);
     await act(() => more.click());
-    await act(() => nav.querySelectorAll('[role="menuitem"]')[1].click());
+    await act(() => nav.querySelectorAll('[role="menuitem"]')[2].click());
     assert.match(nav.querySelector("dialog").textContent, /Change project folder/);
     assert.equal(nav.querySelector("dialog input").value, "/tmp/strix");
     assert.equal(Array.from(nav.querySelectorAll("dialog button")).find(b => b.textContent === "Save").disabled, true);
@@ -339,7 +343,7 @@ test("project menu renames, changes the folder and deletes the project", async (
     await act(() => render([room("a"), room("b")]));
     assert.equal(nav.querySelector(".nav-project-warning"), null);
     await act(() => more.click());
-    await act(() => nav.querySelectorAll('[role="menuitem"]')[1].click());
+    await act(() => nav.querySelectorAll('[role="menuitem"]')[2].click());
     assert.doesNotMatch(nav.querySelector("dialog").textContent, /no longer exists/);
   } finally {
     await act(() => root.unmount());
