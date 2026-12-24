@@ -20,6 +20,38 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 impl Provider {
+    /// Every provider, in the order the Hub lists them.
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::Antigravity, Self::Codex];
+
+    /// The name the HTTP API uses.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The name shown to people.
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Antigravity => "Antigravity",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// The provider of a stored `members.app`, legacy values included. `None` for any other text.
+    pub(crate) fn known_app(app: &str) -> Option<Self> {
+        match app {
+            "claude_code" => Some(Self::Claude),
+            "antigravity" | "gemini_cli" => Some(Self::Antigravity),
+            "codex" => Some(Self::Codex),
+            // rules-check: allow rust-5-wildcard-arm the app is stored text, not a closed set
+            _ => None,
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude_code" => Ok(Self::Claude),
@@ -314,11 +346,7 @@ pub(super) async fn probe(
 impl Provider {
     // Preserve the historical fallback for unrecognized stored member apps.
     pub(crate) fn from_stored_app(app: &str) -> Self {
-        match app {
-            "antigravity" | "gemini_cli" => Self::Antigravity,
-            "codex" => Self::Codex,
-            _ => Self::Claude,
-        }
+        Self::known_app(app).unwrap_or(Self::Claude)
     }
 
     // Restart historically assigns a UUID only for the exact stored Claude app.

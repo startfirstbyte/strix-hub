@@ -2901,3 +2901,18 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
     hub.read(&key).unwrap();
     assert!(hub.queued_requests(&room.code).unwrap().is_empty());
 }
+
+#[test]
+fn provider_all_lists_every_provider_under_its_api_name() {
+    for provider in Provider::ALL {
+        // A new variant does not compile here until it has a place in `ALL`.
+        let place = match provider {
+            Provider::Claude => 0,
+            Provider::Antigravity => 1,
+            Provider::Codex => 2,
+        };
+        assert_eq!(Provider::ALL[place], provider);
+        assert_eq!(serde_json::to_value(provider).unwrap(), provider.id());
+        assert_eq!(Provider::known_app(provider.app()), Some(provider));
+    }
+}

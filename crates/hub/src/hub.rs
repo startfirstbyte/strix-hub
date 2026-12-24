@@ -446,11 +446,9 @@ pub(crate) fn random_code(n: usize) -> String {
 }
 
 pub(crate) fn provider_display(app: &str) -> &str {
-    match app {
-        "codex" => "Codex",
-        "claude_code" => "Claude",
-        "antigravity" | "gemini_cli" => "Antigravity",
-        other => other,
+    match crate::agents::Provider::known_app(app) {
+        Some(provider) => provider.display_name(),
+        None => app,
     }
 }
 /// The id for a new row of `table`, above every id that a deleted room has used. SQLite alone

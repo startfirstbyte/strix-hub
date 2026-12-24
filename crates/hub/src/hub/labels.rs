@@ -1,5 +1,6 @@
 use super::rooms::upsert_project;
 use super::*;
+use crate::agents::Provider;
 
 impl Hub {
     pub(crate) fn list_labels(&self) -> Result<Vec<LabelView>> {
@@ -70,98 +71,21 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((rid, name, master_member_id)) = latest {
-            let mut label_stmt = conn.prepare(
-                "SELECT ml.label_id FROM member_labels ml JOIN labels l ON l.id = ml.label_id
-                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
-            )?;
-            let mut providers = Vec::with_capacity(3);
-            for (provider_name, app) in [
-                ("claude", "claude_code"),
-                ("antigravity", "antigravity"),
-                ("codex", "codex"),
-            ] {
-                let member: Option<(i64, Option<String>, Option<String>)> = conn
-                    .query_row(
-                        "SELECT id, model, effort FROM members
-                         WHERE room_id = ?1 AND app = ?2 AND status != 'removed' ORDER BY id LIMIT 1",
-                        params![rid, app],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                let item = match member {
-                    Some((mid, model, effort)) => {
-                        let label_ids: Vec<i64> = label_stmt
-                            .query_map([mid], |r| r.get(0))?
-                            .collect::<Result<_, _>>()?;
-                        RoomDefaultProvider {
-                            provider: provider_name.to_string(),
-                            enabled: true,
-                            master: master_member_id == Some(mid),
-                            label_ids,
-                            model,
-                            effort,
-                        }
-                    }
-                    None => RoomDefaultProvider {
-                        provider: provider_name.to_string(),
-                        enabled: false,
-                        master: false,
-                        label_ids: vec![],
-                        model: None,
-                        effort: None,
-                    },
-                };
-                providers.push(item);
-            }
+        let Some((room_id, name, master_id)) = latest else {
             return Ok(RoomDefaults {
-                from_room: Some(RoomDefaultSource { name }),
-                providers,
+                from_room: None,
+                providers: Provider::ALL
+                    .into_iter()
+                    .map(|provider| starting_default(&conn, provider))
+                    .collect::<Result<_>>()?,
             });
-        }
-
-        let label_ids_for = |names: &[&str]| -> Result<Vec<i64>> {
-            let mut ids = Vec::new();
-            for name in names {
-                if let Some(id) = conn
-                    .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
-                        r.get(0)
-                    })
-                    .optional()?
-                {
-                    ids.push(id);
-                }
-            }
-            Ok(ids)
         };
         Ok(RoomDefaults {
-            from_room: None,
-            providers: vec![
-                RoomDefaultProvider {
-                    provider: "claude".to_string(),
-                    enabled: true,
-                    master: true,
-                    label_ids: label_ids_for(&["Planning", "Code"])?,
-                    model: None,
-                    effort: None,
-                },
-                RoomDefaultProvider {
-                    provider: "antigravity".to_string(),
-                    enabled: true,
-                    master: false,
-                    label_ids: label_ids_for(&["Design", "Design review"])?,
-                    model: None,
-                    effort: None,
-                },
-                RoomDefaultProvider {
-                    provider: "codex".to_string(),
-                    enabled: false,
-                    master: false,
-                    label_ids: label_ids_for(&["Code"])?,
-                    model: None,
-                    effort: None,
-                },
-            ],
+            from_room: Some(RoomDefaultSource { name }),
+            providers: Provider::ALL
+                .into_iter()
+                .map(|provider| default_from_room(&conn, room_id, master_id, provider))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -281,7 +205,7 @@ impl Hub {
         if m.status == "removed" {
             bail!("{} has left the room", m.label);
         }
-        let provider = crate::agents::Provider::parse(&m.app)?;
+        let provider = Provider::parse(&m.app)?;
         let (cur_model, cur_effort): (Option<String>, Option<String>) = conn.query_row(
             "SELECT model, effort FROM members WHERE id = ?1",
             [member_id],
@@ -366,6 +290,74 @@ impl Hub {
     }
 }
 
+/// One provider of the team a first room starts with. Claude leads it.
+fn starting_default(conn: &Connection, provider: Provider) -> Result<RoomDefaultProvider> {
+    let (enabled, label_names): (bool, &[&str]) = match provider {
+        Provider::Claude => (true, &["Planning", "Code"]),
+        Provider::Antigravity => (true, &["Design", "Design review"]),
+        Provider::Codex => (false, &["Code"]),
+    };
+    let mut label_ids = Vec::new();
+    for name in label_names {
+        let id = conn
+            .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?;
+        label_ids.extend(id);
+    }
+    Ok(RoomDefaultProvider {
+        provider: provider.id().to_string(),
+        enabled,
+        master: provider == Provider::Claude,
+        label_ids,
+        model: None,
+        effort: None,
+    })
+}
+
+/// What `room_id` used for one provider. The provider is off when the room has no member of it.
+fn default_from_room(
+    conn: &Connection,
+    room_id: i64,
+    master_id: Option<i64>,
+    provider: Provider,
+) -> Result<RoomDefaultProvider> {
+    let member: Option<(i64, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT id, model, effort FROM members
+             WHERE room_id = ?1 AND app = ?2 AND status != 'removed' ORDER BY id LIMIT 1",
+            params![room_id, provider.app()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((member_id, model, effort)) = member else {
+        return Ok(RoomDefaultProvider {
+            provider: provider.id().to_string(),
+            enabled: false,
+            master: false,
+            label_ids: vec![],
+            model: None,
+            effort: None,
+        });
+    };
+    let label_ids = conn
+        .prepare_cached(
+            "SELECT ml.label_id FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+             WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+        )?
+        .query_map([member_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(RoomDefaultProvider {
+        provider: provider.id().to_string(),
+        enabled: true,
+        master: master_id == Some(member_id),
+        label_ids,
+        model,
+        effort,
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct ParsedProvider {
     provider: crate::agents::Provider,
@@ -383,7 +375,7 @@ pub(super) fn parse_room_providers(providers: &[NewRoomProvider]) -> Result<Vec<
     let mut parsed = Vec::with_capacity(providers.len());
     let mut master_count = 0usize;
     for item in providers {
-        let provider = crate::agents::Provider::parse(&item.provider)?;
+        let provider = Provider::parse(&item.provider)?;
         if parsed
             .iter()
             .any(|p: &ParsedProvider| p.provider == provider)

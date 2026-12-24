@@ -45,13 +45,15 @@ pub fn write_mcp_config(path: &Path, port: u16, token: &str) -> Result<()> {
     Ok(())
 }
 
+/// Lowercase text that shows a CLI turn failed because of its sign-in.
+const SIGN_IN_FAILURES: [&str; 4] = ["authenticate", "oauth", "/login", "not logged in"];
+
 /// The Claude Code login error is corrected, as the user only sees this line.
 pub(crate) fn explain(msg: &str) -> String {
     let lower = msg.to_lowercase();
-    if lower.contains("authenticate")
-        || lower.contains("oauth")
-        || lower.contains("/login")
-        || lower.contains("not logged in")
+    if SIGN_IN_FAILURES
+        .iter()
+        .any(|failure| lower.contains(failure))
     {
         format!(
             "{msg}. The CLI sign-in may have expired. Open Connections, select Sign in, and resend your message."
