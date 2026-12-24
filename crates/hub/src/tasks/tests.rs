@@ -5150,3 +5150,69 @@ fn task_action_takes_only_its_four_exact_words() {
         );
     }
 }
+
+#[test]
+fn retry_refuses_an_assignee_who_left_after_checking_the_task_can_be_retried() {
+    // `remove_member` hands an unfinished task to someone else, so this guard is for a row that
+    // still names a member who is gone. Set that directly.
+    let leave = |h: &Hub, member: i64| {
+        h.conn()
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [member],
+            )
+            .unwrap();
+    };
+
+    let h = hub();
+    let (_, _, worker, wk) = assigned_worker(&h, "Code");
+    h.update_task(&wk, 1, "blocked", None, Some("Need input"))
+        .unwrap();
+    leave(&h, worker);
+    let error = h.task_action(1, "retry").unwrap_err().to_string();
+    assert!(error.ends_with(" has left the room"), "{error}");
+    assert_eq!(task_status(&h, 1), "blocked");
+
+    // The task's own status is checked first.
+    let h = hub();
+    let (_, _, worker, _) = assigned_worker(&h, "Code");
+    h.task_action(1, "done").unwrap();
+    leave(&h, worker);
+    assert_eq!(
+        h.task_action(1, "retry").unwrap_err().to_string(),
+        "Only failed or blocked tasks can be retried"
+    );
+}
+
+#[test]
+fn only_retry_ends_the_retry_wait_of_the_members_it_wakes() {
+    for action in ["cancel", "done"] {
+        let h = hub();
+        let (_, master, _, _) = assigned_worker(&h, "Code");
+        h.wake_now.lock().unwrap().clear();
+        h.task_action(1, action).unwrap();
+        // The Master is woken by the report, so an empty set is not for lack of anyone to wake.
+        assert!(h.has_wake(master).unwrap(), "{action}");
+        assert!(h.wake_now.lock().unwrap().is_empty(), "{action}");
+    }
+}
+
+#[test]
+fn retry_and_done_leave_the_assignees_running_turn_alone() {
+    let h = hub();
+    let (_, _, worker, wk) = assigned_worker(&h, "Code");
+    let token = tokio_util::sync::CancellationToken::new();
+    let mut running = crate::agents::RunningTurns::new();
+    let (_, turn) = crate::agents::admit_agent_turn(&h, &mut running, worker, &token)
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.exec_task_id, Some(1));
+    h.agent_runs.lock().unwrap().insert(worker, token.clone());
+    // The assignee reports on itself, so its turn goes on while the task can be retried.
+    h.update_task(&wk, 1, "blocked", None, Some("Need input"))
+        .unwrap();
+    h.task_action(1, "retry").unwrap();
+    assert!(!token.is_cancelled(), "retry");
+    h.task_action(1, "done").unwrap();
+    assert!(!token.is_cancelled(), "done");
+}
