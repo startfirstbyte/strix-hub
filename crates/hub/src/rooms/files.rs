@@ -665,12 +665,12 @@ impl Hub {
     pub fn canvas(&self, code: &str) -> Result<serde_json::Value> {
         let rid = room_id(&self.conn(), code)?;
         let pages = match self.room_folder(rid)? {
-            Some(f) => canvas_pages(&f),
+            Some(f) => listed_pages(&f),
             None => vec![],
         };
         Ok(serde_json::json!({
             "version": self.canvas_version(rid),
-            "pages": pages.into_iter().map(|(name, boards)| serde_json::json!({"name": name, "boards": boards})).collect::<Vec<_>>(),
+            "pages": pages,
         }))
     }
 

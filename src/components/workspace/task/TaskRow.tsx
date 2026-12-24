@@ -7,7 +7,9 @@ import { ToolText } from "../ToolText";
 import { providerMeta } from "./providerMeta";
 import TaskBlocker, { type BlockerLinks } from "./TaskBlocker";
 import TaskFile, { stopSummaryKey } from "./TaskFile";
-import { duration, Elapsed, taskStatus } from "./taskStatus";
+import { duration } from "../../../lib/duration.ts";
+import Elapsed from "../Elapsed";
+import { taskStatus } from "./taskStatus";
 import TaskTalk from "./TaskTalk";
 import type { TaskMessages } from "./taskMessages";
 

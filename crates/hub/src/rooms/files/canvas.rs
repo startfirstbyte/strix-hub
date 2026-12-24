@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::*;
 
 /// Current canvas directory of the project: `.strix/canvas`, or old `canvas` if only that directory.
@@ -261,6 +263,42 @@ pub(crate) fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
         .collect();
     styles.sort();
     styles
+}
+
+#[derive(Serialize)]
+pub(crate) struct CanvasPage {
+    name: String,
+    boards: Vec<ListedBoard>,
+}
+
+/// An artboard as the canvas lists it.
+#[derive(Serialize)]
+pub(crate) struct ListedBoard {
+    #[serde(flatten)]
+    file: CanvasFile,
+    /// Changes when what the artboard shows does: its own file, or a kit stylesheet injected into
+    /// it. The UI reloads only the frames whose version changed.
+    version: String,
+}
+
+/// [`canvas_pages`] with the version of each artboard.
+pub(crate) fn listed_pages(folder: &Path) -> Vec<CanvasPage> {
+    let kit = kit_styles(folder);
+    let listed = |file: CanvasFile| {
+        let mut hasher = DefaultHasher::new();
+        (file.bytes, file.modified, &kit).hash(&mut hasher);
+        ListedBoard {
+            version: format!("{:x}", hasher.finish()),
+            file,
+        }
+    };
+    canvas_pages(folder)
+        .into_iter()
+        .map(|(name, files)| CanvasPage {
+            name,
+            boards: files.into_iter().map(listed).collect(),
+        })
+        .collect()
 }
 
 /// Read an artboard, deny strangers and file too big.

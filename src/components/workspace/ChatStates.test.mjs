@@ -336,6 +336,37 @@ test("files still waiting are not uploaded after the chat closes", async (t) => 
   assert.deepEqual(sent(), ["a.txt", "b.txt"]);
 });
 
+test("the clocks of a working agent and a running task read the same durations", async (t) => {
+  t.mock.method(Date, "now", () => 1_800_000_000_000);
+  const tool = { tool: "Read", detail: "a.ts", title: null };
+  const activity = {
+    started_at: 1_800_000_000 - 65, steps: [], current: { ...tool, started_at: 1_800_000_000 - 5 },
+    recent: [{ ...tool, seconds: 3725 }],
+  };
+  const worker = (id, label) => ({
+    id, label, app: "claude", status: "working", launched: true, model: null, effort: null,
+    wake_error: null, writer: true, master: id === 1, labels: [], activity,
+  });
+  const running = {
+    id: 7, member_id: 2, provider: "claude", label: "Code", title: "Build", state: "running",
+    waiting_for: null, wait: null, can_request_review: false, note: null,
+    run_seconds: 0, tool_count: 0, steps: [], tools: [],
+  };
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => [{ id: 1, message_id: null, created_at: 400, tasks: [running] }]);
+  await renderChat(t, { members: [worker(1, "Claude"), worker(2, "Code")] });
+
+  // The agent's own card: the time of the running tool, then each finished one when opened.
+  const line = document.querySelector(".act-line");
+  assert.equal(line.querySelector(".act-time").textContent, "5s");
+  await act(async () => line.click());
+  assert.equal(document.querySelector(".act-recent .act-time").textContent, "1h 02m");
+
+  await openTask(7);
+  assert.equal(taskRow(7).querySelector("li.cur .num").textContent, "5s");
+  assert.equal(taskRow(7).querySelector(".task-tools li .num").textContent, "1h 02m");
+});
+
 test("only user messages use bubbles and provider controls follow the reply", async (t) => {
   const names = ["You", "Claude", "Antigravity", "Codex", "Unknown"];
   const read = Promise.withResolvers();

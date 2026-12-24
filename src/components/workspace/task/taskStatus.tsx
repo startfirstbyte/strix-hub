@@ -1,29 +1,12 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { Member, TaskView } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { ToolText } from "../ToolText";
 import { retryTime } from "../../../lib/api/format.ts";
+import { duration } from "../../../lib/duration.ts";
+import Elapsed from "../Elapsed";
 import SummaryLink from "./SummaryLink";
 import type { BlockerLinks } from "./TaskBlocker";
-
-export function duration(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s}s`;
-  const two = (n: number) => String(n).padStart(2, "0");
-  if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
-  return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
-}
-
-const nowSeconds = () => Math.floor(Date.now() / 1000);
-
-export function Elapsed({ since, className = "num muted" }: { since: number; className?: string }) {
-  const [now, setNow] = useState(nowSeconds);
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(nowSeconds()), 500);
-    return () => window.clearInterval(t);
-  }, []);
-  return <span className={className}>{duration(now - since)}</span>;
-}
 
 /** "Queued", or what holds a task that is ready to run. */
 function queuedStatus({ wait }: TaskView): string {

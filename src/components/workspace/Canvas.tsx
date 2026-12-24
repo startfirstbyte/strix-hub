@@ -233,33 +233,38 @@ export default function CanvasPanel(props: {
                 <div key={g.key} className="board-group">
                   <div className="group-title">{g.title} <span>{g.items.length}</span></div>
                   <div className="board-grid" style={{ gridTemplateColumns: `repeat(${g.columns}, max-content)` }}>
-                    {g.items.map((board) => (
-                      <Artboard
-                        key={board.file}
-                        board={board}
-                        code={code}
-                        page={current.name}
-                        version={version}
-                        size={sizeOf(board)}
-                        scale={scale}
-                        tool={tool}
-                        live={live[`${current.name}/${board.file}`]}
-                        highlighted={boards.length > 1 && board.file === target?.file}
-                        draft={draft}
-                        setDraft={setDraft}
-                        pending={commentSubmission.pending}
-                        onComment={sendComment}
-                        onSelect={() => setSelected(board.file)}
-                        onFullscreen={() => setFullscreen(board.file)}
-                      />
-                    ))}
+                    {g.items.map((board) => {
+                      const size = sizeOf(board);
+                      const drafting = draft?.file === board.file && draft.page === current.name;
+                      return (
+                        <Artboard
+                          key={board.file}
+                          board={board}
+                          code={code}
+                          page={current.name}
+                          version={board.version ?? version}
+                          width={size.w}
+                          height={size.h}
+                          scale={scale}
+                          tool={tool}
+                          live={live[`${current.name}/${board.file}`]}
+                          highlighted={boards.length > 1 && board.file === target?.file}
+                          draft={drafting ? draft : null}
+                          setDraft={setDraft}
+                          pending={drafting && commentSubmission.pending}
+                          onComment={drafting ? sendComment : undefined}
+                          onSelect={setSelected}
+                          onFullscreen={setFullscreen}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               ))}
             </div>
           )}
           {fsBoard && current && (
-            <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, version)}
+            <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, fsBoard.version ?? version)}
               size={sizeOf(fsBoard)}
               onClose={() => setFullscreen(null)} />
           )}
