@@ -112,7 +112,7 @@ The delete dialog shows the path that stays on disk.
 - A "New worktree" switch beside the folder, off by default. `GET /folders/worktree?path=` says whether to show it.
 - Text under it: "Starts from the last commit. Uncommitted changes and ignored files are not copied."
 - The retry key in [openRoom.ts](../../src/components/workspace/lobby/openRoom.ts) includes the switch, next to folder and team.
-- The room header and environment panel show the work folder and branch.
+- The room header marks a worktree room, with the branch and folder in its tooltip. The environment panel shows both.
 - [Room.tsx](../../src/components/workspace/Room.tsx) passes `work_folder ?? folder` to the canvas link opener.
 
 ### Suggesting a worktree
