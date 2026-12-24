@@ -2,6 +2,7 @@ use super::*;
 use crate::agents::Provider;
 #[cfg(unix)]
 use crate::agents::memguard::{MemoryGuard, MemoryStatus};
+use crate::hub::MessageKind;
 use crate::hub::RoomInfo;
 use std::path::Path;
 #[cfg(unix)]
@@ -42,7 +43,7 @@ fn events(hub: &Hub, code: &str, part: &str) -> usize {
     hub.messages(code, 0)
         .unwrap()
         .iter()
-        .filter(|m| m.kind == "event" && m.body.contains(part))
+        .filter(|m| m.kind == MessageKind::Event && m.body.contains(part))
         .count()
 }
 
@@ -319,15 +320,15 @@ async fn shutdown_ends_running_turns_and_leaves_them_for_the_startup_report() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!alive(), "the turn outlived the Hub");
-    let status = || hub.members(&room.code).unwrap()[0].status.clone();
+    let status = || hub.members(&room.code).unwrap()[0].status;
     assert_eq!(
         status(),
-        "working",
+        crate::hub::MemberStatus::Working,
         "the next start reports the interruption"
     );
     assert_eq!(events(&hub, &room.code, "could not run"), 0);
     hub.reset_interrupted_turns().unwrap();
-    assert_eq!(status(), "waiting");
+    assert_eq!(status(), crate::hub::MemberStatus::Waiting);
     assert_eq!(hub.agents_with_work().unwrap(), [member]);
 }
 
@@ -606,7 +607,7 @@ fn removing_a_member_mid_turn_reports_the_requests_it_read_and_left_unanswered()
             .messages(&room.code, 0)
             .unwrap()
             .into_iter()
-            .filter(|m| m.kind == "event" && m.body.starts_with(&notice))
+            .filter(|m| m.kind == MessageKind::Event && m.body.starts_with(&notice))
             .map(|m| m.reply_to)
             .collect();
         let expected = if replied { vec![] } else { vec![Some(request)] };

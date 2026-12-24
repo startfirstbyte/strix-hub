@@ -14,7 +14,7 @@ impl Hub {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
             let rid = room_id(&tx, code)?;
-            let out = post_inner(&tx, rid, None, "chat", body, None)?;
+            let out = post_inner(&tx, rid, None, MessageKind::Chat, body, None)?;
             crate::tasks::retry::clear_unread(&tx, &out.1)?;
             tx.commit()?;
             out
@@ -61,7 +61,8 @@ impl Hub {
                 }
             }
             let route_body = without_file_mentions(body, &mut linked_names);
-            let (msg_id, woken) = post_routed(&tx, rid, None, "chat", body, None, &route_body)?;
+            let (msg_id, woken) =
+                post_routed(&tx, rid, None, MessageKind::Chat, body, None, &route_body)?;
             for &aid in &unique_ids {
                 tx.execute(
                     "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
@@ -299,7 +300,7 @@ pub(crate) fn post_inner(
     conn: &Connection,
     room_id: i64,
     sender: Option<&Member>,
-    kind: &str,
+    kind: MessageKind,
     body: &str,
     reply_to: Option<i64>,
 ) -> Result<(i64, Vec<i64>)> {
@@ -340,7 +341,7 @@ fn post_routed(
     conn: &Connection,
     room_id: i64,
     sender: Option<&Member>,
-    kind: &str,
+    kind: MessageKind,
     body: &str,
     reply_to: Option<i64>,
     route_body: &str,
@@ -349,7 +350,7 @@ fn post_routed(
         conn.query_row("SELECT name FROM rooms WHERE id = ?1", [room_id], |r| {
             r.get(0)
         })?;
-    if sender.is_none() && kind == "chat" && room_name == "New room" {
+    if sender.is_none() && kind == MessageKind::Chat && room_name == "New room" {
         let title = text::title_from_goal(body);
         if !title.is_empty() {
             conn.execute(
@@ -377,7 +378,7 @@ fn post_routed(
     let fallback_to_master = sender.is_none()
         && (mentions.is_empty() || !members.iter().any(|rm| mentioned(&mentions, rm)));
     // An answer without a mention also reaches the one assignee that waits for the user.
-    let answered = if fallback_to_master && kind == "chat" {
+    let answered = if fallback_to_master && kind == MessageKind::Chat {
         sole_member_waiting_on_user(conn, room_id)?
     } else {
         None
@@ -393,7 +394,7 @@ fn post_routed(
             Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
         },
     )?;
-    if sender.is_none() && kind == "chat" && woken.is_empty() {
+    if sender.is_none() && kind == MessageKind::Chat && woken.is_empty() {
         conn.execute(
             "INSERT INTO messages(room_id, kind, reply_to_id, body)
              VALUES (?1, 'event', ?2, ?3)",
@@ -433,7 +434,7 @@ pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
     sender: Option<&Member>,
-    kind: &str,
+    kind: MessageKind,
     body: &str,
     reply_to: Option<i64>,
     task_id: Option<i64>,

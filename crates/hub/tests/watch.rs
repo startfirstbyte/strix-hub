@@ -12,6 +12,7 @@
 use std::sync::Arc;
 #[cfg(unix)]
 use std::{path::Path, process::Command};
+use strix::hub::MessageKind;
 
 #[cfg(unix)]
 use strix::watch::{self, ActiveRoom, Tools};
@@ -189,7 +190,7 @@ fn pr_changes_become_room_events() {
         Some("PR #12: CI failed (test_refund).")
     );
     let msgs = hub.messages(&room.code, 0).unwrap();
-    assert_eq!(msgs.last().unwrap().kind, "event");
+    assert_eq!(msgs.last().unwrap().kind, MessageKind::Event);
     assert_eq!(
         msgs.last().unwrap().body,
         "PR #12: CI failed (test_refund)."

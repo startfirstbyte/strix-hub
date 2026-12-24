@@ -1,3 +1,5 @@
+use crate::hub::MemberStatus;
+use crate::hub::MessageKind;
 use std::{collections::HashSet, time::Instant};
 
 use anyhow::Result;
@@ -352,7 +354,7 @@ fn apply_turn_decision(
                 tx,
                 ctx.room_id,
                 None,
-                "event",
+                MessageKind::Event,
                 &format!("Task #{} waits for you. {note}", ctx.task_id),
                 None,
                 Some(ctx.task_id),
@@ -410,7 +412,7 @@ fn wake_requeued_task(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i
         tx,
         ctx.room_id,
         None,
-        "event",
+        MessageKind::Event,
         &body,
         None,
         Some(ctx.task_id),
@@ -438,7 +440,7 @@ fn remind_to_report(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i64
         tx,
         ctx.room_id,
         None,
-        "event",
+        MessageKind::Event,
         &body,
         None,
         Some(ctx.task_id),
@@ -514,7 +516,7 @@ pub(super) fn escalate_unanswered(
             conn,
             room_id,
             None,
-            "event",
+            MessageKind::Event,
             &format!("Task #{task} waits for you. {note}"),
             None,
             Some(task),
@@ -615,7 +617,7 @@ impl Hub {
                 crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
                     .remove(&member_id)
                     .unwrap_or_default();
-            let member_meta: Option<(i64, String, String)> = conn
+            let member_meta: Option<(i64, String, MemberStatus)> = conn
                 .query_row(
                     "SELECT room_id, label, status FROM members WHERE id = ?1",
                     [member_id],
@@ -628,13 +630,13 @@ impl Hub {
 
             let tx = conn.unchecked_transaction()?;
             if !stopped
-                && member_status != "removed"
+                && member_status != MemberStatus::Removed
                 && let Some(error) = error
             {
                 super::quota::record_failure(&tx, room_id, member_id, error)?;
             }
             finalize_pending_results(&tx, member_id, stopped, error, reply, result_msg_id)?;
-            if member_status != "removed"
+            if member_status != MemberStatus::Removed
                 && let Some(turn_task_id) = turn.exec_task_id
                 && let Some((task_id, label_name, title, current)) =
                     load_turn_task(&tx, turn_task_id, member_id)?
@@ -675,7 +677,7 @@ impl Hub {
                 }
             }
             // A reviewer that waits for a permission decision has not finished its review.
-            if member_status != "removed" && !awaits_decision(&tx, member_id)? {
+            if member_status != MemberStatus::Removed && !awaits_decision(&tx, member_id)? {
                 // A stop by the user or a provider limit is not the reviewer's omission.
                 let excused = stopped
                     || matches!(
@@ -752,7 +754,8 @@ impl Hub {
                     continue;
                 }
                 let body = format!("Resuming task #{tid} for @{mlabel} ({lname}): {title}");
-                let msg_id = insert_message(&tx, rid, None, "event", &body, None, Some(tid))?;
+                let msg_id =
+                    insert_message(&tx, rid, None, MessageKind::Event, &body, None, Some(tid))?;
                 for id in deliver_assignment(&tx, rid, msg_id, mid)? {
                     if !woken.contains(&id) {
                         woken.push(id);

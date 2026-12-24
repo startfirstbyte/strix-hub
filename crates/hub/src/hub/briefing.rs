@@ -614,7 +614,7 @@ fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> 
         .query_map(params![m.id, after, m.read_upto.is_some()], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     msgs.retain(|msg| {
-        msg.kind != "event"
+        msg.kind != MessageKind::Event
             || called.contains(&msg.id)
             || !crate::permissions::is_permission_notice(&msg.body)
     });
@@ -822,7 +822,7 @@ mod tests {
             app: "claude_code".into(),
             read_upto: Some(0),
             key: "mk_test".into(),
-            status: "waiting".into(),
+            status: crate::hub::MemberStatus::Waiting,
             is_master: true,
             session_context_window: None,
             needs_full: false,
@@ -832,7 +832,7 @@ mod tests {
     fn test_msg(id: i64, from: &str, from_agent: bool, body: String) -> MessageView {
         MessageView {
             id,
-            kind: "chat".into(),
+            kind: crate::hub::MessageKind::Chat,
             from: from.into(),
             from_agent,
             body,

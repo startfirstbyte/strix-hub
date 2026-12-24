@@ -5,6 +5,7 @@
 //! Post significant PR changes as room events.
 //! Bump the canvas version when files change so the UI can refresh.
 
+use crate::hub::MemberStatus;
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
@@ -373,7 +374,7 @@ impl Hub {
                     Ok(json!({
                         "id": r.get::<_, i64>(0)?,
                         "label": r.get::<_, String>(1)?,
-                        "status": r.get::<_, String>(2)?,
+                        "status": r.get::<_, MemberStatus>(2)?,
                         "folder": r.get::<_, Option<String>>(3)?,
                         "branch": r.get::<_, Option<String>>(4)?,
                         "app": r.get::<_, String>(5)?,
@@ -387,7 +388,11 @@ impl Hub {
         };
         let connected = members
             .iter()
-            .filter(|m| matches!(m["status"].as_str(), Some("waiting" | "working")))
+            .filter(|m| {
+                [MemberStatus::Waiting, MemberStatus::Working]
+                    .iter()
+                    .any(|status| m["status"] == status.as_str())
+            })
             .count();
         Ok(json!({
             "room": info.code,

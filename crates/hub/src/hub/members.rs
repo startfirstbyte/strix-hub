@@ -119,8 +119,8 @@ impl Hub {
 
     pub(crate) fn status(&self, key: &str, state: &str) -> Result<String> {
         let db_state = match state {
-            "working" => "working",
-            "waiting" | "done" => "waiting",
+            "working" => MemberStatus::Working,
+            "waiting" | "done" => MemberStatus::Waiting,
             _ => bail!("State must be working, waiting, or done"),
         };
         let m = self.member(key)?;
@@ -135,7 +135,7 @@ impl Hub {
     pub fn remove_member(&self, member_id: i64) -> Result<()> {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
-        if m.status == "removed" {
+        if m.status == MemberStatus::Removed {
             bail!("{} has left the room", m.label);
         }
         let tx = conn.unchecked_transaction()?;

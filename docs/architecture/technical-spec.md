@@ -136,6 +136,7 @@ The [module root](../../crates/hub/src/hub.rs) defines `Hub` and the view types.
 | Post and deliver messages and search history | [`messages.rs`](../../crates/hub/src/hub/messages.rs) |
 | Build and acknowledge context packs and localize attachment paths | [`briefing.rs`](../../crates/hub/src/hub/briefing.rs) |
 | Capture wake context, route turn replies and link plans | [`turns.rs`](../../crates/hub/src/hub/turns.rs) |
+| Type the closed sets the database stores as text: `MemberStatus` and `MessageKind` | [`stored.rs`](../../crates/hub/src/hub/stored.rs) |
 | Admit, cancel and save read-only answer runs | [`answer.rs`](../../crates/hub/src/hub/answer.rs) |
 | Sweep expired retention windows for permission requests and delivered inbox rows | [`maintenance.rs`](../../crates/hub/src/hub/maintenance.rs) |
 | Exercise Hub behavior across modules | [`tests.rs`](../../crates/hub/src/hub/tests.rs) |

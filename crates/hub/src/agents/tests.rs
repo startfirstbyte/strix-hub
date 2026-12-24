@@ -8,6 +8,7 @@ use super::scheduler::{
 };
 use super::session::{handoff_due, rollover_limit_from};
 use super::turn::rules_summary;
+use crate::hub::MemberStatus;
 use crate::hub::{Hub, insert_event, room_id};
 use crate::permissions::RoomPermissionMode;
 use serde_json::{Value, json};
@@ -690,7 +691,7 @@ fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
     hub.finish_agent_turn(id, Some("Failed to authenticate"), ReadRequests::Drop)
         .unwrap();
     let m = view(&hub);
-    assert_eq!(m.status, "waiting");
+    assert_eq!(m.status, MemberStatus::Waiting);
     assert_eq!(m.wake_error.as_deref(), Some("Failed to authenticate"));
     hub.finish_agent_turn(id, None, ReadRequests::Drop).unwrap();
     assert_eq!(view(&hub).wake_error, None);
@@ -1217,7 +1218,8 @@ fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
         .unwrap();
     hub.request_permission(&key, "Bash", "gh issue create --body-file draft.md", None)
         .unwrap();
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(1))
+        .unwrap();
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
     let messages = hub.messages(&room.code, 0).unwrap();
@@ -1248,10 +1250,14 @@ fn interrupted_turns_are_reset_on_start() {
     let request = hub.post_user(&room.code, "status?").unwrap();
     let turn = hub.turn_start(id).unwrap();
     hub.begin_task_turn(id, &turn).unwrap();
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(1))
+        .unwrap();
     hub.read(&key).unwrap();
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
-    assert_eq!(hub.members(&room.code).unwrap()[0].status, "waiting");
+    assert_eq!(
+        hub.members(&room.code).unwrap()[0].status,
+        MemberStatus::Waiting
+    );
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
     let notices = || {
         hub.messages(&room.code, 0)
@@ -1266,7 +1272,8 @@ fn interrupted_turns_are_reset_on_start() {
     let answered = hub.post_user(&room.code, "And the tests?").unwrap();
     let turn = hub.turn_start(id).unwrap();
     hub.begin_task_turn(id, &turn).unwrap();
-    hub.set_agent_status(id, "working", Some(2)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(2))
+        .unwrap();
     hub.read(&key).unwrap();
     hub.post_agent(&key, "The tests passed.", Some(answered))
         .unwrap();
@@ -1309,7 +1316,8 @@ fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
     let second = hub.post_user(&room.code, "@Claude Any issues?").unwrap();
     let turn = hub.turn_start(master).unwrap();
     hub.begin_task_turn(master, &turn).unwrap();
-    hub.set_agent_status(master, "working", Some(1)).unwrap();
+    hub.set_agent_status(master, MemberStatus::Working, Some(1))
+        .unwrap();
     hub.read(&key).unwrap();
     // A provider can report waiting before its process has finished.
     hub.status(&key, "waiting").unwrap();
@@ -1349,7 +1357,8 @@ fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
     let request = hub.post_user(&room.code, "Status?").unwrap();
     let turn = hub.turn_start(id).unwrap();
     hub.begin_task_turn(id, &turn).unwrap();
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(1))
+        .unwrap();
     hub.read(&key).unwrap();
 
     hub.finish_turn_since(id, Instant::now(), false, None)
@@ -1446,7 +1455,8 @@ fn interrupted_turns_also_resets_running_labels_tasks() {
     let t = hub.turn_start(agy).unwrap();
     hub.begin_task_turn(agy, &t).unwrap();
     hub.read(&ak).unwrap();
-    hub.set_agent_status(agy, "working", Some(42)).unwrap();
+    hub.set_agent_status(agy, MemberStatus::Working, Some(42))
+        .unwrap();
     assert_eq!(
         hub.room_tasks(&room.code).unwrap()[0].tasks[0].state,
         "running"
@@ -1461,7 +1471,7 @@ fn interrupted_turns_also_resets_running_labels_tasks() {
             .find(|m| m.id == agy)
             .unwrap()
             .status,
-        "waiting"
+        MemberStatus::Waiting
     );
     assert_eq!(
         hub.room_tasks(&room.code).unwrap()[0].tasks[0].state,
@@ -2076,7 +2086,8 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
     hub.decide_permission(req, "always", None, None).unwrap();
     assert!(hub.read(&key).unwrap().contains("Granted permission for"));
     hub.settle_inbox(id, &turn).unwrap();
-    hub.set_agent_status(id, "waiting", None).unwrap();
+    hub.set_agent_status(id, MemberStatus::Waiting, None)
+        .unwrap();
     assert!(!hub.agents_with_work().unwrap().contains(&id));
     // After the turn: the turn rule does not bring → messages to call the next turn.
     assert!(
@@ -2900,7 +2911,8 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
         super::QueueReason::Queued
     );
 
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(1))
+        .unwrap();
     assert_eq!(
         hub.queued_requests(&room.code).unwrap()[0].reason,
         super::QueueReason::Working
@@ -2947,7 +2959,8 @@ fn a_hold_on_the_member_outranks_a_run_in_the_way_and_only_the_run_offers_send_n
     };
 
     holds("queued", false);
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.set_agent_status(id, MemberStatus::Working, Some(1))
+        .unwrap();
     holds("working", true);
     hub.note_queued_turn(id, "Claude");
     holds("busy", true);

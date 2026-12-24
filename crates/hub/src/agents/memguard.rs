@@ -280,7 +280,7 @@ mod tests {
             hub.messages(code, 0)
                 .unwrap()
                 .iter()
-                .filter(|m| m.kind == "event" && m.body.starts_with(start))
+                .filter(|m| m.kind == crate::hub::MessageKind::Event && m.body.starts_with(start))
                 .count()
         };
         let free = Arc::new(AtomicU64::new(5));
@@ -424,13 +424,13 @@ mod tests {
                     .members(c)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|m| format!("{}:{}:{:?}", m.id, m.status, m.wake_error))
+                    .map(|m| format!("{}:{}:{:?}", m.id, m.status.as_str(), m.wake_error))
                     .collect();
                 let messages: Vec<String> = hub
                     .messages(c, 0)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|m| format!("{}:{}:{}", m.id, m.kind, m.body))
+                    .map(|m| format!("{}:{}:{}", m.id, m.kind.as_str(), m.body))
                     .collect();
                 // Who consumed each wake message, and which CLI runs saw this room.
                 let inbox: Vec<String> = hub
@@ -553,7 +553,7 @@ mod tests {
                 hub.members(c)
                     .unwrap()
                     .iter()
-                    .all(|m| m.status == "waiting")
+                    .all(|m| m.status == crate::hub::MemberStatus::Waiting)
             })
         };
         // Indicates when a missed turn has left the agent's running list.

@@ -79,7 +79,7 @@ impl Fixture {
             .messages(&self.room.code, 0)
             .unwrap()
             .iter()
-            .filter(|m| m.kind == "event" && m.body.contains(part))
+            .filter(|m| m.kind == MessageKind::Event && m.body.contains(part))
             .count()
     }
 
@@ -364,7 +364,16 @@ fn a_run_reply_does_not_hide_the_users_call_from_a_later_post() {
     conn.execute("UPDATE plans SET message_id = ?1", [request])
         .unwrap();
     let other = member_by_id(&conn, other).unwrap();
-    let call = insert_message(&conn, f.room.id, Some(&other), "chat", "ping", None, None).unwrap();
+    let call = insert_message(
+        &conn,
+        f.room.id,
+        Some(&other),
+        MessageKind::Chat,
+        "ping",
+        None,
+        None,
+    )
+    .unwrap();
     deliver(&conn, f.room.id, Some(other.id), call, |m| m.id == f.member).unwrap();
 
     let member = member_by_id(&conn, f.member).unwrap();

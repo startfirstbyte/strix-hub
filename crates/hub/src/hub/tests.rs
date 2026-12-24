@@ -1517,10 +1517,15 @@ fn omission_notice_leaves_out_tasks_when_none_apply() {
     assert!(!brief.contains("Tasks:"), "{brief}");
 }
 
-fn dropped_view(id: i64, agent: Option<&str>, kind: &str, task_id: Option<i64>) -> MessageView {
+fn dropped_view(
+    id: i64,
+    agent: Option<&str>,
+    kind: MessageKind,
+    task_id: Option<i64>,
+) -> MessageView {
     MessageView {
         id,
-        kind: kind.into(),
+        kind,
         from: agent.unwrap_or("ignored").into(),
         from_agent: agent.is_some(),
         body: String::new(),
@@ -1536,12 +1541,12 @@ fn dropped_view(id: i64, agent: Option<&str>, kind: &str, task_id: Option<i64>) 
 fn omission_breakdown_orders_names_and_limits_lists() {
     use super::briefing::omitted_breakdown;
     let views = [
-        dropped_view(1, Some("Codex"), "chat", Some(15)),
-        dropped_view(2, None, "chat", Some(12)),
-        dropped_view(3, Some("Codex"), "chat", Some(12)),
-        dropped_view(4, None, "chat", None),
-        dropped_view(5, Some("Codex"), "chat", None),
-        dropped_view(6, None, "event", None),
+        dropped_view(1, Some("Codex"), MessageKind::Chat, Some(15)),
+        dropped_view(2, None, MessageKind::Chat, Some(12)),
+        dropped_view(3, Some("Codex"), MessageKind::Chat, Some(12)),
+        dropped_view(4, None, MessageKind::Chat, None),
+        dropped_view(5, Some("Codex"), MessageKind::Chat, None),
+        dropped_view(6, None, MessageKind::Event, None),
     ];
     let refs: Vec<&MessageView> = views.iter().collect();
     assert_eq!(
@@ -1554,8 +1559,15 @@ fn omission_breakdown_orders_names_and_limits_lists() {
 
     // Seven roles, the user, and seven tasks: the user stays listed, the rest is counted.
     let many: Vec<MessageView> = (1..=7)
-        .map(|i| dropped_view(i, Some(&format!("Role{i}")), "chat", Some(20 + i)))
-        .chain([dropped_view(8, None, "chat", None)])
+        .map(|i| {
+            dropped_view(
+                i,
+                Some(&format!("Role{i}")),
+                MessageKind::Chat,
+                Some(20 + i),
+            )
+        })
+        .chain([dropped_view(8, None, MessageKind::Chat, None)])
         .collect();
     let refs: Vec<&MessageView> = many.iter().collect();
     assert_eq!(
@@ -2228,7 +2240,7 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
     let first = h.post_user(&room.code, "First").unwrap();
     let updated = h.update_digest(&key, "initial").unwrap();
     let event = h.messages(&room.code, first).unwrap().pop().unwrap();
-    assert_eq!(event.kind, "event");
+    assert_eq!(event.kind, MessageKind::Event);
     assert_eq!(
         updated,
         format!("Room decisions updated through #{}.", event.id)
@@ -2258,7 +2270,7 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
         updated,
         format!("Room decisions updated through #{}.", event.id)
     );
-    assert_eq!(event.kind, "event");
+    assert_eq!(event.kind, MessageKind::Event);
     assert_eq!(event.body, "Room decisions updated.");
     let log = std::fs::read_to_string(capture.path()).unwrap();
     let line = log
@@ -2807,7 +2819,7 @@ fn removing_master_forwards_pending_user_requests_and_notices_when_empty() {
         .messages(&code, last_req)
         .unwrap()
         .into_iter()
-        .filter(|msg| msg.kind == "event" && msg.reply_to == Some(last_req))
+        .filter(|msg| msg.kind == MessageKind::Event && msg.reply_to == Some(last_req))
         .collect();
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(
@@ -2938,7 +2950,7 @@ fn repeated_final_reply_wakes_master_without_duplicating_message() {
         .messages(&code, 0)
         .unwrap()
         .into_iter()
-        .filter(|msg| msg.kind == "chat")
+        .filter(|msg| msg.kind == MessageKind::Chat)
         .count();
     let returned2 = h.post_turn_reply(c, &turn2, "DONE second check").unwrap();
     assert_eq!(returned2, Some(existing_id2));
@@ -2946,7 +2958,7 @@ fn repeated_final_reply_wakes_master_without_duplicating_message() {
         .messages(&code, 0)
         .unwrap()
         .into_iter()
-        .filter(|msg| msg.kind == "chat")
+        .filter(|msg| msg.kind == MessageKind::Chat)
         .count();
     assert_eq!(chat_count_after, chat_count_before);
     assert_eq!(woken(&h, &[m]), [false]);
@@ -3007,4 +3019,71 @@ fn room_defaults_copy_each_provider_of_the_latest_room_and_its_master() {
     assert_eq!(codex.provider, "codex");
     assert_eq!(codex.label_ids, [label_id(&h, "Planning")]);
     assert_eq!(codex.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn every_stored_status_and_kind_reaches_the_ui_under_its_stored_name() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let (id, _) = h.add_test_member(&room.code, "claude_code").unwrap();
+    let set = |sql: &str, value: &str, row: i64| {
+        assert_eq!(h.conn().execute(sql, params![value, row]).unwrap(), 1);
+    };
+
+    // A removed member is not listed, so its name is not served.
+    for status in ["waiting_role", "waiting", "working", "offline"] {
+        set("UPDATE members SET status = ?1 WHERE id = ?2", status, id);
+        let members = serde_json::to_value(h.members(&room.code).unwrap()).unwrap();
+        assert_eq!(members[0]["status"], status);
+    }
+    set(
+        "UPDATE members SET status = ?1 WHERE id = ?2",
+        "removed",
+        id,
+    );
+    assert!(h.members(&room.code).unwrap().is_empty());
+
+    h.post_user(&room.code, "status?").unwrap();
+    let message = h.messages(&room.code, 0).unwrap().last().unwrap().id;
+    for kind in ["chat", "event", "handoff"] {
+        set("UPDATE messages SET kind = ?1 WHERE id = ?2", kind, message);
+        let messages = serde_json::to_value(h.messages(&room.code, message - 1).unwrap()).unwrap();
+        assert_eq!(messages[0]["kind"], kind);
+    }
+}
+
+#[test]
+fn a_member_reports_only_working_waiting_or_done() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let (id, key) = h.add_test_member(&room.code, "claude_code").unwrap();
+    let stored = || {
+        h.conn()
+            .query_row("SELECT status FROM members WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    for (word, status) in [
+        ("working", "working"),
+        ("done", "waiting"),
+        ("waiting", "waiting"),
+    ] {
+        h.status(&key, word).unwrap();
+        assert_eq!(stored(), status, "{word}");
+    }
+    for word in ["", "Working", "offline", "removed", "waiting_role"] {
+        assert_eq!(
+            h.status(&key, word).unwrap_err().to_string(),
+            "State must be working, waiting, or done",
+            "{word}"
+        );
+    }
+    assert_eq!(stored(), "waiting");
 }

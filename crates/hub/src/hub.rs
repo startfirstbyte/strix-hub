@@ -21,6 +21,7 @@ mod rooms;
 mod skill_list;
 #[cfg(test)]
 mod skill_tests;
+mod stored;
 #[cfg(test)]
 mod tests;
 mod turns;
@@ -35,6 +36,8 @@ pub(crate) use members::{
 pub(crate) use messages::*;
 pub(crate) use projects::ProjectChange;
 pub(crate) use turns::{TurnStart, inbox_mark_in, starts_with_keyword};
+
+pub use stored::{MemberStatus, MessageKind};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -181,7 +184,7 @@ pub(crate) struct Member {
     pub(crate) app: String,
     pub(crate) read_upto: Option<i64>,
     pub(crate) key: String,
-    pub(crate) status: String,
+    pub(crate) status: MemberStatus,
     pub(crate) is_master: bool,
     pub(crate) session_context_window: Option<i64>,
     /// You need to get the full context packet at the next reading (column `summary_seen_version` = -1).
@@ -304,7 +307,7 @@ impl RoomInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageView {
     pub(crate) id: i64,
-    pub kind: String,
+    pub kind: MessageKind,
     pub(crate) from: String,
     /// The sender is an agent, so `from` is its label.
     #[serde(skip)]
@@ -337,7 +340,7 @@ pub struct MemberView {
     pub id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
-    pub status: String,
+    pub status: MemberStatus,
     /// The Strix will open and run this agent on its own.
     pub launched: bool,
     pub(crate) model: Option<String>,

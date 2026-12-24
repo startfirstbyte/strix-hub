@@ -4,6 +4,7 @@ use super::providers::{build_command, final_reply, parse_output, session_size};
 use super::turn_usage::{TurnEnd, TurnUsageRow};
 use super::{AgentEngine, AgentJob, prompt, turn_mcp_path};
 use super::{proctree, providers, runner};
+use crate::hub::MemberStatus;
 use crate::hub::{Hub, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use anyhow::{Context, Result, bail};
@@ -16,7 +17,7 @@ impl Hub {
     pub(super) fn set_agent_status(
         &self,
         member_id: i64,
-        status: &str,
+        status: MemberStatus,
         pid: Option<u32>,
     ) -> Result<()> {
         self.conn().execute(
@@ -176,7 +177,7 @@ async fn run_spawned(
         room_id: job.room_id,
         member_id: job.member_id,
     };
-    hub.set_agent_status(job.member_id, "working", child.id())?;
+    hub.set_agent_status(job.member_id, MemberStatus::Working, child.id())?;
     let on_line = |line: &[u8]| hub.note_agent_output(job.member_id, line);
     let input = prompt(job).into_bytes();
     let done = tokio::select! {

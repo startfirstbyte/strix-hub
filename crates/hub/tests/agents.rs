@@ -14,7 +14,7 @@ use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 use strix::{
     agents::{AgentEngine, Provider, agent_loop},
     db,
-    hub::Hub,
+    hub::{Hub, MemberStatus, MessageKind},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -160,7 +160,7 @@ async fn launched_agents_run_when_woken() {
         let ms = hub.members(&room.code).unwrap();
         ms.iter()
             .filter(|m| m.launched)
-            .all(|m| m.status == "waiting")
+            .all(|m| m.status == MemberStatus::Waiting)
     })
     .await;
     let job = hub.agent_job(designer).unwrap().unwrap();
@@ -169,7 +169,7 @@ async fn launched_agents_run_when_woken() {
     let msgs = hub.messages(&room.code, 0).unwrap();
     let replies = msgs
         .iter()
-        .filter(|m| m.kind == "chat" && m.from_agent && m.body == "ok")
+        .filter(|m| m.kind == MessageKind::Chat && m.from_agent && m.body == "ok")
         .count();
     assert_eq!(replies, 2, "Missing an agent's reply");
     std::fs::remove_file(&log).unwrap();
@@ -246,7 +246,11 @@ async fn failed_turn_reports_and_backs_off() {
         .unwrap();
     assert!(err.body.contains("Sign in"), "{}", err.body);
     // Failure to post anything to replace an agent.
-    assert!(!msgs.iter().any(|m| m.kind == "chat" && m.from_agent));
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| m.kind == MessageKind::Chat && m.from_agent)
+    );
     tokio::time::sleep(Duration::from_millis(3000)).await;
     assert_eq!(
         std::fs::read_to_string(&count).unwrap().lines().count(),

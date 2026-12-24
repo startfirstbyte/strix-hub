@@ -1,5 +1,6 @@
 //! Automatic retries of turns that fail. A task or a member stops after [`MAX_TURN_ATTEMPTS`]
 //! failed turns in a row, and the room is told what the user can do.
+use crate::hub::MessageKind;
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
@@ -86,7 +87,7 @@ fn wake_assignee(conn: &Connection, failed: &FailedTask<'_>, attempt: &str) -> R
         conn,
         failed.room,
         None,
-        "event",
+        MessageKind::Event,
         &body,
         None,
         Some(failed.task),

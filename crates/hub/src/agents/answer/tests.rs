@@ -1,4 +1,5 @@
 use super::*;
+use crate::hub::MessageKind;
 use std::path::Path;
 use std::time::Duration;
 
@@ -113,7 +114,7 @@ async fn a_run_that_cannot_start_leaves_the_message_queued() {
     assert!(
         messages
             .iter()
-            .any(|m| m.kind == "event" && m.body.contains("could not answer")),
+            .any(|m| m.kind == MessageKind::Event && m.body.contains("could not answer")),
         "no failure event"
     );
     assert_eq!(hub.queued_requests(&code).unwrap()[0].message_id, message);
