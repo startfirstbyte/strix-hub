@@ -350,7 +350,7 @@ async fn repeated_failures_before_hub_read_stop_at_the_limit() {
     assert_eq!((failed(), stopped()), (3, 1));
     assert_eq!(
         hub.queued_requests(&room.code).unwrap()[0].reason,
-        "stopped"
+        QueueReason::Stopped
     );
 
     hub.post_user(&room.code, "@Claude try again").unwrap();
@@ -895,7 +895,10 @@ fn a_request_queued_for_quota_carries_the_reset_time() {
         .unwrap();
     hub.post_user(&room.code, "@Claude start").unwrap();
     let queued = || hub.queued_requests(&room.code).unwrap().remove(0);
-    assert_eq!((queued().reason, queued().retry_at), ("queued", None));
+    assert_eq!(
+        (queued().reason, queued().retry_at),
+        (QueueReason::Queued, None)
+    );
 
     let reset: i64 = hub
         .conn()
@@ -905,5 +908,8 @@ fn a_request_queued_for_quota_carries_the_reset_time() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!((queued().reason, queued().retry_at), ("quota", Some(reset)));
+    assert_eq!(
+        (queued().reason, queued().retry_at),
+        (QueueReason::Quota, Some(reset))
+    );
 }

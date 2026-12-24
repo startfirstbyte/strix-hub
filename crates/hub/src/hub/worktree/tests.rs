@@ -652,7 +652,10 @@ fn a_wait_inside_one_room_offers_no_worktree() {
     assert!(started.is_none());
     let queued = waiting.repo.hub.queued_requests(&writer).unwrap();
     let own = queued.iter().find(|q| q.member_id == second).unwrap();
-    assert_eq!((own.reason, own.blocked_room.as_deref()), ("busy", None));
+    assert_eq!(
+        (own.reason, own.blocked_room.as_deref()),
+        (crate::agents::QueueReason::Busy, None)
+    );
 }
 
 #[test]

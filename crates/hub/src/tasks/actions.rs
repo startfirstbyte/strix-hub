@@ -20,6 +20,34 @@ use crate::{
     hub::{Hub, insert_message, room_id},
 };
 
+/// What the user can do with a task. The UI mirrors these in `src/lib/api/tasks.ts`.
+enum TaskAction {
+    /// Ask for another review round, which leaves the task's status to the review.
+    Review,
+    Change(TaskChange),
+}
+
+/// An action that moves the task to another status.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskChange {
+    Retry,
+    Cancel,
+    Done,
+}
+
+impl TaskAction {
+    fn parse(action: &str) -> Result<Self> {
+        match action {
+            "review" => Ok(Self::Review),
+            "retry" => Ok(Self::Change(TaskChange::Retry)),
+            "cancel" => Ok(Self::Change(TaskChange::Cancel)),
+            "done" => Ok(Self::Change(TaskChange::Done)),
+            // rules-check: allow rust-5-wildcard-arm the action is text from the request
+            _ => bail!("Action must be retry, cancel, done, or review"),
+        }
+    }
+}
+
 impl Hub {
     #[cfg(test)]
     pub(crate) fn update_task(
@@ -268,18 +296,17 @@ impl Hub {
 
     /// User interaction on one thing: `retry`, `cancel`, `done` or `review`.
     pub(crate) fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
-        if action == "review" {
-            return self.request_another_review(task_id);
-        }
-        let event = match action {
-            "retry" => Event::Retry,
-            "cancel" => Event::Cancel(None),
-            "done" => Event::Complete {
+        let change = match TaskAction::parse(action)? {
+            TaskAction::Review => return self.request_another_review(task_id),
+            TaskAction::Change(change) => change,
+        };
+        let event = match change {
+            TaskChange::Retry => Event::Retry,
+            TaskChange::Cancel => Event::Cancel(None),
+            TaskChange::Done => Event::Complete {
                 note: None,
                 result: None,
             },
-            // rules-check: allow rust-5-wildcard-arm the action is text from the request
-            _ => bail!("Action must be retry, cancel, done, or review"),
         };
         let woken = {
             let conn = self.conn();
@@ -315,13 +342,13 @@ impl Hub {
 
             let target = Target::Known(task_id, from);
             // Validate the source before reporting a removed assignee, as in the original API.
-            if action == "retry" && m_status == "removed" {
+            if change == TaskChange::Retry && m_status == "removed" {
                 status::validate_retry(task_id, from)?;
                 bail!("{m_label} has left the room");
             }
             status::apply(&tx, target, Actor::User, event)?;
-            let woken = match action {
-                "retry" => {
+            let woken = match change {
+                TaskChange::Retry => {
                     retry::clear(&tx, task_id)?;
                     if let Some(woken) =
                         defer_behind_open_task(&tx, room_id, task_id, member_id, &m_label)?
@@ -346,24 +373,19 @@ impl Hub {
                         deliver_assignment(&tx, room_id, msg_id, member_id)?
                     }
                 }
-                "cancel" => {
+                TaskChange::Cancel => {
                     cascade_cancel_dependents(&tx, room_id, &[task_id])?;
                     dispatch_and_report(&tx, room_id)?
                 }
-                "done" => dispatch_and_report(&tx, room_id)?,
-                #[expect(
-                    clippy::unreachable,
-                    reason = "the first match rejects every other action"
-                )]
-                _ => unreachable!(),
+                TaskChange::Done => dispatch_and_report(&tx, room_id)?,
             };
             tx.commit()?;
-            if action == "cancel" {
+            if change == TaskChange::Cancel {
                 self.cancel_task_turn(member_id, task_id);
             }
             woken
         };
-        if action == "retry" {
+        if change == TaskChange::Retry {
             self.wake_for_user(&woken);
         } else {
             self.wake(&woken);

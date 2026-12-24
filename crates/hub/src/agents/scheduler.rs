@@ -30,12 +30,70 @@ const FAILED: TurnResult = TurnResult::Failed {
     stop_reported: false,
 };
 
+/// Why a saved request has not started. The UI mirrors these in `src/lib/api/rooms.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QueueReason {
+    Quota,
+    Stopped,
+    Retry,
+    Busy,
+    Working,
+    Queued,
+}
+
+impl QueueReason {
+    /// The first reason that applies, starting with the one that holds a request longest.
+    /// `retry_until` is the member's unexpired entry in `Hub::retry_until`.
+    fn of(quota_reset: Option<i64>, retry_until: Option<i64>, busy: bool, working: bool) -> Self {
+        match (quota_reset, retry_until, busy, working) {
+            (Some(_), ..) => Self::Quota,
+            (None, Some(RETRY_STOPPED), ..) => Self::Stopped,
+            (None, Some(_), ..) => Self::Retry,
+            (None, None, true, _) => Self::Busy,
+            (None, None, false, true) => Self::Working,
+            (None, None, false, false) => Self::Queued,
+        }
+    }
+}
+
+/// One undelivered user request, as `queued_requests_in` reads it.
+struct QueuedRow {
+    member_id: i64,
+    label: String,
+    message_id: i64,
+    body: String,
+    working: bool,
+    quota_reset: Option<i64>,
+    app: String,
+    task_waits: bool,
+    replied: bool,
+    folder: Option<String>,
+}
+
+impl QueuedRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            member_id: row.get(0)?,
+            label: row.get(1)?,
+            message_id: row.get(2)?,
+            body: row.get(3)?,
+            working: row.get(4)?,
+            quota_reset: row.get(5)?,
+            app: row.get(6)?,
+            task_waits: row.get(7)?,
+            replied: row.get(8)?,
+            folder: row.get(9)?,
+        })
+    }
+}
+
 /// A saved user request that has not started yet, with the reason it waits.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct QueuedRequest {
     pub(crate) member_id: i64,
     pub(crate) label: String,
-    pub(crate) reason: &'static str,
+    pub(crate) reason: QueueReason,
     /// When the member's quota resets, in Unix seconds. Set only for `quota`.
     pub(crate) retry_at: Option<i64>,
     pub(crate) message_id: i64,
@@ -324,48 +382,18 @@ impl Hub {
                AND msg.member_id IS NULL AND msg.kind = 'chat'
              ORDER BY msg.id, m.id",
         )?;
-        let rows = stmt.query_map([code], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, bool>(4)?,
-                r.get::<_, Option<i64>>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, bool>(7)?,
-                r.get::<_, bool>(8)?,
-                r.get::<_, Option<String>>(9)?,
-            ))
-        })?;
+        let rows = stmt.query_map([code], QueuedRow::from_row)?;
         let mut out = vec![];
         for row in rows {
-            let (
-                member_id,
-                label,
-                message_id,
-                body,
-                working,
-                quota_reset,
-                app,
-                task_waits,
-                replied,
-                folder,
-            ) = row?;
-            let reason = if quota_reset.is_some() {
-                "quota"
-            } else if retry.get(&member_id) == Some(&RETRY_STOPPED) {
-                "stopped"
-            } else if retry.get(&member_id).is_some_and(|until| *until > now) {
-                "retry"
-            } else if busy.contains(&member_id) {
-                "busy"
-            } else if working {
-                "working"
-            } else {
-                "queued"
-            };
-            let preview = body
+            let row = row?;
+            let reason = QueueReason::of(
+                row.quota_reset,
+                retry.get(&row.member_id).copied(),
+                busy.contains(&row.member_id),
+                row.working,
+            );
+            let preview = row
+                .body
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
@@ -373,25 +401,34 @@ impl Hub {
                 .chars()
                 .take(120)
                 .collect();
-            let block = send_now_block(reason, &app, folder.as_deref(), task_waits, replied);
-            let run = answering.get(&member_id);
+            let block = send_now_block(
+                reason,
+                &row.app,
+                row.folder.as_deref(),
+                row.task_waits,
+                row.replied,
+            );
+            let run = answering.get(&row.member_id);
             // Only a writer lock wait has a room to name.
-            let blocked_room = match blocked.get(&member_id).filter(|_| reason == "busy") {
+            let blocked_room = match blocked
+                .get(&row.member_id)
+                .filter(|_| reason == QueueReason::Busy)
+            {
                 Some(&room) => conn
                     .query_row("SELECT name FROM rooms WHERE id = ?1", [room], |r| r.get(0))
                     .optional()?,
                 None => None,
             };
             out.push(QueuedRequest {
-                member_id,
-                label,
+                member_id: row.member_id,
+                label: row.label,
                 reason,
-                retry_at: quota_reset,
-                message_id,
+                retry_at: row.quota_reset,
+                message_id: row.message_id,
                 preview,
                 send_now: block.is_none() && run.is_none(),
-                answering: run == Some(&message_id),
-                replied,
+                answering: run == Some(&row.message_id),
+                replied: row.replied,
                 blocked_room,
                 block,
             });
