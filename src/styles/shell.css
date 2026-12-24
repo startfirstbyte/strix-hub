@@ -73,22 +73,17 @@
 .nav-project:hover { background: var(--sunk); }
 .nav-project[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .nav-project-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* The totals follow the name: at the right edge they would sit where the row actions appear on hover. */
+/* The totals follow the name, apart from the row actions at the right edge. */
 .nav-project .badge { flex: none; margin-left: 0; }
 .nav-count { flex: none; color: var(--muted); font-weight: 400; }
 .main { flex: 1; min-width: 320px; display: flex; }
 .nav-project-row { display: flex; align-items: center; gap: 2px; }
 .nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
-.nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin, .nav-project-row:has(.nav-project-more[aria-expanded="true"]) .nav-pin { opacity: 1; }
-.nav-project-more, .nav-project-warning { min-width: 28px; align-items: center; justify-content: center; }
-/* Hidden project actions take no width, so the name and totals get the row. They stay focusable for Tab. */
-.nav-project-row:not(:hover, :focus-within, :has(.nav-project-more[aria-expanded="true"])) .nav-pin:not(.nav-project-warning) {
-  width: 0; min-width: 0; padding: 0; overflow: hidden;
-}
+.nav-project-row:hover .nav-pin, .nav-project-row:has(:focus-visible, .nav-project-more[aria-expanded="true"]) .nav-pin { opacity: 1; }
+/* The actions keep a fixed box when hidden, so hover, focus and click do not move the sidebar. */
+.nav-project-row .nav-pin { width: 28px; height: 24px; padding: 0; align-items: center; justify-content: center; }
 /* The missing-folder warning stays visible without hover. */
 .nav-project-row .nav-project-warning { opacity: 1; color: var(--warn); }
-/* The warning and both actions leave a narrow row too little room for the count and the pending total. */
-.nav-project-row:has(.nav-project-warning):is(:hover, :focus-within, :has(.nav-project-more[aria-expanded="true"])) .nav-count:has(+ .badge) { display: none; }
 /* Compact sidebar: smaller type and tighter rows. */
 .nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
 .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
@@ -104,7 +99,7 @@
 .nav-row:has(.nav-row-actions [aria-expanded="true"]) .nav-item:has(.badge) { padding-right: 66px; }
 .nav-project { min-height: 26px; padding: 3px 10px; font-size: 12px; }
 .nav-pin { padding: 4px; }
-/* Room row actions get a 28px square target; the narrow ⋮ glyph alone left a 14px-wide button. */
+/* Room row actions get a 28px square target; a narrow glyph alone left a 14px-wide button. */
 .nav-row-actions .nav-pin { min-width: 28px; min-height: 28px; align-items: center; justify-content: center; }
 
 /* Screen change: the main area cross-fades and the new screen rises slightly. See docs/design/view-transition.md. */
