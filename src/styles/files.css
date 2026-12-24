@@ -10,9 +10,7 @@
 .fv-line.hit { background: var(--accent-soft); }
 .fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }
 
-.c-codex { color: #10a37f; }
-
-/* Enter text in the Connections screen. */
-.field { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 13px; }
-.field.field-sm { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); font-size: 12px; }
+/* Compact size of every text field in the app; colors and borders come from base.css. */
+.field { padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+.field.field-sm { padding: 4px 8px; border-radius: 6px; font-size: 12px; }
 

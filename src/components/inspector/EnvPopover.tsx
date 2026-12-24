@@ -16,7 +16,7 @@ function ciDot(p: Pr): [string, string] {
   if (p.checks === "fail") return ["var(--err)", `Checks failing: ${p.failing}`];
   if (p.checks === "pending") return ["var(--warn)", "Checks running"];
   if (p.checks === "pass") return ["var(--accent)", "Checks passed"];
-  return ["var(--line)", "No checks"];
+  return ["var(--line-strong)", "No checks"];
 }
 
 export default function EnvPopover(props: {

@@ -2,7 +2,7 @@
 .lobby { position: relative; flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: center; padding: 32px; overflow-y: auto; }
 .composer-big { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
 .composer-big h1 { font-size: 28px; font-weight: 600; text-align: center; }
-.composer-box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.composer-box { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .composer-box textarea { border: 0; background: none; resize: none; font: inherit; color: var(--ink); min-height: 56px; max-height: 200px; field-sizing: content; padding: 4px; outline: none; }
 .seg { display: inline-flex; background: var(--sunk); border-radius: 8px; padding: 2px; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; cursor: pointer; color: var(--ink-2); }
@@ -16,7 +16,7 @@
   border: 0; padding: 2px; display: flex; justify-content: flex-end; cursor: pointer; flex: none;
 }
 .switch i, .switch > span { width: 16px; height: 16px; border-radius: 50%; background: var(--on-accent); display: block; }
-.switch[aria-checked="false"] { background: var(--line); justify-content: flex-start; }
+.switch[aria-checked="false"] { background: var(--line-strong); justify-content: flex-start; }
 .switch:disabled { opacity: .5; cursor: default; }
 .labels-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .prov-row .labels-row { padding-left: 48px; }
@@ -74,11 +74,11 @@
 .setup-group { display: flex; flex-direction: column; gap: 8px; }
 .setup-box { padding: 12px; }
 .setup-box.is-raised { background: var(--sunk); }
-.setup-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setup-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 .setup-box textarea { min-height: 72px; padding: 4px; }
 .setup-box textarea::placeholder { color: var(--muted); opacity: 1; }
 /* The box is --sunk, so a --sunk hover would not show. */
-.setup-box .composer-attach:hover:not(:disabled), .setup-box .btn:hover { background: var(--line); }
+.setup-box .composer-attach:hover:not(:disabled), .setup-box .btn:hover { background: color-mix(in srgb, var(--line-strong) 40%, var(--sunk)); }
 .setup-box .attach-strip { margin-bottom: 0; }
 .setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .setup-worktree { padding-inline: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }

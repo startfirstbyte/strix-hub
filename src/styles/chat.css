@@ -21,7 +21,7 @@ body.resizing iframe { pointer-events: none !important; }
 .head-actions { display: flex; align-items: center; gap: 4px; flex: none; position: relative; }
 /* Positioned so absolute children such as `.sr` scroll with the chat instead of stretching the page. */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; position: relative; }
-* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--line-strong) 55%, transparent) transparent; }
 .timeline { padding: 20px 32px; display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: calc(980px + 64px); margin-inline: auto; }
 .room.split .timeline { padding: 16px 20px; max-width: calc(980px + 40px); }
 /* Virtualized rows. No native scroll anchoring here: the virtualizer already corrects the position. */
@@ -210,7 +210,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .permission-mode-menu {
   position: absolute; right: -36px; bottom: calc(100% + 8px); z-index: 8;
   display: grid; gap: 2px; width: min(310px, calc(100vw - 80px)); max-height: min(360px, 65vh); overflow-y: auto;
-  padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px #0004;
+  padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px var(--shadow);
 }
 .permission-mode-title { padding: 5px 9px; color: var(--muted); font-size: 12px; }
 .permission-mode-option {
@@ -285,9 +285,9 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .chat-shell .composer > .err { padding: 4px 8px; border-radius: 8px; background: var(--surface); }
 .composer form.chat-composer {
   flex-direction: column; align-items: stretch; gap: 8px; padding: 8px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 24px #0002;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 60%, transparent);
 }
-.composer form.chat-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 8px 24px #0002; }
+.composer form.chat-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft), 0 8px 24px color-mix(in srgb, var(--shadow) 60%, transparent); }
 .chat-composer .attach-strip { margin-bottom: 0; }
 .composer .chat-composer textarea {
   width: 100%; min-height: 20px; max-height: min(180px, 45vh); /* nine lines */
@@ -309,7 +309,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   position: absolute; left: 50%; bottom: var(--dock-height, 80px); transform: translateX(-50%); z-index: 4;
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
   border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-2);
-  box-shadow: 0 8px 24px #0002; cursor: pointer;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 60%, transparent); cursor: pointer;
 }
 .jump-bottom:hover { background: var(--sunk); color: var(--ink); }
 
@@ -330,7 +330,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
-  box-shadow: 0 8px 24px var(--line);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 .project-attach-options small { padding-inline: 8px; color: var(--muted); }
 
@@ -343,7 +343,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   background: var(--surface);
   border: 1px solid var(--muted);
   border-radius: 14px;
-  box-shadow: 0 8px 24px rgba(0,0,0,.28);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 .project-picker[open] { display: flex; flex-direction: column; gap: 8px; }
 .project-picker::backdrop { background: color-mix(in srgb, var(--ink) 34%, transparent); }
@@ -362,12 +362,12 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   min-height: 32px;
   padding: 0 8px;
   color: var(--muted);
-  background: var(--sunk);
-  border: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
 }
 .project-picker-search input { flex: 1; min-width: 0; padding: 4px; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--ink); font-size: 14px; }
-.project-picker-search:focus-within { border-color: var(--accent); }
+.project-picker-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .project-picker-more { position: relative; }
 .project-picker-more > summary { list-style: none; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .project-picker-more > summary::-webkit-details-marker { display: none; }
@@ -380,7 +380,7 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  box-shadow: 0 8px 24px rgba(0,0,0,.28);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 .project-picker-breadcrumb { gap: 4px; padding-inline: 8px; font-size: 12px; color: var(--muted); }
 .project-picker-crumb { display: inline-flex; align-items: center; gap: 4px; }
