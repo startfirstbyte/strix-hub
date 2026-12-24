@@ -210,6 +210,35 @@ struct Shared {
 }
 
 impl Shared {
+    /// A session whose CLI has just started and said nothing yet.
+    fn new(
+        provider: Provider,
+        session: u64,
+        on_event: Arc<dyn Fn(LoginEvent) + Send + Sync>,
+        killer: Box<dyn ChildKiller + Send + Sync>,
+        master: Box<dyn MasterPty + Send>,
+        writer: Box<dyn Write + Send>,
+    ) -> Self {
+        Self {
+            provider,
+            spec: provider.login_spec(),
+            session,
+            on_event,
+            done: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            user_interacted: AtomicBool::new(false),
+            url_seen: AtomicBool::new(false),
+            needs_code_sent: AtomicBool::new(false),
+            needs_input_sent: AtomicBool::new(false),
+            tail: Mutex::new(String::new()),
+            since_input: Mutex::new(String::new()),
+            outcome_tail: Mutex::new(String::new()),
+            killer: Mutex::new(Some(killer)),
+            master: Mutex::new(Some(master)),
+            writer: Mutex::new(Some(writer)),
+        }
+    }
+
     fn emit(&self, ev: LoginEvent) {
         if !self.is_done() {
             (self.on_event)(ev);
@@ -388,9 +417,63 @@ pub fn start_login_with<F>(
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
-    let spec = provider.login_spec();
     // Capture the baseline before the CLI can update authentication state.
-    let status_poll = login_status_baseline(program, spec, opts);
+    let status_poll = login_status_baseline(program, provider.login_spec(), opts);
+    let PtyCli {
+        child,
+        killer,
+        master,
+        reader,
+        writer,
+    } = spawn_on_pty(program, provider)?;
+    let shared = Arc::new(Shared::new(
+        provider,
+        session,
+        Arc::new(on_event),
+        killer,
+        master,
+        writer,
+    ));
+    let session_handle = LoginSession {
+        id: session,
+        shared: shared.clone(),
+    };
+
+    // The reader notifies the "swing" by dropping `tx`; the waiter waits for `rx` maximum ~500 ms.
+    let (tx, rx) = mpsc::channel::<()>();
+    let started = Instant::now();
+
+    spawn_session_thread(&shared, "read", move |sh| {
+        reader_loop(&sh, reader);
+        drop(tx);
+    })
+    .context("Could not start the PTY reader thread")?;
+    spawn_session_thread(&shared, "wait", move |sh| waiter_loop(&sh, child, rx))
+        .context("Could not start the CLI wait thread")?;
+    spawn_session_thread(&shared, "dog", move |sh| watchdog_loop(&sh, opts, started))
+        .context("Could not start the watchdog thread")?;
+    if let Some((baseline, every)) = status_poll {
+        let program = program.to_path_buf();
+        spawn_session_thread(&shared, "status", move |sh| {
+            status_loop(&sh, &program, &baseline, every);
+        })
+        .context("Could not start the sign-in status thread")?;
+    }
+
+    // If there is an error above, `session_handle` is dropped and `cancel` clears the process.
+    Ok(session_handle)
+}
+
+/// The sign-in CLI running on a new pseudo-terminal, with the ends that a session uses.
+struct PtyCli {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+}
+
+fn spawn_on_pty(program: &Path, provider: Provider) -> Result<PtyCli> {
     let launch = crate::cli_shim::resolve(program);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -403,7 +486,7 @@ where
         })
         .context("Could not create a pseudo-terminal")?;
 
-    let cmd = login_command(&launch, spec);
+    let cmd = login_command(&launch, provider.login_spec());
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -433,67 +516,26 @@ where
             return Err(e);
         }
     };
+    Ok(PtyCli {
+        child,
+        killer,
+        master: pair.master,
+        reader,
+        writer,
+    })
+}
 
-    let shared = Arc::new(Shared {
-        provider,
-        spec,
-        session,
-        on_event: Arc::new(on_event),
-        done: AtomicBool::new(false),
-        cancelled: AtomicBool::new(false),
-        user_interacted: AtomicBool::new(false),
-        url_seen: AtomicBool::new(false),
-        needs_code_sent: AtomicBool::new(false),
-        needs_input_sent: AtomicBool::new(false),
-        tail: Mutex::new(String::new()),
-        since_input: Mutex::new(String::new()),
-        outcome_tail: Mutex::new(String::new()),
-        killer: Mutex::new(Some(killer)),
-        master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(Some(writer)),
-    });
-    let session_handle = LoginSession {
-        id: session,
-        shared: shared.clone(),
-    };
-
-    // The reader notifies the "swing" by dropping `tx`; the waiter waits for `rx` maximum ~500 ms.
-    let (tx, rx) = mpsc::channel::<()>();
-    let started = Instant::now();
-    let name = provider.app();
-
+/// Starts one of a session's threads, named after its role and the provider.
+fn spawn_session_thread(
+    shared: &Arc<Shared>,
+    role: &str,
+    body: impl FnOnce(Arc<Shared>) + Send + 'static,
+) -> std::io::Result<()> {
     let sh = shared.clone();
     std::thread::Builder::new()
-        .name(format!("strix-login-read-{name}"))
-        .spawn(move || {
-            reader_loop(&sh, reader);
-            drop(tx);
-        })
-        .context("Could not start the PTY reader thread")?;
-
-    let sh = shared.clone();
-    std::thread::Builder::new()
-        .name(format!("strix-login-wait-{name}"))
-        .spawn(move || waiter_loop(&sh, child, rx))
-        .context("Could not start the CLI wait thread")?;
-
-    let sh = shared.clone();
-    std::thread::Builder::new()
-        .name(format!("strix-login-dog-{name}"))
-        .spawn(move || watchdog_loop(&sh, opts, started))
-        .context("Could not start the watchdog thread")?;
-
-    if let Some((baseline, every)) = status_poll {
-        let sh = shared.clone();
-        let program = program.to_path_buf();
-        std::thread::Builder::new()
-            .name(format!("strix-login-status-{name}"))
-            .spawn(move || status_loop(&sh, &program, &baseline, every))
-            .context("Could not start the sign-in status thread")?;
-    }
-
-    // If there is an error above, `session_handle` is dropped and `cancel` clears the process.
-    Ok(session_handle)
+        .name(format!("strix-login-{role}-{}", shared.provider.app()))
+        .spawn(move || body(sh))
+        .map(drop)
 }
 
 fn login_status_baseline(

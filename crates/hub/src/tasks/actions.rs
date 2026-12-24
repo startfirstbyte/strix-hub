@@ -19,7 +19,7 @@ use crate::{
         verification::{self, Evidence},
         workflow,
     },
-    hub::{Hub, insert_message, room_id},
+    hub::{Hub, Member, insert_message, room_id},
 };
 
 /// What the user can do with a task. The UI mirrors these in `src/lib/api/tasks.ts`.
@@ -50,6 +50,63 @@ impl TaskAction {
     }
 }
 
+/// The owner and status of the task that `member` asks to move to `state`, once it may.
+fn reportable_task(
+    conn: &Connection,
+    member: &Member,
+    task_id: i64,
+    state: UpdateState,
+) -> Result<(i64, TaskStatus)> {
+    let found: Option<(i64, TaskStatus, i64)> = conn
+        .query_row(
+            "SELECT t.member_id, t.status, p.room_id
+             FROM tasks t JOIN plans p ON p.id = t.plan_id
+             WHERE t.id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((owner_id, from, task_room_id)) = found else {
+        bail!("Task #{task_id} does not exist");
+    };
+    if task_room_id != member.room_id {
+        bail!("Task #{task_id} is not in this room");
+    }
+    if state == UpdateState::Cancelled {
+        if !member.is_master {
+            bail!("Only the Master can cancel tasks");
+        }
+    } else if owner_id != member.id {
+        bail!("Only the assignee can set this status");
+    }
+    Ok((owner_id, from))
+}
+
+/// Records the reported state and the evidence that a completion carries. A harness gate can hold
+/// a completed task instead.
+fn apply_reported_state(
+    conn: &Connection,
+    task_id: i64,
+    from: TaskStatus,
+    state: UpdateState,
+    note: Option<&str>,
+    evidence: &[Evidence],
+) -> Result<()> {
+    if state == UpdateState::Done && !matches!(from, TaskStatus::Done | TaskStatus::Cancelled) {
+        verification::submit_evidence(conn, task_id, evidence)?;
+    } else if !evidence.is_empty() {
+        bail!("Submit evidence when completing an open task");
+    }
+    let event = match state {
+        UpdateState::Done => Event::Complete { note, result: None },
+        UpdateState::Waiting(target) => Event::Wait(target, note),
+        UpdateState::Blocked => Event::Block(note),
+        UpdateState::Cancelled => Event::Cancel(note),
+    };
+    status::apply(conn, Target::Known(task_id, from), Actor::Agent, event)?;
+    Ok(())
+}
+
 impl Hub {
     #[cfg(test)]
     pub(crate) fn update_task(
@@ -61,6 +118,37 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<String> {
         self.update_task_with_evidence(key, task_id, state, waiting_on, note, &[])
+    }
+
+    /// What an accepted `done` report leads to. Returns how to name the state when a harness gate
+    /// holds the task instead.
+    fn record_completion(
+        &self,
+        tx: &Connection,
+        task_id: i64,
+        member_id: i64,
+        from: TaskStatus,
+    ) -> Result<Option<String>> {
+        let (actual, waiting): (TaskStatus, Option<String>) = tx.query_row(
+            "SELECT status, waiting_on FROM tasks WHERE id = ?1",
+            [task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        // The reply of the turn that completed the task becomes its result.
+        let in_turn =
+            crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&member_id);
+        if in_turn && from != TaskStatus::Done && actual != TaskStatus::Blocked {
+            tx.execute(
+                "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
+                 VALUES (?1, ?2)",
+                params![task_id, member_id],
+            )?;
+        }
+        Ok(match waiting {
+            Some(waiting) => Some(format!("waiting on {waiting} (harness gate)")),
+            None if actual == TaskStatus::Blocked => Some("blocked (harness gate)".into()),
+            None => None,
+        })
     }
 
     /// Update task state and atomically save the assignee's verification evidence.
@@ -81,67 +169,18 @@ impl Hub {
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, TaskStatus, i64)> = tx
-                .query_row(
-                    "SELECT t.member_id, t.status, p.room_id
-                     FROM tasks t JOIN plans p ON p.id = t.plan_id
-                     WHERE t.id = ?1",
-                    [task_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((owner_id, from, task_room_id)) = found else {
-                bail!("Task #{task_id} does not exist");
-            };
-            if task_room_id != m.room_id {
-                bail!("Task #{task_id} is not in this room");
-            }
-            if state == UpdateState::Cancelled {
-                if !m.is_master {
-                    bail!("Only the Master can cancel tasks");
+            let (owner_id, from) = reportable_task(&tx, &m, task_id, state)?;
+            apply_reported_state(&tx, task_id, from, state, clean_note, evidence)?;
+            match state {
+                UpdateState::Done => {
+                    if let Some(held) = self.record_completion(&tx, task_id, m.id, from)? {
+                        state_name = held;
+                    }
                 }
-            } else if owner_id != m.id {
-                bail!("Only the assignee can set this status");
-            }
-            if state == UpdateState::Done
-                && !matches!(from, TaskStatus::Done | TaskStatus::Cancelled)
-            {
-                verification::submit_evidence(&tx, task_id, evidence)?;
-            } else if !evidence.is_empty() {
-                bail!("Submit evidence when completing an open task");
-            }
-            let event = match state {
-                UpdateState::Done => Event::Complete {
-                    note: clean_note,
-                    result: None,
-                },
-                UpdateState::Waiting(target) => Event::Wait(target, clean_note),
-                UpdateState::Blocked => Event::Block(clean_note),
-                UpdateState::Cancelled => Event::Cancel(clean_note),
-            };
-            status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
-            if state == UpdateState::Done {
-                let (actual, waiting): (TaskStatus, Option<String>) = tx.query_row(
-                    "SELECT status, waiting_on FROM tasks WHERE id = ?1",
-                    [task_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                if let Some(waiting) = waiting {
-                    state_name = format!("waiting on {waiting} (harness gate)");
-                } else if actual == TaskStatus::Blocked {
-                    state_name = "blocked (harness gate)".into();
+                UpdateState::Cancelled => {
+                    cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
                 }
-                let in_turn =
-                    crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&m.id);
-                if in_turn && from != TaskStatus::Done && actual != TaskStatus::Blocked {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
-                         VALUES (?1, ?2)",
-                        params![task_id, m.id],
-                    )?;
-                }
-            } else if state == UpdateState::Cancelled {
-                cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
+                UpdateState::Waiting(_) | UpdateState::Blocked => {}
             }
             if state != UpdateState::Done {
                 tx.execute(

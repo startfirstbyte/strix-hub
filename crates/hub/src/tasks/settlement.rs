@@ -578,6 +578,89 @@ fn load_turn_task(
         .optional()?)
 }
 
+/// A finished turn of a member still in the room, as `settle_task_turn` judges it.
+struct EndedTurn<'a> {
+    room_id: i64,
+    member_id: i64,
+    member_label: &'a str,
+    turn: &'a TurnStart,
+    /// The turn was cancelled, or the user restarted or resumed the agent after it started.
+    stopped: bool,
+    /// Revoking Full access stopped it, so nothing may run it again by itself.
+    revoked: bool,
+    error: Option<&'a str>,
+    reply: Option<&'a str>,
+    result_msg_id: Option<i64>,
+    claude_denied: bool,
+    /// The tasks the member updated itself during the turn.
+    updated_tasks: &'a HashSet<i64>,
+    prior_waiting_on: Option<&'a str>,
+}
+
+/// Moves the task that the turn executed, if it still can move, to its next state.
+fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settled) -> Result<()> {
+    let Some(turn_task_id) = ended.turn.exec_task_id else {
+        return Ok(());
+    };
+    let Some((task_id, label_name, title, current)) =
+        load_turn_task(tx, turn_task_id, ended.member_id)?
+    else {
+        return Ok(());
+    };
+    let Some(from) = current.turn_source() else {
+        return Ok(());
+    };
+    // The right to question is only necessary if the decision has not been determined by the stop/error.
+    let has_pending_permission =
+        !ended.stopped && ended.error.is_none() && has_pending_for_task(tx, task_id)?;
+    let updated_this_task = ended.updated_tasks.contains(&task_id);
+    let decision = decide_task_turn(&TaskTurnInput {
+        stopped: ended.stopped,
+        revoked: ended.revoked,
+        error: ended.error,
+        has_pending_permission,
+        mcp_updated_this_task: updated_this_task,
+        woken_by_user: ended.turn.woken_by_user,
+        reminded: asked_to_report(tx, &ended.turn.wakes, task_id)?,
+        claude_denied: ended.claude_denied,
+        reply: ended.reply,
+    });
+    let ctx = TurnSettlement {
+        room_id: ended.room_id,
+        member_id: ended.member_id,
+        member_label: ended.member_label,
+        task_id,
+        label_name: &label_name,
+        title: &title,
+        from,
+        updated_this_task,
+        prior_waiting_on: ended.prior_waiting_on,
+        reply: ended.reply,
+        result_msg_id: ended.result_msg_id,
+        failure_reason: ended.error.and_then(WaitReason::from_failure),
+    };
+    apply_turn_decision(tx, &ctx, &decision, settled)?;
+    if !matches!(decision, TaskTurnDecision::Fail { .. }) {
+        retry::clear(tx, task_id)?;
+    }
+    Ok(())
+}
+
+/// Follows up on the reviews that the turn did not submit, and returns whom to wake.
+fn follow_up_unfinished_reviews(tx: &Connection, ended: &EndedTurn<'_>) -> Result<Vec<i64>> {
+    // A reviewer that waits for a permission decision has not finished its review.
+    if awaits_decision(tx, ended.member_id)? {
+        return Ok(Vec::new());
+    }
+    // A stop by the user or a provider limit is not the reviewer's omission.
+    let excused = ended.stopped
+        || matches!(
+            ended.error.and_then(WaitReason::from_failure),
+            Some(WaitReason::Quota)
+        );
+    workflow::follow_up_reviews(tx, ended.room_id, ended.member_id, excused)
+}
+
 impl Hub {
     /// The following working state keys (stopped, faulty, waiting, `hub_task_update`, `ASK`, `BLOCKED`, empty or finished),
     /// Then hand over the newly qualified jobs and report the plan if it's finished/blocked.
@@ -636,57 +719,25 @@ impl Hub {
                 super::quota::record_failure(&tx, room_id, member_id, error)?;
             }
             finalize_pending_results(&tx, member_id, stopped, error, reply, result_msg_id)?;
-            if member_status != MemberStatus::Removed
-                && let Some(turn_task_id) = turn.exec_task_id
-                && let Some((task_id, label_name, title, current)) =
-                    load_turn_task(&tx, turn_task_id, member_id)?
-                && let Some(from) = current.turn_source()
-            {
-                // The right to question is only necessary if the decision has not been determined by the stop/error.
-                let has_pending_permission =
-                    !stopped && error.is_none() && has_pending_for_task(&tx, task_id)?;
-                let updated_this_task = updated_tasks.contains(&task_id);
-                let decision = decide_task_turn(&TaskTurnInput {
-                    stopped,
-                    revoked,
-                    error,
-                    has_pending_permission,
-                    mcp_updated_this_task: updated_this_task,
-                    woken_by_user: turn.woken_by_user,
-                    reminded: asked_to_report(&tx, &turn.wakes, task_id)?,
-                    claude_denied,
-                    reply,
-                });
-                let ctx = TurnSettlement {
+            if member_status != MemberStatus::Removed {
+                let ended = EndedTurn {
                     room_id,
                     member_id,
                     member_label: &member_label,
-                    task_id,
-                    label_name: &label_name,
-                    title: &title,
-                    from,
-                    updated_this_task,
-                    prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
+                    turn,
+                    stopped,
+                    revoked,
+                    error,
                     reply,
                     result_msg_id,
-                    failure_reason: error.and_then(WaitReason::from_failure),
+                    claude_denied,
+                    updated_tasks: &updated_tasks,
+                    prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
                 };
-                apply_turn_decision(&tx, &ctx, &decision, &mut settled)?;
-                if !matches!(decision, TaskTurnDecision::Fail { .. }) {
-                    retry::clear(&tx, task_id)?;
-                }
-            }
-            // A reviewer that waits for a permission decision has not finished its review.
-            if member_status != MemberStatus::Removed && !awaits_decision(&tx, member_id)? {
-                // A stop by the user or a provider limit is not the reviewer's omission.
-                let excused = stopped
-                    || matches!(
-                        error.and_then(WaitReason::from_failure),
-                        Some(WaitReason::Quota)
-                    );
-                settled.woken.extend(workflow::follow_up_reviews(
-                    &tx, room_id, member_id, excused,
-                )?);
+                settle_exec_task(&tx, &ended, &mut settled)?;
+                settled
+                    .woken
+                    .extend(follow_up_unfinished_reviews(&tx, &ended)?);
             }
 
             escalate_unanswered(&tx, room_id, member_id, &turn.wakes)?;
