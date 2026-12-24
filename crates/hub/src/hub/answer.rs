@@ -8,7 +8,7 @@
 use super::digest::room_decisions;
 use super::turns::cap_reply;
 use super::*;
-use crate::agents::{AnswerJob, Provider, agy_project_starts_programs};
+use crate::agents::{AnswerJob, Provider, QueueReason, agy_project_starts_programs};
 use anyhow::{Context, bail, ensure};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -50,15 +50,21 @@ pub(crate) enum SendNowBlock {
 /// The one rule of which queued messages offer **Send now**. The queue strip and the route
 /// both read it.
 pub(crate) fn send_now_block(
-    reason: &str,
+    reason: QueueReason,
     app: &str,
     folder: Option<&str>,
     task_waits: bool,
     replied: bool,
 ) -> Option<SendNowBlock> {
+    let waits_for_a_run = match reason {
+        QueueReason::Busy | QueueReason::Working => true,
+        QueueReason::Quota | QueueReason::Stopped | QueueReason::Retry | QueueReason::Queued => {
+            false
+        }
+    };
     if replied {
         Some(SendNowBlock::Replied)
-    } else if !matches!(reason, "busy" | "working") {
+    } else if !waits_for_a_run {
         Some(SendNowBlock::NotWaiting)
     } else if Provider::from_stored_app(app) == Provider::Antigravity
         && folder.is_none_or(|folder| agy_project_starts_programs(folder.as_ref()))

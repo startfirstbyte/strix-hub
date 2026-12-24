@@ -2874,27 +2874,36 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     hub.post_user(&room.code, "status?\nsecond line").unwrap();
-    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "queued");
+    assert_eq!(
+        hub.queued_requests(&room.code).unwrap()[0].reason,
+        super::QueueReason::Queued
+    );
 
     hub.note_queued_turn(id, "Claude");
     let queued = hub.queued_requests(&room.code).unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(
         (queued[0].reason, queued[0].preview.as_str()),
-        ("busy", "status?")
+        (super::QueueReason::Busy, "status?")
     );
 
     let later = super::scheduler::unix_now() + 60;
     crate::lock_or_recover(&hub.retry_until, "retry_until").insert(id, later);
-    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "retry");
+    assert_eq!(
+        hub.queued_requests(&room.code).unwrap()[0].reason,
+        super::QueueReason::Retry
+    );
 
     hub.stop_agent(id);
-    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "queued");
+    assert_eq!(
+        hub.queued_requests(&room.code).unwrap()[0].reason,
+        super::QueueReason::Queued
+    );
 
     hub.set_agent_status(id, "working", Some(1)).unwrap();
     assert_eq!(
         hub.queued_requests(&room.code).unwrap()[0].reason,
-        "working"
+        super::QueueReason::Working
     );
 
     hub.note_queued_turn(id, "Claude");
@@ -2911,4 +2920,49 @@ fn every_provider_is_read_back_from_its_api_name_and_stored_app() {
         assert_eq!(Provider::parse(provider.app()).unwrap(), provider);
         assert_eq!(Provider::known_app(provider.app()), Some(provider));
     }
+}
+
+#[test]
+fn a_hold_on_the_member_outranks_a_run_in_the_way_and_only_the_run_offers_send_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let room = hub
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    hub.post_user(&room.code, "status?").unwrap();
+    // The reason as the UI receives it, then whether Send now is offered.
+    let queued = || {
+        let request = serde_json::to_value(&hub.queued_requests(&room.code).unwrap()[0]).unwrap();
+        (
+            request["reason"].as_str().unwrap().to_owned(),
+            request["send_now"].as_bool().unwrap(),
+        )
+    };
+    let holds = |reason: &str, send_now: bool| assert_eq!(queued(), (reason.to_owned(), send_now));
+    let retry_until = |until: i64| {
+        crate::lock_or_recover(&hub.retry_until, "retry_until").insert(id, until);
+    };
+
+    holds("queued", false);
+    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    holds("working", true);
+    hub.note_queued_turn(id, "Claude");
+    holds("busy", true);
+    // An entry stays while the retried turn runs; once expired it holds nothing.
+    retry_until(super::scheduler::unix_now() - 1);
+    holds("busy", true);
+    retry_until(super::scheduler::unix_now() + 60);
+    holds("retry", false);
+    retry_until(i64::MAX);
+    holds("stopped", false);
+    hub.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    holds("quota", false);
 }
