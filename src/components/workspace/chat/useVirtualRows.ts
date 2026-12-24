@@ -9,6 +9,15 @@ const ESTIMATED_ROW_HEIGHT = 90;
 const ROW_GAP = 14;
 const OVERSCAN = 8;
 
+/** How many used rows stay mounted: without a limit, a long session keeps every row it ever clicked. */
+export const KEPT_ROWS = 20;
+
+/** `keys` with `key` as the most recently used, without the oldest ones past the limit. */
+export function keepRecent(keys: readonly string[], key: string): readonly string[] {
+  if (keys.at(-1) === key) return keys;
+  return [...keys.filter((kept) => kept !== key), key].slice(-KEPT_ROWS);
+}
+
 /**
  * A `display: none` chat (the full-screen Canvas) reports no size. Keep the last one, or every row would
  * unmount and lose its state.
@@ -35,22 +44,23 @@ export function keepsReadingPosition(row: { start: number; end: number }, scroll
 }
 
 /**
- * Mounts only the timeline rows near the viewport. A row the reader has clicked or focused stays mounted,
- * so its raw toggle, opened task, dialog and focus survive scrolling away.
+ * Mounts only the timeline rows near the viewport. The rows the reader has clicked or focused most
+ * recently stay mounted, so their raw toggle, opened task, dialog and focus survive scrolling away.
  */
 export function useVirtualRows(
   items: readonly { key: string }[],
   scroller: RefObject<HTMLDivElement | null>,
   stickRef: RefObject<boolean>,
 ) {
-  const [keptKeys, setKeptKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [keptKeys, setKeptKeys] = useState<readonly string[]>([]);
 
   function rangeWithKeptRows(range: Range) {
     const indexes = defaultRangeExtractor(range);
-    if (!keptKeys.size) return indexes;
+    if (!keptKeys.length) return indexes;
     const all = new Set(indexes);
+    const kept = new Set(keptKeys);
     items.forEach((item, index) => {
-      if (keptKeys.has(item.key)) all.add(index);
+      if (kept.has(item.key)) all.add(index);
     });
     return [...all].sort((a, b) => a - b);
   }
@@ -87,6 +97,6 @@ export function useVirtualRows(
     rows: virtualizer.getVirtualItems(),
     totalSize,
     measureRow: virtualizer.measureElement,
-    keepRow: (key: string) => setKeptKeys((keys) => keys.has(key) ? keys : new Set(keys).add(key)),
+    keepRow: (key: string) => setKeptKeys((keys) => keepRecent(keys, key)),
   };
 }

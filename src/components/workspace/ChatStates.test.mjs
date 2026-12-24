@@ -706,6 +706,20 @@ test("a row measured for the first time across the top edge keeps the text below
   assert.equal(keepsReadingPosition(crossing, 900, false), false);
 });
 
+test("only the latest used rows stay mounted, so a long session does not keep them all", async () => {
+  const { keepRecent, KEPT_ROWS } = await server.ssrLoadModule("/src/components/workspace/chat/useVirtualRows.ts");
+  let keys = [];
+  for (let i = 0; i < KEPT_ROWS + 5; i++) keys = keepRecent(keys, `m${i}`);
+  assert.equal(keys.length, KEPT_ROWS);
+  assert.equal(keys[0], "m5");
+
+  // Used again, an old row is the last to be dropped. The newest one changes nothing.
+  keys = keepRecent(keys, "m5");
+  assert.equal(keys.at(-1), "m5");
+  assert.equal(keys.length, KEPT_ROWS);
+  assert.equal(keepRecent(keys, "m5"), keys);
+});
+
 test("clicking a reply Used skill tag opens a read-only revision modal and previews its documents", async (t) => {
   const read = Promise.withResolvers();
   t.mock.method(hub, "messages", () => read.promise);
