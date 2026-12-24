@@ -26,6 +26,8 @@ export type ChatProps = {
   loadErrors?: readonly string[];
   /** Saved requests that have not started yet. */
   queued?: readonly QueuedRequest[];
+  /** Opens New Room with a worktree of this room's project; absent when it cannot have one. */
+  onOpenWorktree?: () => void;
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
@@ -116,7 +118,8 @@ export default function Chat(props: ChatProps) {
         error={error}
         loadErrors={loadErrors}
         queued={<QueuedMessages groups={queued} messages={messagesById} files={props.files}
-          onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} onSendNow={sendNow} />}
+          onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} onSendNow={sendNow}
+          onOpenWorktree={props.onOpenWorktree} />}
         attachments={attachments}
         onError={setError}
         onSent={(hasAttachments) => {

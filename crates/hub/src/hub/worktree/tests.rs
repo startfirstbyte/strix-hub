@@ -202,7 +202,7 @@ async fn new_room_can_offer_a_worktree_only_with_a_commit() {
     let repo = Repo::new();
     let offered = |folder: PathBuf| {
         let hub = repo.hub.clone();
-        async move { hub.folder_worktree(folder.to_str().unwrap()).await }
+        async move { hub.folder_worktree(folder.to_str().unwrap()).await.unwrap() }
     };
     assert!(offered(repo.path()).await.available);
     assert!(offered(repo.path().join("app")).await.available);
@@ -548,4 +548,144 @@ async fn deleting_a_project_keeps_used_worktrees() {
 
     assert_kept(&repo, &used, &used_work);
     assert!(!unused_work.exists());
+}
+
+/// Two rooms of the project folder, the first with a write turn running.
+struct Waiting {
+    repo: Repo,
+    writer: RoomInfo,
+    waiter: RoomInfo,
+    running: RunningTurns,
+    cancel: CancellationToken,
+}
+
+impl Waiting {
+    fn new() -> Self {
+        let repo = Repo::new();
+        let folder = repo.path();
+        let folder = folder.to_str().unwrap();
+        let room = || repo.hub.create_labels_room(folder, &repo.team()).unwrap();
+        let (writer, waiter) = (room(), room());
+        let mut waiting = Self {
+            repo,
+            writer,
+            waiter,
+            running: RunningTurns::default(),
+            cancel: CancellationToken::new(),
+        };
+        let writer = waiting.writer.code.clone();
+        assert!(waiting.send(&writer));
+        waiting
+    }
+
+    /// Send a message to the room and report whether its turn started.
+    fn send(&mut self, room: &str) -> bool {
+        self.repo.hub.post_user(room, "edit").unwrap();
+        let member = self.repo.member(room);
+        admit_agent_turn(&self.repo.hub, &mut self.running, member, &self.cancel)
+            .unwrap()
+            .is_some()
+    }
+
+    fn blocked_room(&self, room: &str) -> Option<String> {
+        let queued = self.repo.hub.queued_requests(room).unwrap();
+        queued.into_iter().next().and_then(|q| q.blocked_room)
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_message_names_the_other_room() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+
+    assert!(!waiting.send(&waiter));
+
+    // The first message named the room.
+    let name = waiting
+        .repo
+        .hub
+        .room_info(&waiting.writer.code)
+        .unwrap()
+        .name;
+    assert_eq!(waiting.blocked_room(&waiter), Some(name.clone()));
+    let folder = waiting.repo.path();
+    let found = waiting
+        .repo
+        .hub
+        .folder_worktree(folder.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(found.busy_room, Some(name));
+}
+
+#[test]
+fn a_wait_inside_one_room_offers_no_worktree() {
+    let mut waiting = Waiting::new();
+    let writer = waiting.writer.code.clone();
+    let claude = waiting.repo.member(&writer);
+    let cancel = waiting.cancel.clone();
+    // A second member of the writing room waits for its own room's lock.
+    let (second, _) = waiting
+        .repo
+        .hub
+        .add_test_member(&writer, "claude_code")
+        .unwrap();
+    waiting.repo.hub.post_user(&writer, "also edit").unwrap();
+    {
+        let conn = waiting.repo.hub.conn();
+        conn.execute(
+            "UPDATE members SET launched_by_hub = 1,
+                    folder = (SELECT folder FROM members WHERE id = ?2) WHERE id = ?1",
+            params![second, claude],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO inbox(member_id, message_id, wake)
+             SELECT ?1, max(id), 1 FROM messages WHERE member_id IS NULL AND kind = 'chat'",
+            [second],
+        )
+        .unwrap();
+    }
+    let started =
+        admit_agent_turn(&waiting.repo.hub, &mut waiting.running, second, &cancel).unwrap();
+
+    assert!(started.is_none());
+    let queued = waiting.repo.hub.queued_requests(&writer).unwrap();
+    let own = queued.iter().find(|q| q.member_id == second).unwrap();
+    assert_eq!((own.reason, own.blocked_room.as_deref()), ("busy", None));
+}
+
+#[test]
+fn only_a_writer_lock_wait_offers_a_worktree() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+    assert!(!waiting.send(&waiter));
+    let member = waiting.repo.member(&waiter);
+    waiting
+        .repo
+        .hub
+        .conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 600 WHERE id = ?1",
+            [member],
+        )
+        .unwrap();
+
+    assert_eq!(waiting.blocked_room(&waiter), None);
+}
+
+#[test]
+fn the_offer_follows_the_lock_holder() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+    assert!(!waiting.send(&waiter));
+    let member = waiting.repo.member(&waiter);
+    let room = waiting.waiter.id;
+    // The other room's turn ends and a turn of the waiter's own room takes the lock.
+    waiting.running.clear();
+    waiting.running.insert(member + 1000, (room, true));
+
+    assert!(!waiting.send(&waiter));
+
+    assert_eq!(waiting.blocked_room(&waiter), None);
 }

@@ -25,13 +25,15 @@ function SendNow({ request, onSendNow }: {
   );
 }
 
-export default function QueuedMessages({ groups, messages, files, onOpenFile, onOpenPath, onSendNow }: {
+export default function QueuedMessages({ groups, messages, files, onOpenFile, onOpenPath, onSendNow, onOpenWorktree }: {
   groups: ReadonlyMap<number, QueuedRequest[]>;
   messages: ReadonlyMap<number, Message>;
   files: Attachment[];
   onOpenFile: (file: Attachment) => void;
   onOpenPath: (file: FileRef) => void;
   onSendNow: (request: QueuedRequest) => Promise<void>;
+  /** Present when the project folder can have a worktree and this room has none. */
+  onOpenWorktree?: () => void;
 }) {
   if (!groups.size) return null;
   return (
@@ -50,6 +52,9 @@ export default function QueuedMessages({ groups, messages, files, onOpenFile, on
                 ))
               }>
               {message && <MessageAttachments items={attachmentsOf(message, files)} onOpen={onOpenFile} />}
+              {onOpenWorktree && requests.some((request) => request.reason === "busy" && request.blocked_room) && (
+                <button type="button" className="btn" onClick={onOpenWorktree}>Open a room in a new worktree</button>
+              )}
             </UserMessage>
           );
         })}

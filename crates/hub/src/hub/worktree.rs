@@ -15,6 +15,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::agents::TurnAccess;
+
 use super::{
     Hub, NewRoomProvider, RoomInfo, labels, projects::normalize_folder, random_code,
     rooms::upsert_project,
@@ -115,6 +117,8 @@ fn branch_name(code: &str) -> String {
 pub(crate) struct FolderWorktree {
     /// A room made from this folder can have a worktree.
     pub(crate) available: bool,
+    /// A room whose write turn runs in the folder's working tree.
+    pub(crate) busy_room: Option<String>,
 }
 
 /// The worktree of a room that is being deleted, read before its rows are gone.
@@ -279,10 +283,50 @@ impl Hub {
         worktree.remove_if_untouched().await
     }
 
-    pub(crate) async fn folder_worktree(self: &Arc<Self>, folder: &str) -> FolderWorktree {
-        let folder = normalize_folder(folder);
-        let available = !folder.is_empty() && Source::read(Path::new(folder)).await.is_ok();
-        FolderWorktree { available }
+    pub(crate) async fn folder_worktree(self: &Arc<Self>, folder: &str) -> Result<FolderWorktree> {
+        let folder = normalize_folder(folder).to_string();
+        if folder.is_empty() {
+            return Ok(FolderWorktree {
+                available: false,
+                busy_room: None,
+            });
+        }
+        let available = Source::read(Path::new(&folder)).await.is_ok();
+        let busy_room = self
+            .run_blocking(move |hub| hub.room_writing_in(Path::new(&folder)))
+            .await?;
+        Ok(FolderWorktree {
+            available,
+            busy_room,
+        })
+    }
+
+    fn room_writing_in(&self, folder: &Path) -> Result<Option<String>> {
+        let Some(tree) = crate::git::working_tree(folder) else {
+            return Ok(None);
+        };
+        let writers: Vec<i64> = crate::lock_or_recover(&self.active_turns, "active_turns")
+            .iter()
+            .filter(|(_, turn)| turn.access.is_some_and(TurnAccess::can_write))
+            .map(|(&member, _)| member)
+            .collect();
+        let conn = self.conn();
+        for member in writers {
+            let found: Option<(Option<String>, String)> = conn
+                .query_row(
+                    "SELECT m.folder, r.name FROM members m JOIN rooms r ON r.id = m.room_id
+                     WHERE m.id = ?1",
+                    [member],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((Some(folder), room)) = found
+                && crate::git::working_tree(Path::new(&folder)).as_ref() == Some(&tree)
+            {
+                return Ok(Some(room));
+            }
+        }
+        Ok(None)
     }
 
     /// Create a room with a new worktree of the project in `folder`. The caller keeps this future

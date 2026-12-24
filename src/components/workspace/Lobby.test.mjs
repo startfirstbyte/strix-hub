@@ -663,3 +663,15 @@ test("choosing another folder turns the switch off again", async (t) => {
 
   assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
 });
+
+test("a folder another room is editing gets a hint, and the switch stays off", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true, busy_room: "Checkout" }));
+  await mountLobby(t, client);
+
+  assert.match(text(), /An agent is editing this folder in Checkout/);
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
+  await click(worktreeSwitch());
+  assert.doesNotMatch(text(), /An agent is editing this folder/);
+});

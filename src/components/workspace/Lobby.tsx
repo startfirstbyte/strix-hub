@@ -123,6 +123,8 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
     queryFn: () => hub.folderWorktree(cleanFolder ?? ""),
     enabled: cleanFolder !== null,
     retry: false,
+    // Another room can start or finish writing while this screen is open.
+    refetchInterval: 5000,
   });
   // Kept while the Hub has not answered yet: a quick Enter must not open the room in the project folder.
   const useWorktree = worktree && worktreeQuery.data?.available !== false;

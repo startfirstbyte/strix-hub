@@ -48,7 +48,7 @@ pub(super) async fn folder_worktree(
     State(h): State<Arc<Hub>>,
     Query(folder): Query<Folder>,
 ) -> ApiResult {
-    let found = h.folder_worktree(&folder.path).await;
+    let found = h.folder_worktree(&folder.path).await?;
     Ok(Json(
         serde_json::to_value(found).map_err(anyhow::Error::from)?,
     ))
