@@ -13,6 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
 use super::{
     Hub, NewRoomProvider, RoomInfo, labels, projects::normalize_folder, random_code,
@@ -107,6 +108,13 @@ impl Planned {
 
 fn branch_name(code: &str) -> String {
     format!("strix/room-{code}")
+}
+
+/// What New Room needs to know about a folder.
+#[derive(Serialize)]
+pub(crate) struct FolderWorktree {
+    /// A room made from this folder can have a worktree.
+    pub(crate) available: bool,
 }
 
 /// The worktree of a room that is being deleted, read before its rows are gone.
@@ -269,6 +277,12 @@ impl Hub {
             return Ok(false);
         }
         worktree.remove_if_untouched().await
+    }
+
+    pub(crate) async fn folder_worktree(self: &Arc<Self>, folder: &str) -> FolderWorktree {
+        let folder = normalize_folder(folder);
+        let available = !folder.is_empty() && Source::read(Path::new(folder)).await.is_ok();
+        FolderWorktree { available }
     }
 
     /// Create a room with a new worktree of the project in `folder`. The caller keeps this future

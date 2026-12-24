@@ -198,6 +198,20 @@ async fn a_subfolder_project_works_in_the_same_subfolder_of_the_worktree() {
 }
 
 #[tokio::test]
+async fn new_room_can_offer_a_worktree_only_with_a_commit() {
+    let repo = Repo::new();
+    let offered = |folder: PathBuf| {
+        let hub = repo.hub.clone();
+        async move { hub.folder_worktree(folder.to_str().unwrap()).await }
+    };
+    assert!(offered(repo.path()).await.available);
+    assert!(offered(repo.path().join("app")).await.available);
+    assert!(!offered(repo.path().join("missing")).await.available);
+    let empty = Repo::without_a_commit();
+    assert!(!offered(empty.path()).await.available);
+}
+
+#[tokio::test]
 async fn worktree_needs_git() {
     let repo = Repo::new();
     let plain = tempfile::tempdir().unwrap();

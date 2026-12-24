@@ -87,7 +87,8 @@ export default function Room({ code, header, onOpenConnections }: {
   });
 
   const info = room.data?.room;
-  const folder = info?.folder ?? null;
+  // Where this room's files are, so a path in its worktree opens too.
+  const folder = info?.work_folder ?? info?.folder ?? null;
   // Stable, so memoized chat messages are not rendered again.
   const canvasOpener = useMemo<CanvasOpener>(() => ({ folder, open: openCanvas }), [folder, openCanvas]);
   const lowMemory = room.data?.memory_pause;

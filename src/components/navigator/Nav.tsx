@@ -108,7 +108,8 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
               {group.folder && group.projectId != null && <ProjectActions
                 project={{ id: group.projectId, name: group.title, folder: group.folder,
                   openRooms: group.rooms.length,
-                  folderMissing: group.rooms.some(room => room.folder_missing) }}
+                  folderMissing: group.rooms.some(room => room.folder_missing),
+                  hasWorktrees: group.rooms.some(room => room.work_folder) }}
                 onUpdateProject={props.onUpdateProject} onDeleteProject={props.onDeleteProject} />}
             </div>
             {!isCollapsed && group.rooms.map(renderRoom)}

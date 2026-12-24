@@ -18,6 +18,10 @@ export interface RoomInfo {
   folder_missing: boolean;
   /** License request number waiting for user approval. */
   pending_permissions: number;
+  /** The room's own work folder in a Git worktree; `null` when it works in `folder`. */
+  work_folder: string | null;
+  /** The work folder is gone from disk. The project folder may still be there. */
+  work_folder_missing: boolean;
   /** Project ID of the room (see permission rule); missing if the Hub has not yet paid. */
   project_id?: number | null;
   /** The user has the room in the top left of the menu. */
@@ -73,6 +77,12 @@ export interface RoomDefaultProvider {
   effort: string | null;
 }
 
+/** What New Room needs to know about a folder. */
+export interface FolderWorktree {
+  /** A room made from this folder can have a worktree. */
+  available: boolean;
+}
+
 export interface RoomDefaults {
   from_room: { name: string } | null;
   providers: RoomDefaultProvider[];
@@ -113,8 +123,10 @@ export interface RoomUsage {
 export const roomsApi = {
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
   roomDefaults: () => call<RoomDefaults>("GET", "/room-defaults"),
-  createLabelsRoom: (folder: string, providers: NewRoomProvider[]) =>
-    call<RoomInfo>("POST", "/rooms", { folder, providers }),
+  createLabelsRoom: (folder: string, providers: NewRoomProvider[], worktree = false) =>
+    call<RoomInfo>("POST", "/rooms", { folder, providers, worktree }),
+  folderWorktree: (folder: string) =>
+    call<FolderWorktree>("GET", `/folders/worktree?path=${enc(folder)}`),
   room: (code: string) =>
     call<RoomDetail>("GET", `/rooms/${enc(code)}`),
   roomUsage: (code: string) => call<RoomUsage>("GET", `/rooms/${enc(code)}/usage`),
