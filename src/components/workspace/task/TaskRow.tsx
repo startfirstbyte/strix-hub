@@ -48,6 +48,8 @@ export default function TaskRow({
 }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // A room keeps all its tasks on screen, so only an opened one builds its details.
+  const [open, setOpen] = useState(false);
 
   const prov = providerMeta(task.provider, member);
   const { chat: taskMessages, attachments: taskAttachments } = messages;
@@ -104,7 +106,8 @@ export default function TaskRow({
     state === "done" && !hasSteps && !hasTools && taskMessages.length === 0 && (!task.note || task.tool_count > 0);
 
   return (
-    <details className={compact ? "task task-narrow" : "task"} data-task-id={task.id}>
+    <details className={compact ? "task task-narrow" : "task"} data-task-id={task.id}
+      onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         <span className={`st ${statusIconClass}`}>{statusIcon}</span>
         {compact ? (
@@ -130,80 +133,84 @@ export default function TaskRow({
         )}
         <span className="chev">{Icon.chevronDown(16)}</span>
       </summary>
-      <div className="task-detail">
-        {(hasSteps || hasTools) && (
-          <div className={`task-cols${hasSteps && hasTools ? "" : " single"}`}>
-            {hasSteps && (
-              <div>
-                <h2>Steps</h2>
-                <ul className="task-steps">
-                  {steps.map((s, i) => (
-                    <li key={i} className={s.status === "in_progress" ? "cur" : undefined}>
-                      <span className={`st ${STEP_CLASS[s.status]}`}>{STEP_ICON[s.status]()}</span>
-                      <span className="act-title">{s.title}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {hasTools && (
-              <div>
-                <h2>Recent tools</h2>
-                <ul className="task-tools">
-                  {groupRuns(tools).map((t, i) => (
-                    <li key={i}>
-                      <b>{t.tool}</b>
-                      <ToolText run={t} suffix={t.count > 1 ? ` ×${t.count}` : undefined} />
-                      <span className="num">{t.seconds >= 1 ? duration(t.seconds) : ""}</span>
-                    </li>
-                  ))}
-                  {currentTool && (
-                    <li className="cur">
-                      <b>{currentTool.tool}</b>
-                      <ToolText run={currentTool} />
-                      <Elapsed key={currentTool.started_at} since={currentTool.started_at} className="num" />
-                    </li>
-                  )}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-        <TaskBlocker task={task} assignee={member?.label ?? prov.name}
-          onOpenTask={onOpenTask} onOpenApproval={onOpenApproval} />
-        {task.note && !noteIsQuestion && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
-        {showDoneToolSummary && (
-          <div className="small muted num">
-            {task.tool_count} {task.tool_count === 1 ? "tool call" : "tool calls"}
-          </div>
-        )}
-        {state === "cancelled" && !hasSteps && !hasTools && !task.note && taskMessages.length === 0 && (
-          <div className="small muted">Cancelled.</div>
-        )}
-        <TaskTalk taskMessages={taskMessages} members={members} onOpenFile={onOpenFile}
-          onOpenPath={onOpenPath} />
-        {actionError && <div className="small err" role="alert">{actionError}</div>}
-        {!isTerminal && (
-          <div className="task-acts">
-            {isErrorState && (
-              <button type="button" className="pri" disabled={busy} onClick={() => void run("retry")}>
-                Retry
+      {open && (
+        <div className="task-detail">
+          {(hasSteps || hasTools) && (
+            <div className={`task-cols${hasSteps && hasTools ? "" : " single"}`}>
+              {hasSteps && (
+                <div>
+                  <h2>Steps</h2>
+                  <ul className="task-steps">
+                    {steps.map((s, i) => (
+                      // rules-check: allow ts-12-index-key steps of one plan keep their order
+                      <li key={i} className={s.status === "in_progress" ? "cur" : undefined}>
+                        <span className={`st ${STEP_CLASS[s.status]}`}>{STEP_ICON[s.status]()}</span>
+                        <span className="act-title">{s.title}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {hasTools && (
+                <div>
+                  <h2>Recent tools</h2>
+                  <ul className="task-tools">
+                    {groupRuns(tools).map((t, i) => (
+                      // rules-check: allow ts-12-index-key finished tool runs are only appended
+                      <li key={i}>
+                        <b>{t.tool}</b>
+                        <ToolText run={t} suffix={t.count > 1 ? ` ×${t.count}` : undefined} />
+                        <span className="num">{t.seconds >= 1 ? duration(t.seconds) : ""}</span>
+                      </li>
+                    ))}
+                    {currentTool && (
+                      <li className="cur">
+                        <b>{currentTool.tool}</b>
+                        <ToolText run={currentTool} />
+                        <Elapsed key={currentTool.started_at} since={currentTool.started_at} className="num" />
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+          <TaskBlocker task={task} assignee={member?.label ?? prov.name}
+            onOpenTask={onOpenTask} onOpenApproval={onOpenApproval} />
+          {task.note && !noteIsQuestion && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
+          {showDoneToolSummary && (
+            <div className="small muted num">
+              {task.tool_count} {task.tool_count === 1 ? "tool call" : "tool calls"}
+            </div>
+          )}
+          {state === "cancelled" && !hasSteps && !hasTools && !task.note && taskMessages.length === 0 && (
+            <div className="small muted">Cancelled.</div>
+          )}
+          <TaskTalk taskMessages={taskMessages} members={members} onOpenFile={onOpenFile}
+            onOpenPath={onOpenPath} />
+          {actionError && <div className="small err" role="alert">{actionError}</div>}
+          {!isTerminal && (
+            <div className="task-acts">
+              {isErrorState && (
+                <button type="button" className="pri" disabled={busy} onClick={() => void run("retry")}>
+                  Retry
+                </button>
+              )}
+              {task.can_request_review && (
+                <button type="button" className="pri" disabled={busy} onClick={() => void run("review")}>
+                  Request review
+                </button>
+              )}
+              <button type="button" className="btn" disabled={busy} onClick={() => void run("done")}>
+                Mark done
               </button>
-            )}
-            {task.can_request_review && (
-              <button type="button" className="pri" disabled={busy} onClick={() => void run("review")}>
-                Request review
+              <button type="button" className="btn" disabled={busy} onClick={() => void run("cancel")}>
+                Cancel
               </button>
-            )}
-            <button type="button" className="btn" disabled={busy} onClick={() => void run("done")}>
-              Mark done
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void run("cancel")}>
-              Cancel
-            </button>
-          </div>
-        )}
-      </div>
+            </div>
+          )}
+        </div>
+      )}
     </details>
   );
 }
