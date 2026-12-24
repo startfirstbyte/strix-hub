@@ -80,6 +80,12 @@ async function renderChat(t, overrides = {}, opener = null) {
 }
 
 const text = () => document.getElementById("root").textContent;
+/** Opens a task as a click on its summary does; linkedom fires no `toggle` of its own. */
+const openTask = (id) => act(async () => {
+  const row = document.querySelector(`[data-task-id="${id}"]`);
+  row.open = true;
+  row.dispatchEvent(new window.Event("toggle"));
+});
 const button = (name) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === name);
 
 test("renders a queued message once above the composer, then restores it to history", async (t) => {
@@ -552,6 +558,7 @@ test("a task with a stuck review offers another round", async (t) => {
     plans = [{ ...plans[0], tasks: [{ ...task, state: "queued", can_request_review: false }] }];
   });
   await renderChat(t);
+  await openTask(7);
   const button = () => [...document.querySelectorAll(".task-acts button")]
     .find((item) => item.textContent.trim() === "Request review");
   assert.ok(button(), document.body.textContent);
@@ -611,6 +618,8 @@ test("a long chat renders a message again only when that message changes", async
     changes[name] = [...new Set(rendered)];
   };
   assert.equal(new Set(rendered).size, 200);
+  parsed = 0;
+  await openTask(7);
   assert.ok(parsed >= talk.length);
 
   await measure("activity", () => render({
@@ -810,6 +819,23 @@ const waitingTask = (id, fields) => ({
 const taskRow = (id) => document.querySelector(`[data-task-id="${id}"]`);
 const status = (id) => taskRow(id).querySelector(".task-status").textContent;
 
+test("a task builds its details only while it is open", async (t) => {
+  const task = waitingTask(1, { state: "done", note: "All done.", tool_count: 3 });
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => [{ id: 1, message_id: null, created_at: 400, tasks: [task] }]);
+  await renderChat(t);
+  assert.equal(taskRow(1).querySelector(".task-detail"), null);
+
+  await openTask(1);
+  assert.match(taskRow(1).querySelector(".task-detail").textContent, /All done\./);
+
+  await act(async () => {
+    taskRow(1).open = false;
+    taskRow(1).dispatchEvent(new window.Event("toggle"));
+  });
+  assert.equal(taskRow(1).querySelector(".task-detail"), null);
+});
+
 test("a dependency wait opens the blocking task", async (t) => {
   const blocked = waitingTask(2, {
     state: "waiting_dep", waiting_for: "Design",
@@ -824,6 +850,7 @@ test("a dependency wait opens the blocking task", async (t) => {
   await renderChat(t);
 
   assert.equal(status(2), "Waiting for design");
+  await openTask(2);
   assert.match(taskRow(2).textContent, /#1 Design: Draw it/);
   assert.equal(taskRow(1).open, undefined);
   await act(async () => taskRow(2).querySelector(".task-status .task-link").click());
@@ -846,6 +873,8 @@ test("a waiting task says who must act and when Strix retries", async (t) => {
   t.mock.method(hub, "messages", async () => []);
   t.mock.method(hub, "tasks", async () => [{ id: 1, message_id: null, created_at: 400, tasks }]);
   await renderChat(t);
+
+  for (const task of tasks) await openTask(task.id);
 
   assert.equal(status(1), "Waiting for you");
   assert.equal(taskRow(1).textContent.split("Which color?").length, 2, "the question is shown once");
