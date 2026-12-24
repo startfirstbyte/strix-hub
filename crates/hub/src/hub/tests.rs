@@ -3008,3 +3008,70 @@ fn room_defaults_copy_each_provider_of_the_latest_room_and_its_master() {
     assert_eq!(codex.label_ids, [label_id(&h, "Planning")]);
     assert_eq!(codex.effort.as_deref(), Some("high"));
 }
+
+#[test]
+fn every_stored_status_and_kind_reaches_the_ui_under_its_stored_name() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let (id, _) = h.add_test_member(&room.code, "claude_code").unwrap();
+    let set = |sql: &str, value: &str, row: i64| {
+        assert_eq!(h.conn().execute(sql, params![value, row]).unwrap(), 1);
+    };
+
+    // A removed member is not listed, so its name is not served.
+    for status in ["waiting_role", "waiting", "working", "offline"] {
+        set("UPDATE members SET status = ?1 WHERE id = ?2", status, id);
+        let members = serde_json::to_value(h.members(&room.code).unwrap()).unwrap();
+        assert_eq!(members[0]["status"], status);
+    }
+    set(
+        "UPDATE members SET status = ?1 WHERE id = ?2",
+        "removed",
+        id,
+    );
+    assert!(h.members(&room.code).unwrap().is_empty());
+
+    h.post_user(&room.code, "status?").unwrap();
+    let message = h.messages(&room.code, 0).unwrap().last().unwrap().id;
+    for kind in ["chat", "event", "handoff"] {
+        set("UPDATE messages SET kind = ?1 WHERE id = ?2", kind, message);
+        let messages = serde_json::to_value(h.messages(&room.code, message - 1).unwrap()).unwrap();
+        assert_eq!(messages[0]["kind"], kind);
+    }
+}
+
+#[test]
+fn a_member_reports_only_working_waiting_or_done() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let (id, key) = h.add_test_member(&room.code, "claude_code").unwrap();
+    let stored = || {
+        h.conn()
+            .query_row("SELECT status FROM members WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    for (word, status) in [
+        ("working", "working"),
+        ("done", "waiting"),
+        ("waiting", "waiting"),
+    ] {
+        h.status(&key, word).unwrap();
+        assert_eq!(stored(), status, "{word}");
+    }
+    for word in ["", "Working", "offline", "removed", "waiting_role"] {
+        assert_eq!(
+            h.status(&key, word).unwrap_err().to_string(),
+            "State must be working, waiting, or done",
+            "{word}"
+        );
+    }
+    assert_eq!(stored(), "waiting");
+}
