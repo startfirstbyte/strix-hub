@@ -5217,3 +5217,49 @@ fn retry_and_done_leave_the_assignees_running_turn_alone() {
     h.task_action(1, "done").unwrap();
     assert!(!token.is_cancelled(), "done");
 }
+
+#[test]
+fn a_done_report_names_the_gate_that_holds_the_task() {
+    for (mode, expected) in [
+        ("user", "Updated task #1 to waiting on user (harness gate)"),
+        ("reject", "Updated task #1 to blocked (harness gate)"),
+    ] {
+        let h = hub();
+        let (code, _, master, _, worker) = setup_room(&h);
+        let profile = harness_profile(serde_json::json!([{
+            "id": "work", "label": "Design", "instructions": "Do work",
+            "gates": [{"id": "mock-check", "params": {"mode": mode}}]
+        }]));
+        h.create_profile_tasks(&master, &profile).unwrap();
+        h.dispatch_for_test(&code);
+        let report = h.update_task(&worker, 1, "done", None, Some("Note"));
+        assert_eq!(report.unwrap(), expected, "{mode}");
+    }
+}
+
+#[test]
+fn update_task_checks_the_task_the_room_the_caller_and_then_the_evidence() {
+    let h = hub();
+    let (_, master, _, worker) = assigned_worker(&h, "Code");
+    let master = member_key(&h, master);
+    let (_, _, _, outsider) = assigned_worker(&h, "Code");
+    let evidence = serde_json::from_value::<
+        Vec<crate::harness::profiles::software::verification::Evidence>,
+    >(serde_json::json!([{"criterion": 1, "detail": "Checked"}]))
+    .unwrap();
+    for (key, task, state, error) in [
+        (&worker, 99, "done", "Task #99 does not exist"),
+        (&outsider, 1, "cancelled", "Task #1 is not in this room"),
+        (&worker, 1, "cancelled", "Only the Master can cancel tasks"),
+        (&master, 1, "done", "Only the assignee can set this status"),
+    ] {
+        let refused = h.update_task_with_evidence(key, task, state, None, None, &evidence);
+        assert_eq!(refused.unwrap_err().to_string(), error);
+    }
+    let refused = h.update_task_with_evidence(&worker, 1, "blocked", None, None, &evidence);
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "Submit evidence when completing an open task"
+    );
+    assert_eq!(task_status(&h, 1), "queued");
+}
