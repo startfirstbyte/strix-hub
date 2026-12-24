@@ -382,3 +382,156 @@ async fn an_unknown_label_makes_no_worktree() {
     assert!(error.to_string().contains("does not exist"), "{error}");
     repo.assert_nothing_left();
 }
+
+/// A new worktree room, and its work folder.
+async fn created(repo: &Repo) -> (RoomInfo, PathBuf) {
+    let room = repo.create(&repo.path()).await.unwrap();
+    let work = repo.worktrees().join(&room.code);
+    (room, work)
+}
+
+fn assert_kept(repo: &Repo, room: &RoomInfo, work: &Path) {
+    assert!(work.join("base.txt").exists(), "the worktree was removed");
+    let branch = format!("strix/room-{}", room.code);
+    assert_ne!(repo.git(&["branch", "--list", &branch]), "");
+}
+
+fn assert_removed(repo: &Repo, work: &Path) {
+    assert!(!work.exists(), "the worktree stayed");
+    assert_eq!(repo.git(&["branch", "--list", "strix/*"]), "");
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn deleting_an_untouched_room_removes_its_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_removed(&repo, &work);
+}
+
+#[tokio::test]
+async fn deleting_a_used_room_keeps_its_worktree() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.excludesFile", ".git/no-such-file"]);
+    write(&repo.path(), ".git/info/exclude", "*.log\n");
+    let (spoken, spoken_work) = created(&repo).await;
+    repo.hub.post_user(&spoken.code, "hello").unwrap();
+    let mut kept = vec![(spoken, spoken_work)];
+    for (path, content) in [
+        ("base.txt", "changed"),
+        ("new.txt", "untracked"),
+        ("build.log", "ignored"),
+    ] {
+        let (room, work) = created(&repo).await;
+        write(&work, path, content);
+        kept.push((room, work));
+    }
+
+    for (room, work) in &kept {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, room, work);
+    }
+    assert_eq!(repo.rooms(), 0);
+}
+
+#[tokio::test]
+async fn deleting_a_room_keeps_a_worktree_with_commits() {
+    let repo = Repo::new();
+    let in_work = |work: &Path, args: &[&str]| {
+        let mut all = vec!["-C", work.to_str().unwrap()];
+        all.extend_from_slice(args);
+        repo.git(&all);
+    };
+    let (committed, committed_work) = created(&repo).await;
+    in_work(&committed_work, &["commit", "-qm", "more", "--allow-empty"]);
+    let (detached, detached_work) = created(&repo).await;
+    in_work(&detached_work, &["checkout", "-q", "--detach"]);
+
+    for (room, work) in [(committed, committed_work), (detached, detached_work)] {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, &room, &work);
+    }
+}
+
+#[tokio::test]
+async fn deleting_keeps_hidden_changes() {
+    let repo = Repo::new();
+    repo.git(&["config", "status.showUntrackedFiles", "no"]);
+    let (untracked, untracked_work) = created(&repo).await;
+    write(&untracked_work, "hidden.txt", "untracked");
+    let mut kept = vec![(untracked, untracked_work)];
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (room, work) = created(&repo).await;
+        let folder = work.to_str().unwrap();
+        repo.git(&["-C", folder, "update-index", flag, "base.txt"]);
+        write(&work, "base.txt", "hidden edit");
+        kept.push((room, work));
+    }
+
+    for (room, work) in &kept {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, room, work);
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_room_keeps_a_worktree_another_project_uses() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    let inside = work.join("app");
+    let other = repo
+        .hub
+        .create_labels_room(inside.to_str().unwrap(), &repo.team())
+        .unwrap();
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_kept(&repo, &room, &work);
+    assert_eq!(repo.rooms(), 1);
+    repo.hub.delete_room(&other.code).await.unwrap();
+}
+
+#[tokio::test]
+async fn discarding_a_room_with_uploads_removes_its_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.hub
+        .upload_user_file(&room.code, "note.txt", None, b"note")
+        .unwrap();
+    assert!(work.join(".strix/.gitignore").exists());
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_removed(&repo, &work);
+}
+
+#[tokio::test]
+async fn failed_removal_does_not_fail_the_delete() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.git(&["worktree", "lock", work.to_str().unwrap()]);
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_eq!(repo.rooms(), 0);
+    assert_kept(&repo, &room, &work);
+}
+
+#[tokio::test]
+async fn deleting_a_project_keeps_used_worktrees() {
+    let repo = Repo::new();
+    let (used, used_work) = created(&repo).await;
+    repo.hub.post_user(&used.code, "hello").unwrap();
+    let (_, unused_work) = created(&repo).await;
+
+    repo.hub
+        .delete_project(used.project_id.unwrap())
+        .await
+        .unwrap();
+
+    assert_kept(&repo, &used, &used_work);
+    assert!(!unused_work.exists());
+}

@@ -168,6 +168,7 @@ struct PurgedRoom {
     uploads: crate::files::RoomUploads,
     /// One-time Antigravity rules that Strix added to the CLI settings for this room.
     agy_rules: Vec<String>,
+    worktree: Option<worktree::RoomWorktree>,
 }
 
 #[derive(Debug, Clone)]
