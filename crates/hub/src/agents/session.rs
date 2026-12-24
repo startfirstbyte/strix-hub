@@ -2,6 +2,7 @@ use super::{
     AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
     initial_cli_session,
 };
+use crate::hub::MemberStatus;
 use crate::hub::{Hub, Member, insert_event, member_by_id};
 use crate::tasks::{quota, retry};
 use anyhow::{Result, bail};
@@ -213,7 +214,7 @@ impl Hub {
 }
 
 fn ensure_in_room(member: &Member) -> Result<()> {
-    if member.status == "removed" {
+    if member.status == MemberStatus::Removed {
         bail!("{} has left the room", member.label);
     }
     Ok(())

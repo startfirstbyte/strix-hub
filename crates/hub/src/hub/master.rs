@@ -1,6 +1,7 @@
 //! Moving the Master role away from a member that reached its usage limit, with the work that
 //! waits for the Master.
 
+use crate::hub::MessageKind;
 use std::collections::HashSet;
 
 use anyhow::Result;
@@ -282,7 +283,7 @@ fn move_master(conn: &Connection, room_id: i64, stopped: &HashSet<i64>) -> Resul
     }
     crate::permissions::expire_room_permissions(conn, old)?;
     let body = format!("@{old_label} reached its usage limit. @{new_label} is now Master.{notes}");
-    let message = insert_message(conn, room_id, None, "event", &body, None, None)?;
+    let message = insert_message(conn, room_id, None, MessageKind::Event, &body, None, None)?;
     let has_work = !waiting.is_empty();
     let woken = deliver(conn, room_id, None, message, |m| m.id == new && has_work)?;
     tracing::info!(target: super::LOG_TARGET, room = room_id, previous_member = old,

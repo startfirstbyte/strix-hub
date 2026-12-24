@@ -292,7 +292,10 @@ mod tests {
         let port = busy.local_addr().unwrap().port();
         let second = serve(dir.path().to_path_buf(), port, CancellationToken::new()).await;
         assert!(second.is_err());
-        assert_eq!(first.members(&room.code).unwrap()[0].status, "working");
+        assert_eq!(
+            first.members(&room.code).unwrap()[0].status,
+            crate::hub::MemberStatus::Working
+        );
     }
 
     #[tokio::test]

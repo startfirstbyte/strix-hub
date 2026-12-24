@@ -1,3 +1,4 @@
+use crate::hub::MessageKind;
 use std::collections::HashSet;
 
 use anyhow::{Result, bail};
@@ -28,7 +29,7 @@ fn record_notice(conn: &Connection, task: i64, notice: &str) -> Result<i64> {
         conn,
         room,
         None,
-        "event",
+        MessageKind::Event,
         &format!("Task #{task}: {notice}"),
         None,
         Some(task),

@@ -1,5 +1,6 @@
 //! Stdio transport for provider turns that require an interactive approval host.
 
+use crate::hub::MemberStatus;
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
@@ -172,7 +173,7 @@ pub(in crate::agents) async fn run(
         room_id: job.room_id,
         member_id: job.member_id,
     };
-    hub.set_agent_status(job.member_id, "working", child.id())?;
+    hub.set_agent_status(job.member_id, MemberStatus::Working, child.id())?;
     let mut rpc = Rpc::new(&mut child, &process.output)?;
     let turn = adapter.run(hub, job, &mut rpc);
     let result = supervise_turn(

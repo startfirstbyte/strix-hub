@@ -1,4 +1,5 @@
 use super::{AGENT_BATCH_SECS, AgentJob, Provider, initial_cli_session, normalize_provider_opts};
+use crate::hub::MemberStatus;
 use crate::hub::{Hub, insert_event, next_id, random_code};
 use crate::permissions::RoomPermissionMode;
 use crate::tasks::{WaitReason, record_member_wait};
@@ -274,7 +275,7 @@ struct JobRow {
     session: Option<String>,
     folder: String,
     mode: String,
-    status: String,
+    status: MemberStatus,
     permission_mode: Option<RoomPermissionMode>,
     protected_folder: Option<String>,
 }
@@ -312,5 +313,5 @@ fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<Jo
             },
         )
         .optional()?
-        .filter(|row| row.status != "removed"))
+        .filter(|row| row.status != MemberStatus::Removed))
 }

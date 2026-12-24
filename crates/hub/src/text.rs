@@ -1,6 +1,6 @@
 //! Estimate tokens, parse mentions, build FTS queries, and format messages for agents.
 
-use crate::hub::MessageView;
+use crate::hub::{MessageKind, MessageView};
 
 const ASCII_CHARS_PER_TOKEN: usize = 4;
 /// What agents call the person using Strix.
@@ -101,10 +101,10 @@ pub(crate) fn fts_query(q: &str) -> String {
 
 /// How agents see the sender of `m`: its label, `Hub` for an event, or `User`.
 pub(crate) fn sender_label(m: &MessageView) -> &str {
-    match (m.from_agent, m.kind.as_str()) {
+    match (m.from_agent, m.kind) {
         (true, _) => &m.from,
-        (false, "event") => "Hub",
-        (false, _) => USER_LABEL,
+        (false, MessageKind::Event) => "Hub",
+        (false, MessageKind::Chat | MessageKind::Handoff) => USER_LABEL,
     }
 }
 
@@ -315,7 +315,7 @@ mod tests {
         };
         let with_text = MessageView {
             id: 7,
-            kind: "chat".into(),
+            kind: crate::hub::MessageKind::Chat,
             from: "You".into(),
             from_agent: false,
             body: "See the image".into(),

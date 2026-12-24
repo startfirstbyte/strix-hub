@@ -1,3 +1,4 @@
+use crate::hub::MessageKind;
 use std::time::Instant;
 
 use rusqlite::{OptionalExtension, params};
@@ -1603,7 +1604,7 @@ fn turn_status_table_covers_every_outcome() {
             &h.conn(),
             rid,
             None,
-            "event",
+            MessageKind::Event,
             &format!("{prefix}99 complete: ok"),
             None,
             None,

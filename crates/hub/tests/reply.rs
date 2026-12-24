@@ -10,6 +10,8 @@
 )]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use strix::hub::MemberStatus;
+use strix::hub::MessageKind;
 
 use strix::{
     agents::{AgentEngine, Provider, agent_loop},
@@ -96,12 +98,14 @@ Where should the change apply?
         hub.messages(&room.code, 0)
             .unwrap()
             .into_iter()
-            .filter(|m| m.kind == "chat" && m.from_agent)
+            .filter(|m| m.kind == MessageKind::Chat && m.from_agent)
             .map(|m| m.body)
             .collect::<Vec<_>>()
     };
     for _ in 0..200 {
-        if !replies().is_empty() && hub.members(&room.code).unwrap()[0].status == "waiting" {
+        if !replies().is_empty()
+            && hub.members(&room.code).unwrap()[0].status == MemberStatus::Waiting
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

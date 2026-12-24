@@ -126,7 +126,7 @@ impl Hub {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let m = member_by_id(&conn, member_id)?;
-        if m.room_id != rid || m.status == "removed" {
+        if m.room_id != rid || m.status == MemberStatus::Removed {
             bail!("The member is not in this room");
         }
         if master::is_exhausted(&conn, member_id)? {
@@ -202,7 +202,7 @@ impl Hub {
     ) -> Result<()> {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
-        if m.status == "removed" {
+        if m.status == MemberStatus::Removed {
             bail!("{} has left the room", m.label);
         }
         let provider = Provider::parse(&m.app)?;

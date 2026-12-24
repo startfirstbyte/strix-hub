@@ -1,3 +1,4 @@
+use crate::hub::MessageKind;
 use std::collections::HashSet;
 
 use anyhow::Result;
@@ -116,7 +117,7 @@ fn set_aside(conn: &Connection, room_id: i64, task: i64, next: i64) -> Result<()
         conn,
         room_id,
         None,
-        "event",
+        MessageKind::Event,
         &format!(
             "Task #{task} is set aside so task #{next} can run. Choose Retry to run it again."
         ),
@@ -201,7 +202,7 @@ pub(super) fn defer_behind_open_task(
         conn,
         room_id,
         None,
-        "event",
+        MessageKind::Event,
         &format!("Task #{task_id} {DEFERRED_RETRY}{open} of @{member_label} ends."),
         None,
         Some(task_id),
@@ -308,7 +309,7 @@ fn note_quota_wait(
         conn,
         room_id,
         None,
-        "event",
+        MessageKind::Event,
         &format!("{prefix} no other member can take it over. {next}"),
         None,
         Some(task_id),
@@ -437,7 +438,15 @@ fn dispatch_task(
     } else if let Some(context) = handoff::assignment_context(conn, task.id)? {
         body.push_str(&context);
     }
-    let msg_id = insert_message(conn, room_id, None, "event", &body, None, Some(task.id))?;
+    let msg_id = insert_message(
+        conn,
+        room_id,
+        None,
+        MessageKind::Event,
+        &body,
+        None,
+        Some(task.id),
+    )?;
     deliver_assignment(conn, room_id, msg_id, member.id)
 }
 
@@ -624,7 +633,7 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
             )
             .collect();
         let body = format!("{PLAN_REPORT_PREFIX}{pid} {heading}: {}", parts.join(", "));
-        let msg_id = insert_message(conn, room_id, None, "event", &body, None, None)?;
+        let msg_id = insert_message(conn, room_id, None, MessageKind::Event, &body, None, None)?;
         let delivered = deliver(conn, room_id, None, msg_id, |rm| master_id == Some(rm.id))?;
         for id in delivered {
             if !woken.contains(&id) {

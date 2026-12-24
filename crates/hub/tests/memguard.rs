@@ -16,6 +16,7 @@ use std::{
     },
     time::Duration,
 };
+use strix::hub::MemberStatus;
 
 use strix::{
     agents::{AgentEngine, Provider, agent_loop},
@@ -96,7 +97,7 @@ async fn agent_turns_wait_for_memory() {
             .find(|m| m.id == id)
             .unwrap()
     };
-    assert_eq!(member(&hub).status, "waiting");
+    assert_eq!(member(&hub).status, MemberStatus::Waiting);
     assert!(member(&hub).wake_error.is_none());
 
     free.store(50, Ordering::SeqCst);

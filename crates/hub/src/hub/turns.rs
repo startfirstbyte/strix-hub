@@ -43,7 +43,7 @@ struct TurnRouting {
 struct WakeMsgRow {
     id: i64,
     sender_id: Option<i64>,
-    kind: String,
+    kind: MessageKind,
     body: String,
     task_id: Option<i64>,
 }
@@ -55,11 +55,11 @@ fn summarize_wakes(
 ) -> Result<(bool, bool, Option<i64>, Option<i64>)> {
     let woken_by_user = wake_rows
         .iter()
-        .any(|w| w.sender_id.is_none() && w.kind == "chat");
+        .any(|w| w.sender_id.is_none() && w.kind == MessageKind::Chat);
     let is_plan_report_only = !wake_rows.is_empty()
         && wake_rows.iter().all(|w| {
             w.sender_id.is_none()
-                && w.kind == "event"
+                && w.kind == MessageKind::Event
                 && (w.body.starts_with(crate::tasks::PLAN_REPORT_PREFIX)
                     || w.body.starts_with(crate::tasks::LEGACY_PLAN_REPORT_PREFIX))
         });
@@ -287,7 +287,7 @@ fn write_routed_message(
         conn,
         m.room_id,
         Some(m),
-        "chat",
+        MessageKind::Chat,
         body,
         reply_to,
         routing.task_id,
@@ -416,7 +416,7 @@ impl Hub {
         // Only the Hub writes events without a sender, so an agent cannot forge a grant wake.
         let woken_by_grant = wake_rows.iter().any(|w| {
             w.sender_id.is_none()
-                && w.kind == "event"
+                && w.kind == MessageKind::Event
                 && crate::permissions::is_grant_notice(&w.body)
         });
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
@@ -579,7 +579,7 @@ impl Hub {
         let (id, woken, pr_scan) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            if m.status == "removed" {
+            if m.status == MemberStatus::Removed {
                 return Ok(None);
             }
             let posted: Vec<(i64, String)> = conn

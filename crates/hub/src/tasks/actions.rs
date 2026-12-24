@@ -1,3 +1,5 @@
+use crate::hub::MemberStatus;
+use crate::hub::MessageKind;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
@@ -311,7 +313,7 @@ impl Hub {
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, i64, TaskStatus, String, String, String)> = tx
+            let found: Option<(i64, i64, TaskStatus, String, MemberStatus, String)> = tx
                 .query_row(
                     "SELECT t.member_id, p.room_id, t.status, m.label, m.status, l.name
                      FROM tasks t
@@ -343,7 +345,7 @@ impl Hub {
             let target = Target::Known(task_id, from);
             // Validate the source before reporting a removed assignee, as in the original API.
             match change {
-                TaskChange::Retry if m_status == "removed" => {
+                TaskChange::Retry if m_status == MemberStatus::Removed => {
                     status::validate_retry(task_id, from)?;
                     bail!("{m_label} has left the room");
                 }
@@ -368,7 +370,7 @@ impl Hub {
                             &tx,
                             room_id,
                             None,
-                            "event",
+                            MessageKind::Event,
                             &body,
                             None,
                             Some(task_id),

@@ -1,5 +1,6 @@
 //! Moving the open tasks of a member that left to members still in the room.
 
+use crate::hub::MessageKind;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -228,7 +229,15 @@ fn announce(
             body.push_str(note);
         }
     }
-    let message = insert_message(conn, room_id, None, "event", &body, None, Some(task.id))?;
+    let message = insert_message(
+        conn,
+        room_id,
+        None,
+        MessageKind::Event,
+        &body,
+        None,
+        Some(task.id),
+    )?;
     deliver(conn, room_id, None, message, |_| false)?;
     Ok(())
 }
