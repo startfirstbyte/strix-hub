@@ -13,6 +13,7 @@ import AgentPicker from "./lobby/AgentPicker";
 import FolderPicker, { recentFolders } from "./lobby/FolderPicker";
 import { openRoom, type OpenFailure, type PendingRoom } from "./lobby/openRoom";
 import { connected, resolveRoomProviders } from "./lobby/roomProviders";
+import WorktreeSwitch from "./lobby/WorktreeSwitch";
 import PermissionModeMenu from "./PermissionModeMenu";
 
 /** `notice` reports a problem that opening the room again would not solve, so it is only dismissed. */
@@ -49,10 +50,11 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   onCreated: (r: RoomInfo) => void;
   onOpenConnections: () => void;
   /** The navigation that opened the Lobby. A new object with a folder selects that folder again. */
-  request?: { folder?: string };
+  request?: { folder?: string; worktree?: boolean };
 }) {
   const [folder, setFolder] = useState<string | null>(() => request?.folder ?? recentFolders()[0] ?? null);
   const [appliedRequest, setAppliedRequest] = useState(request);
+  const [worktree, setWorktree] = useState(() => request?.worktree ?? false);
   const [task, setTask] = useState(loadNewRoomTask);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -77,6 +79,8 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   const fileInput = useRef<HTMLInputElement>(null);
 
   function changeFolder(next: string) {
+    // The switch was turned on for the folder it was shown beside.
+    if (next !== folder) setWorktree(false);
     setFolder(next);
     setFailure((old) => (old?.kind === "folder" ? null : old));
   }
@@ -84,7 +88,10 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   // Adjusted during render, so a second project shortcut selects its folder.
   if (request !== appliedRequest) {
     setAppliedRequest(request);
-    if (request?.folder) changeFolder(request.folder);
+    if (request?.folder) {
+      changeFolder(request.folder);
+      setWorktree(request.worktree ?? false);
+    }
   }
 
   // The team is read fresh for each visit, so it follows the last room and what is connected now.
@@ -111,6 +118,16 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   );
   const noneConnected = team !== null && !PROVIDERS.some(({ id }) => connected(catalogQuery.data?.[id]));
   const cleanFolder = folder?.trim() || null;
+  const worktreeQuery = useQuery({
+    queryKey: ["folderWorktree", cleanFolder],
+    queryFn: () => hub.folderWorktree(cleanFolder ?? ""),
+    enabled: cleanFolder !== null,
+    retry: false,
+    // Another room can start or finish writing while this screen is open.
+    refetchInterval: 5000,
+  });
+  // Kept while the Hub has not answered yet: a quick Enter must not open the room in the project folder.
+  const useWorktree = worktree && worktreeQuery.data?.available !== false;
 
   // A new folder or a new writer was not part of the confirmation, so it goes back to Auto.
   if (grant) {
@@ -175,6 +192,7 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
         folder: cleanFolder,
         team,
         mode: overrides.mode ?? mode,
+        worktree: useWorktree,
         task,
         files: attempt,
       });
@@ -387,6 +405,7 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
               />
             </div>
           </div>
+          <WorktreeSwitch found={worktreeQuery.data} on={useWorktree} busy={busy} onChange={setWorktree} />
         </div>
         {failure && renderFailure(failure)}
         {accessReset && (

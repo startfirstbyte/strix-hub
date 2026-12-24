@@ -14,7 +14,7 @@ import { setUiRoute } from "./lib/uiErrors";
 import { noProviderConnected } from "./lib/providers";
 import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerCatalog";
 
-export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "skills" };
+export type View = { kind: "lobby"; folder?: string; worktree?: boolean } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "skills" };
 
 /** Run a view change inside the shared main-area transition (docs/design/view-transition.md). */
 function withViewTransition(change: () => void) {
@@ -109,7 +109,8 @@ export default function App() {
               }}
             />
           )}
-          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenConnections={() => showView({ kind: "connections" })} />}
+          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenConnections={() => showView({ kind: "connections" })}
+            onOpenWorktree={(folder) => showView({ kind: "lobby", folder, worktree: true })} />}
           {view.kind === "connections" && <Connections />}
           {view.kind === "skills" && <Skills />}
         </main>

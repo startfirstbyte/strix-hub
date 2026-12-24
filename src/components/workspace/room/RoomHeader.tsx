@@ -33,6 +33,12 @@ export default function RoomHeader({ code, env, canvasOpen, onToggleCanvas, ...p
         </span>
         <span className="crumb-sep" data-tauri-drag-region="" aria-hidden="true">/</span>
         <h1 className="crumb-title" data-tauri-drag-region="" title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
+        {info?.work_folder && (
+          <span className={info.work_folder_missing ? "crumb-worktree is-missing" : "crumb-worktree"}
+            data-tauri-drag-region="" title={branch ? `${branch}\n${info.work_folder}` : info.work_folder}>
+            {info.work_folder_missing ? "Worktree not found" : "Worktree"}
+          </span>
+        )}
       </div>
       <ProviderMenuButton {...providers} />
       <div className="head-actions">

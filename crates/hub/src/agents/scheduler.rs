@@ -44,6 +44,8 @@ pub(crate) struct QueuedRequest {
     pub(crate) answering: bool,
     /// An answer run replied, and the message still waits for a turn.
     pub(crate) replied: bool,
+    /// The name of the other room whose write turn this message waits for.
+    pub(crate) blocked_room: Option<String>,
     #[serde(skip)]
     pub(crate) block: Option<SendNowBlock>,
 }
@@ -229,6 +231,15 @@ impl Hub {
         }
     }
 
+    /// Keep the latest answer about who blocks the member, for its waiting messages.
+    fn note_lock_holder(&self, member_id: i64, holder: Option<LockHolder>) {
+        let mut blocked = crate::lock_or_recover(&self.blocked_by, "blocked_by");
+        match holder {
+            Some(LockHolder::Room(room)) => blocked.insert(member_id, room),
+            Some(LockHolder::SameRoom) | None => blocked.remove(&member_id),
+        };
+    }
+
     /// The newest message in the member's inbox.
     fn inbox_mark(&self, member_id: i64) -> Result<i64> {
         inbox_mark_in(&self.conn(), member_id)
@@ -277,6 +288,7 @@ impl Hub {
         code: &str,
     ) -> Result<Vec<QueuedRequest>> {
         let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
+        let blocked = crate::lock_or_recover(&self.blocked_by, "blocked_by").clone();
         let now = unix_now();
         let answering = self.answering();
         let retry = {
@@ -351,6 +363,13 @@ impl Hub {
                 .collect();
             let block = send_now_block(reason, &app, folder.as_deref(), task_waits, replied);
             let run = answering.get(&member_id);
+            // Only a writer lock wait has a room to name.
+            let blocked_room = match blocked.get(&member_id).filter(|_| reason == "busy") {
+                Some(&room) => conn
+                    .query_row("SELECT name FROM rooms WHERE id = ?1", [room], |r| r.get(0))
+                    .optional()?,
+                None => None,
+            };
             out.push(QueuedRequest {
                 member_id,
                 label,
@@ -360,6 +379,7 @@ impl Hub {
                 send_now: block.is_none() && run.is_none(),
                 answering: run == Some(&message_id),
                 replied,
+                blocked_room,
                 block,
             });
         }
@@ -549,21 +569,28 @@ pub(super) fn should_defer_code_turn(job: &AgentJob, running: &RunningTurns) -> 
             .any(|(&mid, &(rid, locked))| mid != job.member_id && rid == job.room_id && locked)
 }
 
-/// Whether another turn holds the writer lock that the job needs: one in its room, or one of
-/// another room that writes in the same Git working tree.
-fn writer_lock_held(
+/// The turn that holds the writer lock a job needs.
+#[derive(Clone, Copy)]
+enum LockHolder {
+    SameRoom,
+    /// A room that writes in the same Git working tree.
+    Room(i64),
+}
+
+/// Who holds the writer lock that the job needs, if another turn does.
+fn writer_lock_holder(
     conn: &rusqlite::Connection,
     job: &AgentJob,
     running: &RunningTurns,
-) -> Result<bool> {
+) -> Result<Option<LockHolder>> {
     if !requires_writer_lock(job) {
-        return Ok(false);
+        return Ok(None);
     }
     if should_defer_code_turn(job, running) {
-        return Ok(true);
+        return Ok(Some(LockHolder::SameRoom));
     }
     let Some(tree) = git::working_tree(&job.folder) else {
-        return Ok(false);
+        return Ok(None);
     };
     for (&member, &(room, writes)) in running {
         if !writes || room == job.room_id {
@@ -580,10 +607,10 @@ fn writer_lock_held(
         if folder
             .is_some_and(|folder| git::working_tree(Path::new(&folder)).as_ref() == Some(&tree))
         {
-            return Ok(true);
+            return Ok(Some(LockHolder::Room(room)));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn has_free_slot(running: &RunningTurns, writes: bool) -> bool {
@@ -670,7 +697,9 @@ pub(crate) fn admit_agent_turn(
         job.can_write = access.can_write();
         job.turn_access = Some(access);
     }
-    if writer_lock_held(&conn, &job, running)? {
+    let holder = writer_lock_holder(&conn, &job, running)?;
+    hub.note_lock_holder(member_id, holder);
+    if holder.is_some() {
         if let Some(task) = turn.exec_task_id {
             record_task_wait(&conn, task, WaitReason::WriterLock);
         }

@@ -94,6 +94,7 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             get(members::list_labels).post(members::create_label),
         )
         .route("/room-defaults", get(rooms::room_defaults))
+        .route("/folders/worktree", get(rooms::folder_worktree))
         .merge(skill_routes())
         .route("/members/{id}/restart", post(agents::restart_agent))
         .route("/members/{id}/resume", post(agents::resume_agent))

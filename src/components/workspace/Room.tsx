@@ -13,16 +13,19 @@ import { OpenCanvasContext, type CanvasOpener } from "./markdown/CanvasLink";
 import RoomHeader from "./room/RoomHeader";
 import type { HeaderPopover } from "./room/headerPopover";
 import { usePermissionMode } from "./room/usePermissionMode";
+import { useWorktreeOffer } from "./room/useWorktreeOffer";
 
 const EMPTY_MEMBERS: Member[] = [];
 const EMPTY_QUEUED: QueuedRequest[] = [];
 const EMPTY_FILES: Attachment[] = [];
 const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
-export default function Room({ code, header, onOpenConnections }: {
+export default function Room({ code, header, onOpenConnections, onOpenWorktree }: {
   code: string;
   header: HTMLDivElement | null;
   onOpenConnections: () => void;
+  /** Opens New Room for this project folder with New worktree on. */
+  onOpenWorktree?: (folder: string) => void;
 }) {
   const [canvasState, setCanvasState] = useState<"closed" | "open" | "closing">("closed");
   const canvasOpen = canvasState === "open";
@@ -87,9 +90,11 @@ export default function Room({ code, header, onOpenConnections }: {
   });
 
   const info = room.data?.room;
-  const folder = info?.folder ?? null;
+  // Where this room's files are, so a path in its worktree opens too.
+  const folder = info?.work_folder ?? info?.folder ?? null;
   // Stable, so memoized chat messages are not rendered again.
   const canvasOpener = useMemo<CanvasOpener>(() => ({ folder, open: openCanvas }), [folder, openCanvas]);
+  const worktreeOffer = useWorktreeOffer(info, room.data?.queued, onOpenWorktree);
   const lowMemory = room.data?.memory_pause;
   const agents = room.data?.members ?? EMPTY_MEMBERS;
   const activeAgents = agents.filter((m) => m.status !== "removed");
@@ -174,6 +179,7 @@ export default function Room({ code, header, onOpenConnections }: {
             permissionMode={permissionModeProps}
             loadErrors={chatLoadErrors}
             queued={room.data?.queued ?? EMPTY_QUEUED}
+            onOpenWorktree={worktreeOffer}
             permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
             onChatEvent={handleChatEvent}
             onOpenFile={setFile} onOpenPath={setLocalFile} />

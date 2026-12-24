@@ -81,6 +81,9 @@
 .setup-box .composer-attach:hover:not(:disabled), .setup-box .btn:hover { background: var(--line); }
 .setup-box .attach-strip { margin-bottom: 0; }
 .setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.setup-worktree { padding-inline: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.setup-worktree label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; font-size: 14px; cursor: pointer; }
+.setup-worktree p { margin: 0; }
 .setup-context { padding-inline: 4px; }
 .setup-item { position: relative; min-width: 0; flex: 0 1 auto; }
 .setup-actions { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; min-width: 0; }

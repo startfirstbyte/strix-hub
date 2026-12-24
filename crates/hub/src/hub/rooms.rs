@@ -133,13 +133,21 @@ impl Hub {
             .await?;
         let stopped = wait_for_turn_exits(code, &purged.exits).await;
         let PurgedRoom {
-            agy_rules, uploads, ..
+            agy_rules,
+            uploads,
+            worktree,
+            ..
         } = purged;
         self.run_blocking(move |h| {
             h.cleanup_purged_room(agy_rules, uploads, stopped);
             Ok(())
         })
-        .await
+        .await?;
+        // After the uploads are gone, or they would keep the worktree.
+        if let Some(worktree) = worktree.filter(|_| stopped) {
+            self.remove_unused_worktree(worktree).await;
+        }
+        Ok(())
     }
 
     fn cleanup_purged_room(
@@ -181,6 +189,7 @@ impl Hub {
 
         let tx = conn.unchecked_transaction()?;
         let uploads = crate::files::RoomUploads::of_room(&tx, room)?;
+        let worktree = super::worktree::RoomWorktree::of_room(&tx, room)?;
         // Ids stay in memory and in running tasks after the rows are gone: never reuse them.
         for table in ["rooms", "members", "permission_requests"] {
             let floor = next_id(&tx, table)? - 1;
@@ -239,6 +248,7 @@ impl Hub {
             exits,
             uploads,
             agy_rules,
+            worktree,
         })
     }
 

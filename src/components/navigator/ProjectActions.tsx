@@ -15,6 +15,8 @@ interface ProjectSummary {
   openRooms: number;
   /** The project folder no longer exists on disk. */
   folderMissing: boolean;
+  /** A room of the project works in a Git worktree. */
+  hasWorktrees: boolean;
 }
 
 /** Position of "Change folder" in the menu. */
@@ -69,6 +71,8 @@ export default function ProjectActions({ project, onUpdateProject, onDeleteProje
             {project.folderMissing && <p>The folder {project.folder} no longer exists. Choose where the project moved.</p>}
             <p>Point this project at the folder its code moved to. Its rooms, history and permission rules follow.
               Strix agents start a new session in the new folder. Stop running agents first.</p>
+            {project.hasWorktrees && <p>Some rooms work in Git worktrees. If you moved the repository,
+              run <code>git worktree repair</code> in the new folder.</p>}
             <label>Project folder
               <input className="field" value={folder} onChange={event => setFolder(event.target.value)} />
             </label>
@@ -83,7 +87,8 @@ export default function ProjectActions({ project, onUpdateProject, onDeleteProje
           onConfirm: () => onDeleteProject(project.id),
           body: <p>Deleting “{project.name}” will delete its {rooms} and any closed rooms,
             stop their agents and remove its saved permission rules. This cannot be undone. The folder{" "}
-            {project.folder} and its files stay on disk.</p>
+            {project.folder} and its files stay on disk.
+            {project.hasWorktrees && " Room worktrees with work in them stay too."}</p>
         } }
       ]} />
   </>;

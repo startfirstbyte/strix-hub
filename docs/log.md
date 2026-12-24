@@ -2,7 +2,7 @@
 
 ## 2026-12-24
 
-- `POST /api/rooms` can [create a room in its own Git worktree](design/room-worktree-proposal.md) (`worktree: true`). No screen offers it yet. A test showed Antigravity edits files outside its folder without a card, so its turns in a worktree room are denied the project folder.
+- A room can work in [its own Git worktree](domain/rooms-and-chat.md#room-worktrees): **New worktree** on New Room, an offer under a message that waits for another room, and removal with the room only when nothing can be lost. A test showed Antigravity edits files outside its folder without a card, so its turns in a worktree room are denied the project folder.
 
 ## 2026-12-23
 

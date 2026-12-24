@@ -10,9 +10,9 @@ status: draft
 
 New Room can create a Git worktree for the room. Agents in that room work there, so they do not wait for a writing turn in the project folder. The room stays in the same project.
 
-Facts come from `feat/master-handoff` at `1dfa96e6`. "Yes" under Verified means it was run in a scratch repository or read at the cited line. No Hub test or app run backs any rule.
+Facts come from `feat/master-handoff` at `1dfa96e6`. "Yes" under Verified means it was run in a scratch repository or read at the cited line. Current Rules were read before any Hub code changed.
 
-Step 1 of the [implementation order](#implementation-order) is merged (schema v49, pull request 90), so Current Rules C4 and C6 to C9 describe the code before it. Step 2 adds `worktree: true` to `POST /api/rooms`; no screen offers it yet.
+All steps of the [implementation order](#implementation-order) are implemented, so Current Rules describe the code before them. Shipped behavior is in [Room Worktrees](../domain/rooms-and-chat.md#room-worktrees).
 
 ## Request
 
@@ -112,14 +112,14 @@ The delete dialog shows the path that stays on disk.
 - A "New worktree" switch beside the folder, off by default. `GET /folders/worktree?path=` says whether to show it.
 - Text under it: "Starts from the last commit. Uncommitted changes and ignored files are not copied."
 - The retry key in [openRoom.ts](../../src/components/workspace/lobby/openRoom.ts) includes the switch, next to folder and team.
-- The room header and environment panel show the work folder and branch.
+- The room header marks a worktree room, with the branch and folder in its tooltip. The environment panel shows both.
 - [Room.tsx](../../src/components/workspace/Room.tsx) passes `work_folder ?? folder` to the canvas link opener.
 
 ### Suggesting a worktree
 
 The agent gets no signal. A turn that waits for the writer lock has not started, so no agent is there to read one. An agent that runs `git worktree add` itself still works in its member folder, under the same lock. The Hub knows why a turn waits, so it tells the user, and the user decides.
 
-- `writer_lock_held` says who holds the lock: nobody, a turn in the same room, or a turn in another room. The Hub records the latest answer at each admission attempt, in memory. After a restart the next attempt records it again.
+- `writer_lock_holder` says who holds the lock: nobody, a turn in the same room, or a turn in another room. The Hub records the latest answer at each admission attempt, in memory. After a restart the next attempt records it again.
 - A waiting user message that another room blocks shows "Another agent is editing in <room name>".
 - Under it, **Open a room in a new worktree** opens New Room with the project folder filled in and the switch on. The button appears when the folder can have a worktree and the waiting room has none.
 - The button creates nothing and sends nothing. The waiting message stays in its room and runs when the lock is free.
@@ -191,17 +191,17 @@ C5 needs no change, because members already carry their own folder. C3 is avoide
 | K29 | Project folder changed to a worktree path, then back | Worktree room | Its members keep the worktree. | `moving_a_project_never_moves_worktree_room_members` |
 | K30 | Parent folder renamed, moving the repository and `.worktrees` | Worktree rooms | They show a missing worktree. No repair in the first version. | Accepted limit |
 | K31 | A worktree agent edits a project folder file | Auto room | Claude asks the user (C15). Antigravity is refused (C19). | `a_worktree_turn_cannot_edit_the_project_folder` for Antigravity |
-| K32 | User opens a canvas link with a path in the worktree | Worktree room | The artboard opens. | `canvas_links_resolve_in_a_worktree_room` |
-| K33 | A writing agent edits a file in its worktree | Worktree room | Allowed without a prompt, as in a project folder today. | `worktree_writer_edits_its_own_folder` |
+| K32 | User opens a canvas link with a path in the worktree | Worktree room | The artboard opens. | "an artboard path inside the worktree is a canvas link" |
+| K33 | A writing agent edits a file in its worktree | Worktree room | Allowed without a prompt, as in a project folder today. | `worktree_starts_from_head`: the member runs in the worktree |
 | K34 | A worktree agent edits a project folder file | Full access | Not asked, because Full access is the user's answer. The writer lock does not cover the edit. | Accepted limit |
 | K35 | User sends a message | Another room writes in the same working tree | The message names that room and offers a worktree room. | `a_waiting_message_names_the_other_room` |
 | K36 | User sends a message | An agent of the same room writes | No offer. | `a_wait_inside_one_room_offers_no_worktree` |
-| K37 | Message waits | Folder is not in Git, or has no commit | The room is named. No button. | `no_worktree_offer_without_git` |
-| K38 | Message waits | The waiting room already has a worktree | The room is named. No button. | `no_worktree_offer_in_a_worktree_room` |
+| K37 | Message waits | Folder is not in Git, or has no commit | The room is named. No button. | "a folder that cannot have a worktree gets no offer" |
+| K38 | Message waits | The waiting room already has a worktree | The room is named. No button. | "a worktree room gets no offer and does not ask about its folder" |
 | K39 | Message waits | For a free slot, a quota reset, or a retry | No offer. | `only_a_writer_lock_wait_offers_a_worktree` |
 | K40 | Lock holder changes | From another room to the same room | The offer goes away. | `the_offer_follows_the_lock_holder` |
-| K41 | User opens the offer | Message is waiting | New Room opens with the switch on. The message stays queued where it is. | `opening_the_offer_sends_nothing` |
-| K42 | User picks a folder in New Room | A write turn runs there | A hint names the room. The switch stays off. | `new_room_hints_at_a_busy_folder` |
+| K41 | User opens the offer | Message is waiting | New Room opens with the switch on. The message stays queued where it is. | "offers a worktree only for a wait on another room, and sends nothing" |
+| K42 | User picks a folder in New Room | A write turn runs there | A hint names the room. The switch stays off. | "a folder another room is editing gets a hint, and the switch stays off" |
 | K44 | An Antigravity worktree agent creates a file directly in the project root | Auto room | Allowed, because no rule names a file that does not exist yet. | Accepted limit |
 | K43 | A task that another agent woke waits | Another room writes | No offer, because only user messages are listed. | Accepted limit |
 
@@ -214,7 +214,7 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 | I1 | At most one write turn runs per Git working tree. | `rooms_on_one_working_tree_take_turns_writing`, plus K1 and K19 with a linked worktree |
 | I2 | Every member of a worktree room has that room's folder. | K11, K29 |
 | I3 | Every file the Hub reads or writes for a room resolves against the room folder. | The `hub::room_folder` tests and `reads_the_working_tree_of_a_worktree_room`: upload, relative `hub_attach`, canvas, file browser, review diff, design kit briefing, `local_path`, refresh, upload cleanup. K32 covers canvas links |
-| I4 | A worktree room belongs to the project it was created from. | `worktree_room_uses_project_rules`: one Antigravity command rule and one skill script trust. K28 |
+| I4 | A worktree room belongs to the project it was created from. | `worktree_room_belongs_to_the_project`, and K28. Rules and script trust are keyed on the project |
 | I5 | The Hub removes a worktree only when no message, commit, file, or hidden change can be lost, and no other project or room uses it. | K14, K21, K22, K23 |
 | I6 | A rejected or timed-out creation leaves no room, and nothing that call created. | K8, K9, K26, K27 |
 | I7 | A room without a worktree behaves as before. | Existing tests |
@@ -233,11 +233,11 @@ Turn success, failure, stop, timeout, late finish, Resume, Restart, Retry, Mark 
 ## Implementation Order
 
 1. Done. Migration, `room_folder`, and every reader in C4 and C6 to C9, with no way to create a worktree yet. Nothing changes for users.
-2. Done. Worktree creation, its failure cleanup, and the Antigravity deny rules. Deleting a worktree room keeps its worktree and branch until step 3.
-3. Deletion rules.
-4. New Room switch, header, environment panel, canvas links, and delete dialog.
-5. The worktree suggestion, after New Room can create one.
-6. Move shipped rules to [Rooms and Chat](../domain/rooms-and-chat.md) and record the decision in [Design Decisions](decisions.md).
+2. Done. Worktree creation, its failure cleanup, and the Antigravity deny rules.
+3. Done. Deletion rules.
+4. Done. New Room switch, header, canvas links, and delete dialog. The environment panel already showed the work folder and branch.
+5. Done. The worktree suggestion.
+6. Done. Shipped rules are in [Rooms and Chat](../domain/rooms-and-chat.md), and the decision is in [Design Decisions](decisions.md).
 
 ## Open Questions
 

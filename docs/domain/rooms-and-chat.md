@@ -23,6 +23,17 @@ The Master coordinates the room and delegates work by label. The room stores the
 
 When the Master reaches a usage limit that resets more than 15 minutes away, or reports no reset time, the Hub moves the role to another Strix-launched member that is not out of quota or stopped, preferring the `Planning` label. User requests, plan reports, and agent messages that waited for the old Master move with it, and the note says which requests may be partly done or already have a plan. The new Master keeps the role after the limit resets, and the user cannot pick a member while it is out of quota. A rate limit or a shorter wait does not move the role. [Master handoff](../../crates/hub/src/hub/master.rs).
 
+## Room Worktrees
+
+A room can work in a Git worktree of its own, so its writers do not wait for a write turn in the project folder. The room stays in the same project and uses its permission rules and skills. The user chooses this per room with **New worktree** on the New Room screen; no agent creates or chooses one. [Worktrees](../../crates/hub/src/hub/worktree.rs).
+
+- The worktree is `<parent>/<repo>.worktrees/<code>` on branch `strix/room-<code>`, started from the project folder's `HEAD`. A subfolder project works in the same subfolder. Uncommitted changes, ignored files and dependencies are not copied, and submodules are not initialized.
+- Creation needs a commit that holds the project folder. `git worktree add` has 45 seconds and runs the repository's `post-checkout` hook. A creation that fails or times out leaves no room and nothing that it made.
+- Every member, and every file the Hub reads or writes for the room, uses the room's work folder. Moving the project leaves the room where it is. After moving the repository, run `git worktree repair`.
+- Deleting the room removes the worktree and branch only when the room has no message, its turns have exited, `HEAD` is on the room's branch at the start commit, no file is changed, untracked, ignored or hidden from `git status`, and no other project or room works inside it. Otherwise both stay on disk.
+- A message that waits for a write turn of another room names that room. When the project folder can have a worktree and the waiting room has none, **Open a room in a new worktree** opens New Room with the switch on. It creates and sends nothing, and the message stays queued in its room.
+- An Antigravity turn in a worktree room is denied writes to each entry at the root of the project's working tree except `.git`, because its writers otherwise edit them without asking. It can still create a new file or folder directly in that root. Full access has no rule.
+
 ## Message Routing and Wake-Ups
 
 - A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master. When exactly one task of the room waits for the user's answer, the message also wakes its assignee. A task that waits for a gate decision does not count.
@@ -39,6 +50,8 @@ When the Master reaches a usage limit that resets more than 15 minutes away, or 
 `post_turn_reply` skips empty replies, replies from stopped turns, and replies from members who have left. A final reply that repeats a message the agent already posted in the turn adds no second message, but the earlier message still wakes the Master or the member who asked under the same rules. The Hub caps a reply at 6,000 tokens. It writes the message, plan link, and inbox records in one transaction. If the sender exceeds the hourly limit, the Hub can still record an accepted message with wake-ups muted.[^hub]
 
 ## Tests
+
+- [Worktree tests](../../crates/hub/src/hub/worktree/tests.rs) cover creation, its cleanup, deletion and the worktree offer against real Git repositories.
 
 - `plain_user_message_wakes_only_the_master` covers where an unaddressed user message goes.
 - `post_with_reply_to_wakes_the_author_of_that_message` covers wake-ups from replies.

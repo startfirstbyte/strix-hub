@@ -39,6 +39,21 @@ pub(super) async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct Folder {
+    path: String,
+}
+
+pub(super) async fn folder_worktree(
+    State(h): State<Arc<Hub>>,
+    Query(folder): Query<Folder>,
+) -> ApiResult {
+    let found = h.folder_worktree(&folder.path).await?;
+    Ok(Json(
+        serde_json::to_value(found).map_err(anyhow::Error::from)?,
+    ))
+}
+
 pub(super) async fn room_usage(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     blocking_json(h, move |h| h.room_usage(&code)).await
 }

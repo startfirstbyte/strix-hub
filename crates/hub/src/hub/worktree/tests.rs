@@ -198,6 +198,20 @@ async fn a_subfolder_project_works_in_the_same_subfolder_of_the_worktree() {
 }
 
 #[tokio::test]
+async fn new_room_can_offer_a_worktree_only_with_a_commit() {
+    let repo = Repo::new();
+    let offered = |folder: PathBuf| {
+        let hub = repo.hub.clone();
+        async move { hub.folder_worktree(folder.to_str().unwrap()).await.unwrap() }
+    };
+    assert!(offered(repo.path()).await.available);
+    assert!(offered(repo.path().join("app")).await.available);
+    assert!(!offered(repo.path().join("missing")).await.available);
+    let empty = Repo::without_a_commit();
+    assert!(!offered(empty.path()).await.available);
+}
+
+#[tokio::test]
 async fn worktree_needs_git() {
     let repo = Repo::new();
     let plain = tempfile::tempdir().unwrap();
@@ -381,4 +395,376 @@ async fn an_unknown_label_makes_no_worktree() {
 
     assert!(error.to_string().contains("does not exist"), "{error}");
     repo.assert_nothing_left();
+}
+
+/// A new worktree room, and its work folder.
+async fn created(repo: &Repo) -> (RoomInfo, PathBuf) {
+    let room = repo.create(&repo.path()).await.unwrap();
+    let work = repo.worktrees().join(&room.code);
+    (room, work)
+}
+
+fn assert_kept(repo: &Repo, room: &RoomInfo, work: &Path) {
+    assert!(work.join("base.txt").exists(), "the worktree was removed");
+    let branch = format!("strix/room-{}", room.code);
+    assert_ne!(repo.git(&["branch", "--list", &branch]), "");
+}
+
+fn assert_removed(repo: &Repo, work: &Path) {
+    assert!(!work.exists(), "the worktree stayed");
+    assert_eq!(repo.git(&["branch", "--list", "strix/*"]), "");
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn deleting_an_untouched_room_removes_its_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_removed(&repo, &work);
+}
+
+#[tokio::test]
+async fn deleting_a_used_room_keeps_its_worktree() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.excludesFile", ".git/no-such-file"]);
+    write(&repo.path(), ".git/info/exclude", "*.log\n");
+    let (spoken, spoken_work) = created(&repo).await;
+    repo.hub.post_user(&spoken.code, "hello").unwrap();
+    let mut kept = vec![(spoken, spoken_work)];
+    for (path, content) in [
+        ("base.txt", "changed"),
+        ("new.txt", "untracked"),
+        ("build.log", "ignored"),
+    ] {
+        let (room, work) = created(&repo).await;
+        write(&work, path, content);
+        kept.push((room, work));
+    }
+
+    for (room, work) in &kept {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, room, work);
+    }
+    assert_eq!(repo.rooms(), 0);
+}
+
+#[tokio::test]
+async fn deleting_a_room_keeps_a_worktree_with_commits() {
+    let repo = Repo::new();
+    let in_work = |work: &Path, args: &[&str]| {
+        let mut all = vec!["-C", work.to_str().unwrap()];
+        all.extend_from_slice(args);
+        repo.git(&all);
+    };
+    let (committed, committed_work) = created(&repo).await;
+    in_work(&committed_work, &["commit", "-qm", "more", "--allow-empty"]);
+    let (detached, detached_work) = created(&repo).await;
+    in_work(&detached_work, &["checkout", "-q", "--detach"]);
+
+    for (room, work) in [(committed, committed_work), (detached, detached_work)] {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, &room, &work);
+    }
+}
+
+#[tokio::test]
+async fn deleting_keeps_hidden_changes() {
+    let repo = Repo::new();
+    repo.git(&["config", "status.showUntrackedFiles", "no"]);
+    let (untracked, untracked_work) = created(&repo).await;
+    write(&untracked_work, "hidden.txt", "untracked");
+    let mut kept = vec![(untracked, untracked_work)];
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (room, work) = created(&repo).await;
+        let folder = work.to_str().unwrap();
+        repo.git(&["-C", folder, "update-index", flag, "base.txt"]);
+        write(&work, "base.txt", "hidden edit");
+        kept.push((room, work));
+    }
+
+    for (room, work) in &kept {
+        repo.hub.delete_room(&room.code).await.unwrap();
+        assert_kept(&repo, room, work);
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_room_keeps_a_worktree_another_project_uses() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    let inside = work.join("app");
+    let other = repo
+        .hub
+        .create_labels_room(inside.to_str().unwrap(), &repo.team())
+        .unwrap();
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_kept(&repo, &room, &work);
+    assert_eq!(repo.rooms(), 1);
+    repo.hub.delete_room(&other.code).await.unwrap();
+}
+
+#[tokio::test]
+async fn discarding_a_room_with_uploads_removes_its_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.hub
+        .upload_user_file(&room.code, "note.txt", None, b"note")
+        .unwrap();
+    assert!(work.join(".strix/.gitignore").exists());
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_removed(&repo, &work);
+}
+
+#[tokio::test]
+async fn failed_removal_does_not_fail_the_delete() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.git(&["worktree", "lock", work.to_str().unwrap()]);
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_eq!(repo.rooms(), 0);
+    assert_kept(&repo, &room, &work);
+}
+
+#[tokio::test]
+async fn deleting_a_project_keeps_used_worktrees() {
+    let repo = Repo::new();
+    let (used, used_work) = created(&repo).await;
+    repo.hub.post_user(&used.code, "hello").unwrap();
+    let (_, unused_work) = created(&repo).await;
+
+    repo.hub
+        .delete_project(used.project_id.unwrap())
+        .await
+        .unwrap();
+
+    assert_kept(&repo, &used, &used_work);
+    assert!(!unused_work.exists());
+}
+
+/// Two rooms of the project folder, the first with a write turn running.
+struct Waiting {
+    repo: Repo,
+    writer: RoomInfo,
+    waiter: RoomInfo,
+    running: RunningTurns,
+    cancel: CancellationToken,
+}
+
+impl Waiting {
+    fn new() -> Self {
+        let repo = Repo::new();
+        let folder = repo.path();
+        let folder = folder.to_str().unwrap();
+        let room = || repo.hub.create_labels_room(folder, &repo.team()).unwrap();
+        let (writer, waiter) = (room(), room());
+        let mut waiting = Self {
+            repo,
+            writer,
+            waiter,
+            running: RunningTurns::default(),
+            cancel: CancellationToken::new(),
+        };
+        let writer = waiting.writer.code.clone();
+        assert!(waiting.send(&writer));
+        waiting
+    }
+
+    /// Send a message to the room and report whether its turn started.
+    fn send(&mut self, room: &str) -> bool {
+        self.repo.hub.post_user(room, "edit").unwrap();
+        let member = self.repo.member(room);
+        admit_agent_turn(&self.repo.hub, &mut self.running, member, &self.cancel)
+            .unwrap()
+            .is_some()
+    }
+
+    fn blocked_room(&self, room: &str) -> Option<String> {
+        let queued = self.repo.hub.queued_requests(room).unwrap();
+        queued.into_iter().next().and_then(|q| q.blocked_room)
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_message_names_the_other_room() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+
+    assert!(!waiting.send(&waiter));
+
+    // The first message named the room.
+    let name = waiting
+        .repo
+        .hub
+        .room_info(&waiting.writer.code)
+        .unwrap()
+        .name;
+    assert_eq!(waiting.blocked_room(&waiter), Some(name.clone()));
+    let folder = waiting.repo.path();
+    let found = waiting
+        .repo
+        .hub
+        .folder_worktree(folder.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(found.busy_room, Some(name));
+}
+
+#[test]
+fn a_wait_inside_one_room_offers_no_worktree() {
+    let mut waiting = Waiting::new();
+    let writer = waiting.writer.code.clone();
+    let claude = waiting.repo.member(&writer);
+    let cancel = waiting.cancel.clone();
+    // A second member of the writing room waits for its own room's lock.
+    let (second, _) = waiting
+        .repo
+        .hub
+        .add_test_member(&writer, "claude_code")
+        .unwrap();
+    waiting.repo.hub.post_user(&writer, "also edit").unwrap();
+    {
+        let conn = waiting.repo.hub.conn();
+        conn.execute(
+            "UPDATE members SET launched_by_hub = 1,
+                    folder = (SELECT folder FROM members WHERE id = ?2) WHERE id = ?1",
+            params![second, claude],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO inbox(member_id, message_id, wake)
+             SELECT ?1, max(id), 1 FROM messages WHERE member_id IS NULL AND kind = 'chat'",
+            [second],
+        )
+        .unwrap();
+    }
+    let started =
+        admit_agent_turn(&waiting.repo.hub, &mut waiting.running, second, &cancel).unwrap();
+
+    assert!(started.is_none());
+    let queued = waiting.repo.hub.queued_requests(&writer).unwrap();
+    let own = queued.iter().find(|q| q.member_id == second).unwrap();
+    assert_eq!((own.reason, own.blocked_room.as_deref()), ("busy", None));
+}
+
+#[test]
+fn only_a_writer_lock_wait_offers_a_worktree() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+    assert!(!waiting.send(&waiter));
+    let member = waiting.repo.member(&waiter);
+    waiting
+        .repo
+        .hub
+        .conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 600 WHERE id = ?1",
+            [member],
+        )
+        .unwrap();
+
+    assert_eq!(waiting.blocked_room(&waiter), None);
+}
+
+#[test]
+fn the_offer_follows_the_lock_holder() {
+    let mut waiting = Waiting::new();
+    let waiter = waiting.waiter.code.clone();
+    assert!(!waiting.send(&waiter));
+    let member = waiting.repo.member(&waiter);
+    let room = waiting.waiter.id;
+    // The other room's turn ends and a turn of the waiter's own room takes the lock.
+    waiting.running.clear();
+    waiting.running.insert(member + 1000, (room, true));
+
+    assert!(!waiting.send(&waiter));
+
+    assert_eq!(waiting.blocked_room(&waiter), None);
+}
+
+#[tokio::test]
+async fn worktree_room_waits_for_a_free_slot() {
+    let repo = Repo::new();
+    let (room, _) = created(&repo).await;
+    let member = repo.member(&room.code);
+    repo.hub.post_user(&room.code, "edit").unwrap();
+    // Three write turns of other rooms fill every slot.
+    let mut running: RunningTurns = (1..=3).map(|n| (member + n, (room.id + n, true))).collect();
+    let cancel = CancellationToken::new();
+
+    let started = admit_agent_turn(&repo.hub, &mut running, member, &cancel).unwrap();
+    assert!(started.is_none());
+
+    running.clear();
+    let started = admit_agent_turn(&repo.hub, &mut running, member, &cancel).unwrap();
+    assert!(started.is_some());
+}
+
+#[tokio::test]
+async fn worktree_room_belongs_to_the_project() {
+    let repo = Repo::new();
+    let folder = repo.path();
+    let project_room = repo
+        .hub
+        .create_labels_room(folder.to_str().unwrap(), &repo.team())
+        .unwrap();
+
+    let (room, _) = created(&repo).await;
+
+    // Saved permission rules and skill script trust are keyed on the project.
+    assert_eq!(room.project_id, project_room.project_id);
+}
+
+#[tokio::test]
+async fn handoff_stays_in_the_worktree() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    let master = repo.member(&room.code);
+    let (next, _) = repo.hub.add_test_member(&room.code, "codex").unwrap();
+
+    repo.hub.set_master(&room.code, next).unwrap();
+    repo.hub.remove_member(master).unwrap();
+
+    let info = repo.hub.room_info(&room.code).unwrap();
+    assert_eq!(info.work_folder.as_deref(), work.to_str());
+}
+
+#[tokio::test]
+async fn deleting_never_removes_a_committed_gitignore() {
+    let repo = Repo::new();
+    write(&repo.path(), ".strix/.gitignore", "files/\n");
+    repo.git(&["add", "-f", ".strix/.gitignore"]);
+    repo.git(&["commit", "-qm", "own ignore file"]);
+    let (used, used_work) = created(&repo).await;
+    write(&used_work, "new.txt", "untracked");
+    let (untouched, untouched_work) = created(&repo).await;
+
+    repo.hub.delete_room(&used.code).await.unwrap();
+    repo.hub.delete_room(&untouched.code).await.unwrap();
+
+    assert!(used_work.join(".strix/.gitignore").exists());
+    assert!(!untouched_work.exists());
+}
+
+#[tokio::test]
+async fn a_kept_worktree_keeps_the_gitignore_the_hub_wrote() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.hub
+        .upload_user_file(&room.code, "note.txt", None, b"note")
+        .unwrap();
+    write(&work, "new.txt", "untracked");
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_kept(&repo, &room, &work);
+    assert!(work.join(".strix/.gitignore").exists());
 }

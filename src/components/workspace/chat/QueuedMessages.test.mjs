@@ -53,3 +53,31 @@ test("offers Send now only where the Hub does, and shows a run in progress", asy
   assert.deepEqual(sent, [9]);
   await act(async () => root.unmount());
 });
+
+test("offers a worktree only for a wait on another room, and sends nothing", async () => {
+  const request = { member_id: 1, label: "Claude", reason: "busy", preview: "fix it", send_now: false, answering: false };
+  const groups = new Map([
+    [9, [{ ...request, message_id: 9, blocked_room: "Checkout" }]],
+    [10, [{ ...request, message_id: 10, blocked_room: null }]],
+    [11, [{ ...request, message_id: 11, reason: "quota", blocked_room: "Checkout" }]],
+  ]);
+  const sent = [];
+  let opened = 0;
+  const root = createRoot(document.getElementById("root"));
+  const render = (onOpenWorktree) => act(async () => root.render(createElement(QueuedMessages, {
+    groups, messages: new Map(), files: [], onOpenFile: () => {}, onOpenPath: () => {},
+    onSendNow: async (asked) => { sent.push(asked.message_id); }, onOpenWorktree,
+  })));
+  const offers = () => [...document.querySelectorAll("button")]
+    .filter((b) => b.textContent === "Open a room in a new worktree");
+
+  await render(() => { opened += 1; });
+  assert.match(document.getElementById("root").textContent, /Another agent is editing in Checkout/);
+  assert.equal(offers().length, 1);
+  await act(async () => { offers()[0].click(); });
+  assert.deepEqual([opened, sent], [1, []]);
+
+  await render(undefined);
+  assert.equal(offers().length, 0);
+  await act(async () => root.unmount());
+});

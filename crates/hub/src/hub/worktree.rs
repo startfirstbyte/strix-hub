@@ -2,6 +2,7 @@
 //!
 //! The worktree is `<parent>/<repo>.worktrees/<code>` on the branch `strix/room-<code>`, started
 //! from the project folder's `HEAD`. A creation that fails removes only what it made itself.
+//! Deleting a room removes its worktree only when nothing in it can be lost.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,7 +12,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::agents::TurnAccess;
 
 use super::{
     Hub, NewRoomProvider, RoomInfo, labels, projects::normalize_folder, random_code,
@@ -30,6 +34,8 @@ const GIT_LOCATION_ENV: [&str; 4] = [
     "GIT_COMMON_DIR",
 ];
 const CODE_ATTEMPTS: usize = 20;
+/// What `.strix/.gitignore` holds when the Hub wrote it for an upload.
+const HUB_GITIGNORE: &str = "files/\n";
 
 /// Where a project folder sits in its repository, read before the worktree is made.
 struct Source {
@@ -98,7 +104,133 @@ struct Planned {
 
 impl Planned {
     fn branch(&self) -> String {
-        format!("strix/room-{}", self.code)
+        branch_name(&self.code)
+    }
+}
+
+fn branch_name(code: &str) -> String {
+    format!("strix/room-{code}")
+}
+
+/// What New Room needs to know about a folder.
+#[derive(Serialize)]
+pub(crate) struct FolderWorktree {
+    /// A room made from this folder can have a worktree.
+    pub(crate) available: bool,
+    /// A room whose write turn runs in the folder's working tree.
+    pub(crate) busy_room: Option<String>,
+}
+
+/// The worktree of a room that is being deleted, read before its rows are gone.
+pub(super) struct RoomWorktree {
+    root: PathBuf,
+    /// The room's work folder: `root`, or the project's subfolder in it.
+    folder: PathBuf,
+    branch: String,
+    start: String,
+    /// The room has a message, so it may have been worked in.
+    used: bool,
+}
+
+impl RoomWorktree {
+    pub(super) fn of_room(conn: &Connection, room: i64) -> Result<Option<Self>> {
+        Ok(conn
+            .query_row(
+                "SELECT worktree, folder, code, worktree_start,
+                        EXISTS(SELECT 1 FROM messages WHERE room_id = ?1 AND kind <> 'event')
+                 FROM rooms
+                 WHERE id = ?1 AND worktree IS NOT NULL AND folder IS NOT NULL
+                   AND worktree_start IS NOT NULL",
+                [room],
+                |r| {
+                    Ok(Self {
+                        root: PathBuf::from(r.get::<_, String>(0)?),
+                        folder: PathBuf::from(r.get::<_, String>(1)?),
+                        branch: branch_name(&r.get::<_, String>(2)?),
+                        start: r.get(3)?,
+                        used: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Remove the worktree and branch if nothing in them can be lost. `Ok(false)` keeps them.
+    async fn remove_if_untouched(&self) -> Result<bool> {
+        let git = crate::git::find_program("git").context("Git is not installed")?;
+        let ask = |args: &'static [&'static str]| run_git(&git, &self.root, args, GIT_LIMIT);
+        let head = ask(&["symbolic-ref", "--quiet", "HEAD"]).await?;
+        let at = ask(&["rev-parse", "HEAD"]).await?;
+        if head.trim() != format!("refs/heads/{}", self.branch) || at.trim() != self.start {
+            return Ok(false);
+        }
+        // Git's status hides these two kinds of edit, and `worktree remove` deletes them.
+        let files = ask(&["ls-files", "-v"]).await?;
+        if files
+            .lines()
+            .any(|line| line.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase()))
+        {
+            return Ok(false);
+        }
+        let common = ask(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let ignore = self.take_hub_gitignore(&git).await?;
+        let status = ask(&[
+            "-c",
+            "status.showUntrackedFiles=all",
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=all",
+        ])
+        .await;
+        if !status.as_ref().is_ok_and(|status| status.trim().is_empty()) {
+            // The worktree stays, so it stays as it was.
+            if let Some(path) = ignore {
+                std::fs::write(&path, HUB_GITIGNORE)
+                    .with_context(|| format!("Could not restore {}", path.display()))?;
+            }
+            status?;
+            return Ok(false);
+        }
+
+        // From outside the worktree: Windows does not delete a folder that is in use.
+        let git_dir = format!("--git-dir={}", common.trim());
+        let outside = self
+            .root
+            .parent()
+            .context("The worktree has no parent folder")?;
+        let remove = [
+            git_dir.as_str(),
+            "-c",
+            "status.showUntrackedFiles=all",
+            "worktree",
+            "remove",
+            text(&self.root)?,
+        ];
+        run_git(&git, outside, &remove, GIT_LIMIT).await?;
+        let branch = format!("refs/heads/{}", self.branch);
+        let delete = [git_dir.as_str(), "update-ref", "-d", &branch, &self.start];
+        run_git(&git, outside, &delete, GIT_LIMIT).await?;
+        Ok(true)
+    }
+
+    /// Remove the `.strix/.gitignore` that the Hub wrote for an upload, so that it does not
+    /// count as a change. A committed file of the same text is the project's own.
+    async fn take_hub_gitignore(&self, git: &Path) -> Result<Option<PathBuf>> {
+        let path = self.folder.join(".strix").join(".gitignore");
+        if !std::fs::read_to_string(&path).is_ok_and(|text| text == HUB_GITIGNORE) {
+            return Ok(None);
+        }
+        let tracked = ["ls-files", "--error-unmatch", ".strix/.gitignore"];
+        if run_git(git, &self.folder, &tracked, GIT_LIMIT)
+            .await
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        std::fs::remove_file(&path)
+            .with_context(|| format!("Could not remove {}", path.display()))?;
+        Ok(Some(path))
     }
 }
 
@@ -138,6 +270,81 @@ fn text(path: &Path) -> Result<&str> {
 }
 
 impl Hub {
+    /// After a room's rows are deleted and its turns have exited, remove its worktree if nothing
+    /// in it can be lost. Failures are logged: the room is already gone.
+    pub(super) async fn remove_unused_worktree(self: &Arc<Self>, worktree: RoomWorktree) {
+        let path = worktree.root.display().to_string();
+        match self.try_remove_worktree(worktree).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(target: super::LOG_TARGET, %path, "Kept the worktree of a deleted room");
+            }
+            Err(error) => {
+                tracing::warn!(target: super::LOG_TARGET, %path, %error, "Could not remove the worktree");
+            }
+        }
+    }
+
+    async fn try_remove_worktree(self: &Arc<Self>, worktree: RoomWorktree) -> Result<bool> {
+        if worktree.used {
+            return Ok(false);
+        }
+        let root = worktree.root.clone();
+        let shared = self
+            .run_blocking(move |hub| folder_in_use(&hub.conn(), &root))
+            .await?;
+        if shared {
+            return Ok(false);
+        }
+        worktree.remove_if_untouched().await
+    }
+
+    pub(crate) async fn folder_worktree(self: &Arc<Self>, folder: &str) -> Result<FolderWorktree> {
+        let folder = normalize_folder(folder).to_string();
+        if folder.is_empty() {
+            return Ok(FolderWorktree {
+                available: false,
+                busy_room: None,
+            });
+        }
+        let available = Source::read(Path::new(&folder)).await.is_ok();
+        let busy_room = self
+            .run_blocking(move |hub| hub.room_writing_in(Path::new(&folder)))
+            .await?;
+        Ok(FolderWorktree {
+            available,
+            busy_room,
+        })
+    }
+
+    fn room_writing_in(&self, folder: &Path) -> Result<Option<String>> {
+        let Some(tree) = crate::git::working_tree(folder) else {
+            return Ok(None);
+        };
+        let writers: Vec<i64> = crate::lock_or_recover(&self.active_turns, "active_turns")
+            .iter()
+            .filter(|(_, turn)| turn.access.is_some_and(TurnAccess::can_write))
+            .map(|(&member, _)| member)
+            .collect();
+        let conn = self.conn();
+        for member in writers {
+            let found: Option<(Option<String>, String)> = conn
+                .query_row(
+                    "SELECT m.folder, r.name FROM members m JOIN rooms r ON r.id = m.room_id
+                     WHERE m.id = ?1",
+                    [member],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((Some(folder), room)) = found
+                && crate::git::working_tree(Path::new(&folder)).as_ref() == Some(&tree)
+            {
+                return Ok(Some(room));
+            }
+        }
+        Ok(None)
+    }
+
     /// Create a room with a new worktree of the project in `folder`. The caller keeps this future
     /// alive to its end, or a half-made worktree stays behind.
     pub(crate) async fn create_worktree_room(
@@ -275,6 +482,23 @@ impl Hub {
         })
         .await
     }
+}
+
+/// Whether a project or another room works at or under `root`.
+fn folder_in_use(conn: &Connection, root: &Path) -> Result<bool> {
+    let folders: Vec<String> = conn
+        .prepare(
+            "SELECT folder FROM projects WHERE folder IS NOT NULL
+             UNION SELECT folder FROM rooms WHERE folder IS NOT NULL",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // A link or another spelling can reach into the worktree.
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = resolved(root);
+    Ok(folders
+        .iter()
+        .any(|folder| resolved(Path::new(folder)).starts_with(&root)))
 }
 
 /// Remove the worktree and branch that a failed creation made. Failures are logged: the reason

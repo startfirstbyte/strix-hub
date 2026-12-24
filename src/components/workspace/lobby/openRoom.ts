@@ -9,6 +9,7 @@ export interface PendingRoom {
   folder: string;
   /** The team the room was created with, as JSON. */
   team: string;
+  worktree: boolean;
   /** Attachment IDs by the local ID of the file. */
   uploaded: Map<string, number>;
   /** `unconfirmed`: the grant was requested and failed, but the Hub may still have applied it. */
@@ -80,25 +81,28 @@ export async function openRoom(
   request: {
     folder: string;
     team: NewRoomProvider[];
+    /** Give the room a Git worktree of its own. */
+    worktree: boolean;
     mode: RoomPermissionMode;
     task: string;
     files: PendingFile[];
   },
 ): Promise<{ room: RoomInfo } | { failure: OpenFailure }> {
-  const { folder, team, mode, files } = request;
+  const { folder, team, mode, files, worktree } = request;
   const teamKey = JSON.stringify(team);
 
-  if (pending.current && (pending.current.folder !== folder || pending.current.team !== teamKey)) {
-    const failure = await discardRoom(pending.current);
+  const kept = pending.current;
+  if (kept && (kept.folder !== folder || kept.team !== teamKey || kept.worktree !== worktree)) {
+    const failure = await discardRoom(kept);
     if (failure) return { failure };
     pending.current = null;
   }
 
   if (!pending.current) {
     try {
-      const created = await hub.createLabelsRoom(folder, team);
+      const created = await hub.createLabelsRoom(folder, team, worktree);
       rememberFolder(folder);
-      pending.current = { room: created, folder, team: teamKey, uploaded: new Map(), access: "auto" };
+      pending.current = { room: created, folder, team: teamKey, worktree, uploaded: new Map(), access: "auto" };
     } catch (e) {
       return { failure: { kind: "other", title: "The room could not be created", detail: String(e) } };
     }

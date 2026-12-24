@@ -610,3 +610,68 @@ test("recent folders with the same name show what tells them apart", async (t) =
   const paths = Array.from(document.querySelectorAll('[role="dialog"] .prov-line-sub'), (node) => node.textContent);
   assert.deepEqual(paths, ["/work/client-a/web", "/work/client-b/web"]);
 });
+
+const worktreeSwitch = () => document.querySelector('[aria-label="New worktree"]');
+
+test("New worktree is offered for a Git folder, off by default", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "tree" }));
+  await mountLobby(t, client);
+
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
+  assert.match(text(), /Starts from the last commit/);
+  await click(worktreeSwitch());
+  await click(openButton());
+
+  assert.equal(created.mock.calls[0].arguments[2], true);
+});
+
+test("a folder that cannot have a worktree shows no switch", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "folderWorktree", async () => ({ available: false }));
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "plain" }));
+  await mountLobby(t, client);
+
+  assert.equal(worktreeSwitch(), null);
+  await click(openButton());
+  assert.equal(created.mock.calls[0].arguments[2], false);
+});
+
+test("turning the switch on or off before a retry replaces the room", async (t) => {
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+  const { calls } = await failFirstSend(t);
+
+  await chooseMode("Auto");
+  await click(worktreeSwitch());
+  await click(openButton());
+
+  assert.deepEqual(calls.slice(0, 2), ["deleteRoom room1", "createLabelsRoom /work/shop"]);
+});
+
+test("choosing another folder turns the switch off again", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+  await mountLobby(t, client);
+
+  await click(worktreeSwitch());
+  await chooseFolder("/work/api");
+
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
+});
+
+test("a folder another room is editing gets a hint, and the switch stays off", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true, busy_room: "Checkout" }));
+  await mountLobby(t, client);
+
+  assert.match(text(), /An agent is editing this folder in Checkout/);
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
+  await click(worktreeSwitch());
+  assert.doesNotMatch(text(), /An agent is editing this folder/);
+});

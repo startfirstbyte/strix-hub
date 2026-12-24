@@ -95,6 +95,8 @@ pub struct Hub {
     pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
     /// Agents whose queued-turn notice is already in the room, so it posts once per wait.
     pub(crate) queued_notice: Mutex<std::collections::HashSet<i64>>,
+    /// The other room that blocked each member at its last admission attempt.
+    pub(crate) blocked_by: Mutex<HashMap<i64, i64>>,
     /// Unix second until which a failed agent is not retried, for the queued strip.
     pub(crate) retry_until: Mutex<HashMap<i64, i64>>,
     /// The most recent user resumption (resume, restart) of each agent: first start turn
@@ -168,6 +170,7 @@ struct PurgedRoom {
     uploads: crate::files::RoomUploads,
     /// One-time Antigravity rules that Strix added to the CLI settings for this room.
     agy_rules: Vec<String>,
+    worktree: Option<worktree::RoomWorktree>,
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +371,7 @@ impl Hub {
             answer_queue: Mutex::new(Vec::new()),
             wake_now: Mutex::new(Default::default()),
             queued_notice: Mutex::new(Default::default()),
+            blocked_by: Mutex::default(),
             retry_until: Mutex::new(HashMap::new()),
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waits: Default::default(),
