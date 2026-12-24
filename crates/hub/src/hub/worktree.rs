@@ -246,20 +246,7 @@ impl Hub {
     /// in it can be lost. Failures are logged: the room is already gone.
     pub(super) async fn remove_unused_worktree(self: &Arc<Self>, worktree: RoomWorktree) {
         let path = worktree.root.display().to_string();
-        if worktree.used {
-            tracing::info!(target: super::LOG_TARGET, %path, "Kept the worktree of a used room");
-            return;
-        }
-        let root = worktree.root.clone();
-        let shared = self
-            .run_blocking(move |hub| folder_in_use(&hub.conn(), &root))
-            .await;
-        let outcome = match shared {
-            Ok(true) => Ok(false),
-            Ok(false) => worktree.remove_if_untouched().await,
-            Err(error) => Err(error),
-        };
-        match outcome {
+        match self.try_remove_worktree(worktree).await {
             Ok(true) => {}
             Ok(false) => {
                 tracing::info!(target: super::LOG_TARGET, %path, "Kept the worktree of a deleted room");
@@ -268,6 +255,20 @@ impl Hub {
                 tracing::warn!(target: super::LOG_TARGET, %path, %error, "Could not remove the worktree");
             }
         }
+    }
+
+    async fn try_remove_worktree(self: &Arc<Self>, worktree: RoomWorktree) -> Result<bool> {
+        if worktree.used {
+            return Ok(false);
+        }
+        let root = worktree.root.clone();
+        let shared = self
+            .run_blocking(move |hub| folder_in_use(&hub.conn(), &root))
+            .await?;
+        if shared {
+            return Ok(false);
+        }
+        worktree.remove_if_untouched().await
     }
 
     /// Create a room with a new worktree of the project in `folder`. The caller keeps this future
