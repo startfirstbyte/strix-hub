@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { hub, type Attachment, type Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { useCanvasLink } from "../markdown/CanvasLink";
+import { thumbnailUrl } from "./thumbnail";
 import { formatBytes } from "./useAttachments";
 
 const IMAGE_CACHE = new Map<string, string>();
-// Limited by capacity rather than number of photos: an original photo can be up to 25 MB.
-const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
+// Limited by capacity rather than number of pictures: most entries are small copies, but a GIF is kept
+// as it is and can be up to 25 MB.
+const IMAGE_CACHE_CHARS = 16 * 1024 * 1024;
 let imageCacheSize = 0;
 
 /**
@@ -44,21 +46,23 @@ function AttachmentImage({ file }: { file: Attachment }) {
     }
     let alive = true;
     hub.file(file.id)
-      .then((res) => {
+      .then(async (res) => {
+        // A row that scrolled away while the file was read is not worth decoding.
         if (!alive) return;
-        if (res.data_url) {
-          // An agent can overwrite an attached file, so cache only bytes that still match its hash.
-          if (!file.sha256 || res.sha256 === file.sha256) cacheImage(key, res.data_url);
-          setSrc(res.data_url);
-        } else {
+        if (!res.data_url) {
           setFailed(true);
+          return;
         }
+        const url = await thumbnailUrl(res.data_url, file.mime);
+        // An agent can overwrite an attached file, so cache only bytes that still match its hash.
+        if (!file.sha256 || res.sha256 === file.sha256) cacheImage(key, url);
+        if (alive) setSrc(url);
       })
       .catch(() => {
         if (alive) setFailed(true);
       });
     return () => { alive = false; };
-  }, [file.id, file.sha256, key]);
+  }, [file.id, file.sha256, file.mime, key]);
 
   if (failed) {
     return (

@@ -106,6 +106,32 @@ test("attachments with equal hashes do not share a thumbnail when one file has c
   assert.equal(src(), "data:image/png;base64,file202");
 });
 
+test("a large photo is shown and kept as a small copy", async (t) => {
+  let reads = 0;
+  t.mock.method(hub, "file", async () => ({ data_url: `data:image/jpeg;base64,original${++reads}`, sha256: "photo" }));
+  globalThis.Image = class {
+    naturalWidth = 4000;
+    naturalHeight = 3000;
+    async decode() {}
+  };
+  t.after(() => { delete globalThis.Image; });
+  const createElementOf = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (tag, ...rest) => tag === "canvas"
+    ? { getContext: () => ({ drawImage() {} }), toDataURL: () => "data:image/webp;base64,small" }
+    : createElementOf(tag, ...rest));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const show = (items) => act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
+
+  await show([image({ id: 301, sha256: "photo", mime: "image/jpeg" })]);
+  assert.equal(src(), "data:image/webp;base64,small");
+
+  await show([]);
+  await show([image({ id: 301, sha256: "photo", mime: "image/jpeg" })]);
+  assert.equal(src(), "data:image/webp;base64,small");
+  assert.equal(reads, 1);
+});
+
 test("a file card for an artboard opens Canvas instead of the file viewer", async (t) => {
   const root = createRoot(document.getElementById("root"));
   t.after(() => act(async () => root.unmount()));
