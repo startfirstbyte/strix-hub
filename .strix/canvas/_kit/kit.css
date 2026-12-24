@@ -12,12 +12,12 @@
 
 /* --- Tokens: Morning Mist (light, default) --- */
 :root {
-  --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
-  --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
+  --ground: #E6EBE8; --surface: #F7F9F8; --sunk: #DFE5E1; --line: #C9D2CD; --line-strong: #72827B;
+  --ink: #1F2B28; --ink-2: #46534F; --muted: #576460;
   --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
   --warn: #7A5418; --warn-bg: #ECE5D2; --err: #93392D;
   --arch: #82522F; --coder: #4D6A2C; --rev: #5B4E86; --test: #2F5D85;
-  --claude: #82522F; --agy: #2F5D85; --codex: #08795E;
+  --claude: #82522F; --agy: #2F5D85; --codex: #066B53;
   --scrim: rgba(31, 43, 40, .35);
   --shadow: 0 12px 32px rgba(31, 43, 40, .18);
   --shadow-sm: 0 8px 24px rgba(31, 43, 40, .15);
@@ -37,7 +37,7 @@
 
 /* --- Tokens: Night Mist. Put data-theme="night" on <html> or any wrapper. --- */
 [data-theme="night"] {
-  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #383E4B; --line-strong: #6B7587;
   --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
   --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
   --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
@@ -121,14 +121,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* --- Inputs --- */
 .field {
-  font: inherit; color: var(--ink); background: var(--sunk);
-  border: 1px solid transparent; border-radius: var(--r); padding: 10px 14px; width: 100%;
+  font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: var(--r); padding: 10px 14px; width: 100%;
 }
-.field:focus { outline: none; border-color: var(--accent); }
-.field:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* The ring is a box-shadow, which forced-colors mode removes; the transparent outline is painted there. */
+.field:focus { outline: 2px solid transparent; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 textarea.field { resize: none; min-height: 44px; }
-/* Compact field used by the Connections screen (src/styles.css, last .field rule). */
-.field.sm { padding: 6px 8px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+/* Compact field, mirrors .split-page .field.sm in src/styles/skills.css. */
+.field.sm { padding: 6px 8px; border-radius: var(--r-sm); font-size: 13px; }
 /* Native select with a custom chevron: <span class="select-wrap"><select class="field">…</select><svg>…</svg></span> */
 .select-wrap { position: relative; display: inline-flex; }
 .select-wrap select { appearance: none; -webkit-appearance: none; padding-right: 44px; width: 100%; }
@@ -142,7 +142,7 @@ textarea.field { resize: none; min-height: 44px; }
   border: 0; padding: 2px; display: flex; justify-content: flex-end; cursor: pointer; flex: none;
 }
 .switch i { width: 16px; height: 16px; border-radius: 50%; background: var(--on-accent); display: block; }
-.switch[aria-checked="false"] { background: var(--line); justify-content: flex-start; }
+.switch[aria-checked="false"] { background: var(--line-strong); justify-content: flex-start; }
 .switch:disabled { opacity: .5; cursor: default; }
 
 /* --- Chips, badges, tags --- */
@@ -235,7 +235,7 @@ textarea.field { resize: none; min-height: 44px; }
 .event { text-align: center; font-size: var(--fs-sm); color: var(--muted); }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: var(--sp-2); align-items: baseline; }
 .meta b { font-weight: 600; }
-.composer-box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xl); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.composer-box { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-xl); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .composer-box textarea { border: 0; background: none; resize: none; font: inherit; color: var(--ink); min-height: 96px; outline: none; }
 
 /* --- Overlays (artboards show them in place, so they are absolute, not fixed) --- */
@@ -619,10 +619,10 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .flat-chat .chat-composer-hint { width: 100%; max-width: 880px; margin-inline: auto; }
 .composer form.chat-composer {
   display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2);
-  min-width: 0; background: var(--surface); border: 1px solid var(--line);
+  min-width: 0; background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: var(--r-lg); padding: var(--sp-2);
 }
-.composer form.chat-composer:focus-within { border-color: var(--accent); }
+.composer form.chat-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .composer .chat-composer textarea {
   display: block; width: 100%; min-width: 0; min-height: 44px;
   max-height: min(200px, 28vh); resize: none;
@@ -633,7 +633,7 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
   padding: var(--sp-2); border-radius: var(--r-xl); box-shadow: var(--shadow-sm);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
-.composer form.chat-composer-inline:focus-within { box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm); }
+.composer form.chat-composer-inline:focus-within { box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft), var(--shadow-sm); }
 .composer .chat-composer-inline textarea {
   border: 0; background: transparent; color: var(--ink); font: inherit;
   line-height: var(--sp-5); outline: none; min-height: calc(var(--sp-6) + var(--sp-1));
@@ -1016,7 +1016,7 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .field-count.is-err { color: var(--err); font-weight: 600; }
 .field-error { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--err); line-height: 1.4; }
 .field-invalid { border-color: var(--err); }
-.field-invalid:focus { border-color: var(--err); }
+.field-invalid:focus { border-color: var(--err); box-shadow: 0 0 0 1px var(--err), 0 0 0 3px color-mix(in srgb, var(--err) 20%, transparent); }
 .field-readonly { background: var(--ground); border-color: var(--line); color: var(--ink-2); cursor: default; }
 .notice-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .notice-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
@@ -1131,7 +1131,7 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 }
 .doc-row-main:hover { background: var(--sunk); }
 .doc-row-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.doc-row.is-removed .doc-row-main { color: var(--muted); opacity: .78; }
+.doc-row.is-removed .doc-row-main { color: var(--muted); }
 .doc-row.is-removed .doc-name { text-decoration: line-through; }
 .doc-icon { flex: none; color: var(--accent); display: inline-flex; align-items: center; justify-content: center; }
 .doc-row.is-removed .doc-icon { color: var(--muted); }
@@ -1191,7 +1191,7 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 
 /* --- New room setup (New room v2) --- */
 .setup-box { padding: var(--sp-3); }
-.setup-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setup-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 .setup-box textarea { min-height: 72px; padding: var(--sp-1); }
 .setup-box textarea::placeholder { color: var(--muted); opacity: 1; }
 .setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
@@ -1221,7 +1221,7 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .setup-group { display: flex; flex-direction: column; gap: var(--sp-2); }
 .setup-box.is-raised { background: var(--sunk); }
 .composer-attach { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--ink-2); cursor: pointer; }
-.setup-box .composer-attach:hover { background: var(--line); color: var(--ink); }
+.setup-box .composer-attach:hover { background: color-mix(in srgb, var(--line-strong) 40%, var(--sunk)); color: var(--ink); }
 .setup-context { padding-inline: var(--sp-1); }
 .setup-hint { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-1) var(--sp-4); color: var(--muted); font-size: var(--fs-sm); }
 .setup-hint kbd { font-family: var(--font-mono); font-size: var(--fs-xs); }

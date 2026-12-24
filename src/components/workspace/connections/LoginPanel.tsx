@@ -104,7 +104,7 @@ export default function LoginPanel({
               overflowY: "auto",
               margin: 0,
               padding: 8,
-              background: "var(--bg)",
+              background: "var(--surface)",
               borderRadius: 6,
               fontSize: 12,
               whiteSpace: "pre-wrap",

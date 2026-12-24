@@ -2,7 +2,7 @@
  * Each swatch previews the theme's --ground, --surface and --accent from src/styles/base.css.
  * Auto has no swatch: the menu splits it between the Light and Night previews.
  */
-export const LIGHT_SWATCH = ["#E6EBE8", "#EEF2EF", "#2E6A63"] as const;
+export const LIGHT_SWATCH = ["#E6EBE8", "#F7F9F8", "#2E6A63"] as const;
 export const NIGHT_SWATCH = ["#0B0D11", "#141821", "#8AB4FF"] as const;
 
 export const THEMES = [

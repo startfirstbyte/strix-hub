@@ -1,22 +1,23 @@
-/* Morning Mist and Night Mist are the same design. */
+/* Morning Mist and Night Mist are the same design.
+   --line is for decorative dividers and card edges, --line-strong marks control boundaries (at least 3:1). */
 :root {
-  --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
-  --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
+  --ground: #E6EBE8; --surface: #F7F9F8; --sunk: #DFE5E1; --line: #C9D2CD; --line-strong: #72827B;
+  --ink: #1F2B28; --ink-2: #46534F; --muted: #576460;
   --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
   --warn: #7A5418; --warn-bg: #ECE5D2; --err: #93392D;
   --arch: #82522F; --coder: #4D6A2C; --rev: #5B4E86; --test: #2F5D85;
-  --claude: #82522F; --agy: #2F5D85;
+  --claude: #82522F; --agy: #2F5D85; --codex: #066B53;
   --scrim: rgba(31, 43, 40, .35); --shadow: rgba(31, 43, 40, .18);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+    --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #383E4B; --line-strong: #6B7587;
     --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
     --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
     --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
     --arch: #F0A878; --coder: #A8DB86; --rev: #C0A9FF; --test: #7CC4FF;
-    --claude: #F0A878; --agy: #7CC4FF;
+    --claude: #F0A878; --agy: #7CC4FF; --codex: #4FD6B0;
     --scrim: rgba(0, 0, 0, .6); --shadow: rgba(0, 0, 0, .4);
     color-scheme: dark;
   }
@@ -24,12 +25,12 @@
 
 /* Chosen in the header settings menu; Auto leaves data-theme off. Keep src/lib/theme.ts in step. */
 :root[data-theme="light"] {
-  --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
-  --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
+  --ground: #E6EBE8; --surface: #F7F9F8; --sunk: #DFE5E1; --line: #C9D2CD; --line-strong: #72827B;
+  --ink: #1F2B28; --ink-2: #46534F; --muted: #576460;
   --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
   --warn: #7A5418; --warn-bg: #ECE5D2; --err: #93392D;
   --arch: #82522F; --coder: #4D6A2C; --rev: #5B4E86; --test: #2F5D85;
-  --claude: #82522F; --agy: #2F5D85;
+  --claude: #82522F; --agy: #2F5D85; --codex: #066B53;
   --scrim: rgba(31, 43, 40, .35); --shadow: rgba(31, 43, 40, .18);
   color-scheme: light;
 }
@@ -38,32 +39,32 @@
 :root[data-theme="plum"], :root[data-theme="ember"] {
   --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
   --arch: #F0A878; --coder: #A8DB86; --rev: #C0A9FF; --test: #7CC4FF;
-  --claude: #F0A878; --agy: #7CC4FF;
+  --claude: #F0A878; --agy: #7CC4FF; --codex: #4FD6B0;
   --scrim: rgba(0, 0, 0, .6); --shadow: rgba(0, 0, 0, .4);
   color-scheme: dark;
 }
 :root[data-theme="night"] {
-  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #383E4B; --line-strong: #6B7587;
   --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
   --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
 }
 :root[data-theme="graphite"] {
-  --ground: #121213; --surface: #1A1A1C; --sunk: #27272A; --line: #6E6E78;
+  --ground: #121213; --surface: #1A1A1C; --sunk: #27272A; --line: #3F3F44; --line-strong: #72727C;
   --ink: #EDEDEF; --ink-2: #CFCFD4; --muted: #A1A1AA;
   --accent: #7FCFE0; --on-accent: #121213; --accent-soft: #1F3A41;
 }
 :root[data-theme="forest"] {
-  --ground: #0B1310; --surface: #121C18; --sunk: #1C2A24; --line: #62786D;
+  --ground: #0B1310; --surface: #121C18; --sunk: #1C2A24; --line: #34433C; --line-strong: #62786D;
   --ink: #E7F0EB; --ink-2: #C5D4CC; --muted: #93A79D;
   --accent: #7FD1A0; --on-accent: #0B1310; --accent-soft: #1D3A2B;
 }
 :root[data-theme="plum"] {
-  --ground: #110D16; --surface: #19141F; --sunk: #251E2E; --line: #746A86;
+  --ground: #110D16; --surface: #19141F; --sunk: #251E2E; --line: #413A4C; --line-strong: #746A86;
   --ink: #EFEAF5; --ink-2: #D1C9DD; --muted: #A59BB5;
   --accent: #C3A6FF; --on-accent: #110D16; --accent-soft: #352A4E;
 }
 :root[data-theme="ember"] {
-  --ground: #120F0C; --surface: #1B1613; --sunk: #28211B; --line: #7A6D5F;
+  --ground: #120F0C; --surface: #1B1613; --sunk: #28211B; --line: #453C34; --line-strong: #7A6D5F;
   --ink: #F2ECE4; --ink-2: #D8CEC1; --muted: #ACA092;
   --accent: #F0B470; --on-accent: #120F0C; --accent-soft: #3D2C19;
 }
@@ -94,6 +95,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .c-claude { color: var(--claude); }
 .c-agy { color: var(--agy); }
+.c-codex { color: var(--codex); }
 .pdot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; }
 .pdot-sm { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; }
 
@@ -113,10 +115,11 @@ button { font: inherit; color: inherit; }
 }
 .pri:disabled { opacity: .5; cursor: default; }
 .field {
-  font: inherit; color: var(--ink); background: var(--sunk);
-  border: 1px solid transparent; border-radius: 8px; padding: 10px 14px; width: 100%;
+  font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px 14px; width: 100%;
 }
-.field:focus { outline: none; border-color: var(--accent); }
+/* The ring is a box-shadow, which forced-colors mode removes; the transparent outline is painted there. */
+.field:focus { outline: 2px solid transparent; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
 .dot-sm { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--surface); }
