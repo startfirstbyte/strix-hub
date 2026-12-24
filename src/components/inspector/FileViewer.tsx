@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import { hub, type Attachment } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -49,9 +49,27 @@ export default function FileViewer({ file, local, onClose }: { file?: Attachment
   const isMd = /\.(md|markdown|mdx)$/i.test(name);
   // There's a line, and we'll look at the source to see the line.
   const showSource = source || !!range;
+  const text = data?.text ?? null;
+  // The room re-renders while agents work, so a large file is parsed and split only when it changes.
   // Markdown written by the agent is in the iframe sandbox, no script running, no common origin.
-  const html = data?.text && isMd && !showSource ? marked.parse(data.text, { async: false }) as string : "";
-  const doc = `<!doctype html><meta charset="utf-8"><style>body{font:16px/1.7 system-ui,sans-serif;color:#1F2B28;margin:24px;max-width:72ch}pre,code{font-family:ui-monospace,monospace;font-size:14px}pre{background:#E6EBE8;padding:12px;border-radius:8px;overflow:auto}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #C9D2CD;padding:4px 8px}</style>${html}`;
+  const doc = useMemo(() => {
+    const html = text && isMd && !showSource ? marked.parse(text, { async: false }) as string : "";
+    return `<!doctype html><meta charset="utf-8"><style>body{font:16px/1.7 system-ui,sans-serif;color:#1F2B28;margin:24px;max-width:72ch}pre,code{font-family:ui-monospace,monospace;font-size:14px}pre{background:#E6EBE8;padding:12px;border-radius:8px;overflow:auto}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #C9D2CD;padding:4px 8px}</style>${html}`;
+  }, [text, isMd, showSource]);
+  const [first, last] = range ?? [];
+  const numberedLines = useMemo(() => {
+    if (text === null || first === undefined || last === undefined) return null;
+    return text.split("\n").map((line, i) => {
+      const n = i + 1;
+      const hit = n >= first && n <= last;
+      return (
+        // rules-check: allow ts-12-index-key lines of one file never move
+        <span key={i} ref={hit && n === first ? firstHit : undefined} className={hit ? "fv-line hit" : "fv-line"}>
+          <span className="fv-no">{n}</span>{line}{"\n"}
+        </span>
+      );
+    });
+  }, [text, first, last]);
 
   useEffect(() => { firstHit.current?.scrollIntoView({ block: "center" }); }, [data, showSource]);
 
@@ -88,19 +106,9 @@ export default function FileViewer({ file, local, onClose }: { file?: Attachment
           {data?.text != null && isMd && !showSource && (
             <iframe title={name} sandbox="" srcDoc={doc} style={{ width: "100%", height: "100%", border: 0, background: "#fff", borderRadius: 8 }} />
           )}
-          {data?.text != null && (!isMd || showSource) && (range ? (
-            <pre className="fv-lines">
-              {data.text.split("\n").map((line, i) => {
-                const n = i + 1;
-                const hit = n >= range[0] && n <= range[1];
-                return (
-                  <span key={i} ref={hit && n === range[0] ? firstHit : undefined} className={hit ? "fv-line hit" : "fv-line"}>
-                    <span className="fv-no">{n}</span>{line}{"\n"}
-                  </span>
-                );
-              })}
-            </pre>
-          ) : <pre>{data.text}</pre>)}
+          {text !== null && (!isMd || showSource) && (range
+            ? <pre className="fv-lines">{numberedLines}</pre>
+            : <pre>{text}</pre>)}
         </div>
       </div>
     </div>
