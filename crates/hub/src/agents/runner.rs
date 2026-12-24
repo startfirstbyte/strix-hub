@@ -87,4 +87,18 @@ mod tests {
         assert!(explained.contains("Sign in"));
         assert_eq!(super::explain("timeout"), "timeout");
     }
+
+    #[test]
+    fn explains_each_sign_in_wording_in_any_case() {
+        for message in [
+            "AUTHENTICATE first",
+            "OAuth expired",
+            "Run /Login",
+            "Not logged in",
+        ] {
+            let explained = super::explain(message);
+            assert!(explained.starts_with(message), "{explained}");
+            assert!(explained.contains("Sign in"), "{explained}");
+        }
+    }
 }

@@ -3471,3 +3471,46 @@ fn antigravity_always_is_refused_when_the_stored_rule_covers_risky_variants() {
     h.decide_permission(id, "always", None, None).unwrap();
     assert_eq!(status_of(&h, id), "approved_always");
 }
+
+#[test]
+fn every_permission_notice_wording_is_recognized() {
+    for body in [
+        "Claude requested permission: Bash(ls:*)",
+        "Claude xin quyền: Bash(ls:*)",
+        "Allowed once `ls`.",
+        "Always allowed `ls`.",
+        "User denied permission for `ls`.",
+        "Permission request #4 expired.",
+        "Đã cho phép một lần `ls`.",
+        "Người dùng từ chối quyền `ls`.",
+        "Yêu cầu quyền #4 đã hết hạn.",
+        "Granted permission for `ls`.",
+        "Đã cấp quyền `ls`.",
+    ] {
+        assert!(is_permission_notice(body), "{body}");
+    }
+    // An opening counts only at the start, and a retry notice needs both ends of one language.
+    for body in [
+        "Note: Allowed once `ls`.",
+        "Note: Granted permission for `ls`.",
+        "Permission for `ls` was granted.",
+        "Permission for `ls`: chạy lại bước bị chặn.",
+        "Quyền `ls`: retry the blocked step.",
+    ] {
+        assert!(!is_permission_notice(body), "{body}");
+    }
+}
+
+#[test]
+fn a_rule_keeps_unknown_apps_and_moves_gemini_cli_to_antigravity() {
+    for (app, provider) in [
+        ("claude_code", "claude_code"),
+        ("antigravity", "antigravity"),
+        ("gemini_cli", "antigravity"),
+        ("codex", "codex"),
+        ("claude", "claude"),
+        ("other", "other"),
+    ] {
+        assert_eq!(super::provider_of(app), provider, "{app}");
+    }
+}
