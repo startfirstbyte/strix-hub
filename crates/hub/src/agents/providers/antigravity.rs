@@ -160,6 +160,30 @@ pub(super) fn answer_command(
     Ok(cmd)
 }
 
+/// Deny edits of what the project folder of a worktree room holds. Each entry is named apart
+/// from `.git`: the worktree keeps its index and commits there, and agy blocks a denied path in
+/// the shell too. A new file directly in the project's root is therefore not covered.
+fn protected_denies(project: Option<&std::path::Path>) -> Result<Vec<String>> {
+    let Some(project) = project else {
+        return Ok(Vec::new());
+    };
+    let root = project
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(project);
+    let entries =
+        std::fs::read_dir(root).with_context(|| format!("Could not read {}", root.display()))?;
+    let mut denies = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name() != ".git" {
+            denies.push(format!("write_file({})", entry.path().display()));
+        }
+    }
+    denies.sort();
+    Ok(denies)
+}
+
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -175,15 +199,21 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         job.has_restricted_label_access()
             .then_some(RoomPermissionMode::Auto)
     });
+    let protected = protected_denies(job.protected_folder.as_deref())?;
     match profile {
         None => {
             cmd.args(["--mode", "accept-edits"]);
             if job.mode == "auto" {
                 cmd.arg("--dangerously-skip-permissions");
             }
+            if !protected.is_empty() {
+                let settings = json!({"permissions": {"deny": protected}});
+                cmd.args(["--settings", &settings.to_string()]);
+            }
         }
         Some(RoomPermissionMode::Auto) => {
             let mut deny = external_mcp_denies(&mcp_config_paths(&job.folder))?;
+            deny.extend(protected);
             // Writers get agy's native Auto. Other members stay read-only.
             let settings = if job.can_write {
                 cmd.args(["--mode", "auto", "--sandbox"]);
@@ -383,6 +413,53 @@ mod tests {
             .unwrap();
         let job = hub.agent_job(id).unwrap().unwrap();
         (hub, job, folder)
+    }
+
+    #[test]
+    fn a_worktree_turn_cannot_edit_the_project_folder() {
+        let (_, mut job, _folder) = session_fixture();
+        let project = tempfile::tempdir().unwrap();
+        for dir in [".git", "src"] {
+            std::fs::create_dir(project.path().join(dir)).unwrap();
+        }
+        std::fs::write(project.path().join("a.txt"), "a").unwrap();
+        job.protected_folder = Some(project.path().join("src"));
+        let engine = AgentEngine {
+            claude: None,
+            antigravity: Some(PathBuf::from("agy")),
+            codex: None,
+            claude_mcp: PathBuf::from("mcp.json"),
+            timeout: Duration::from_secs(60),
+        };
+        let denies = |job: &AgentJob| -> Vec<String> {
+            let cmd = super::build_command(job, &engine).unwrap();
+            let args: Vec<_> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy())
+                .collect();
+            let Some(at) = args.iter().position(|a| a == "--settings") else {
+                return Vec::new();
+            };
+            let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+            let rules = settings["permissions"]["deny"].as_array().cloned();
+            rules
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|rule| rule.as_str())
+                .filter(|rule| rule.starts_with("write_file(") && *rule != "write_file(*)")
+                .map(String::from)
+                .collect()
+        };
+        let rule = |name: &str| format!("write_file({})", project.path().join(name).display());
+
+        for mode in [None, Some(crate::permissions::RoomPermissionMode::Auto)] {
+            job.permission_mode = mode;
+            // `.git` stays writable, or a worktree could not commit.
+            assert_eq!(denies(&job), [rule("a.txt"), rule("src")], "{mode:?}");
+        }
+        job.protected_folder = None;
+        assert!(denies(&job).is_empty());
     }
 
     #[test]
@@ -609,6 +686,7 @@ mod tests {
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),
+            protected_folder: None,
         };
         let missing = AgentEngine {
             claude: None,

@@ -226,6 +226,7 @@ impl Hub {
             effort: row.effort,
             session: row.session,
             folder: PathBuf::from(row.folder),
+            protected_folder: row.protected_folder.map(PathBuf::from),
             mode: row.mode,
             permission_mode: row.permission_mode,
             turn_access: None,
@@ -275,6 +276,7 @@ struct JobRow {
     mode: String,
     status: String,
     permission_mode: Option<RoomPermissionMode>,
+    protected_folder: Option<String>,
 }
 
 /// Read the stored settings of a member who is still in the room.
@@ -283,8 +285,10 @@ fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<Jo
         .query_row(
             "SELECT m.id, r.id, r.code, r.master_member_id, m.session_key, m.label,
                     m.app, m.model, m.effort, m.cli_session_id,
-                    m.folder, r.mode, m.status, r.permission_mode
+                    m.folder, r.mode, m.status, r.permission_mode,
+                    CASE WHEN r.worktree IS NOT NULL THEN p.folder END
              FROM members m JOIN rooms r ON r.id = m.room_id
+             LEFT JOIN projects p ON p.id = r.project_id
              WHERE m.id = ?1",
             [member_id],
             |r| {
@@ -303,6 +307,7 @@ fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<Jo
                     mode: r.get(11)?,
                     status: r.get(12)?,
                     permission_mode: r.get(13)?,
+                    protected_folder: r.get(14)?,
                 })
             },
         )

@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-24
+
+- `POST /api/rooms` can [create a room in its own Git worktree](design/room-worktree-proposal.md) (`worktree: true`). No screen offers it yet. A test showed Antigravity edits files outside its folder without a card, so its turns in a worktree room are denied the project folder.
+
 ## 2026-12-23
 
 - Add the draft [Waiting Reply Proposal](design/waiting-reply-proposal.md) for answering a user while their agent waits for the writer lock or runs a turn. Its first step is implemented: the read-only run, its limits, and its reply (schema 50).

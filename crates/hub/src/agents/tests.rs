@@ -1666,6 +1666,7 @@ fn non_writers_cannot_edit_on_their_own() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        protected_folder: None,
     };
     // Every time I fix it, I ask the Hub.
     let a = args(&job);
@@ -1848,6 +1849,7 @@ fn prompt_test_job() -> AgentJob {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        protected_folder: None,
     }
 }
 
@@ -2564,6 +2566,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        protected_folder: None,
     };
     let claude_code_r1 = make(1, 10, true);
     let agy_code_r1 = make(2, 10, true);
