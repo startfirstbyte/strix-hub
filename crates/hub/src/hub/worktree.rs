@@ -173,7 +173,7 @@ impl RoomWorktree {
             return Ok(false);
         }
         let common = ask(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
-        self.remove_hub_gitignore()?;
+        let ignore = self.take_hub_gitignore(&git).await?;
         let status = ask(&[
             "-c",
             "status.showUntrackedFiles=all",
@@ -182,8 +182,14 @@ impl RoomWorktree {
             "--ignored",
             "--untracked-files=all",
         ])
-        .await?;
-        if !status.trim().is_empty() {
+        .await;
+        if !status.as_ref().is_ok_and(|status| status.trim().is_empty()) {
+            // The worktree stays, so it stays as it was.
+            if let Some(path) = ignore {
+                std::fs::write(&path, HUB_GITIGNORE)
+                    .with_context(|| format!("Could not restore {}", path.display()))?;
+            }
+            status?;
             return Ok(false);
         }
 
@@ -208,13 +214,23 @@ impl RoomWorktree {
         Ok(true)
     }
 
-    fn remove_hub_gitignore(&self) -> Result<()> {
+    /// Remove the `.strix/.gitignore` that the Hub wrote for an upload, so that it does not
+    /// count as a change. A committed file of the same text is the project's own.
+    async fn take_hub_gitignore(&self, git: &Path) -> Result<Option<PathBuf>> {
         let path = self.folder.join(".strix").join(".gitignore");
-        if std::fs::read_to_string(&path).is_ok_and(|text| text == HUB_GITIGNORE) {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("Could not remove {}", path.display()))?;
+        if !std::fs::read_to_string(&path).is_ok_and(|text| text == HUB_GITIGNORE) {
+            return Ok(None);
         }
-        Ok(())
+        let tracked = ["ls-files", "--error-unmatch", ".strix/.gitignore"];
+        if run_git(git, &self.folder, &tracked, GIT_LIMIT)
+            .await
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        std::fs::remove_file(&path)
+            .with_context(|| format!("Could not remove {}", path.display()))?;
+        Ok(Some(path))
     }
 }
 

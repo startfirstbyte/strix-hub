@@ -736,3 +736,35 @@ async fn handoff_stays_in_the_worktree() {
     let info = repo.hub.room_info(&room.code).unwrap();
     assert_eq!(info.work_folder.as_deref(), work.to_str());
 }
+
+#[tokio::test]
+async fn deleting_never_removes_a_committed_gitignore() {
+    let repo = Repo::new();
+    write(&repo.path(), ".strix/.gitignore", "files/\n");
+    repo.git(&["add", "-f", ".strix/.gitignore"]);
+    repo.git(&["commit", "-qm", "own ignore file"]);
+    let (used, used_work) = created(&repo).await;
+    write(&used_work, "new.txt", "untracked");
+    let (untouched, untouched_work) = created(&repo).await;
+
+    repo.hub.delete_room(&used.code).await.unwrap();
+    repo.hub.delete_room(&untouched.code).await.unwrap();
+
+    assert!(used_work.join(".strix/.gitignore").exists());
+    assert!(!untouched_work.exists());
+}
+
+#[tokio::test]
+async fn a_kept_worktree_keeps_the_gitignore_the_hub_wrote() {
+    let repo = Repo::new();
+    let (room, work) = created(&repo).await;
+    repo.hub
+        .upload_user_file(&room.code, "note.txt", None, b"note")
+        .unwrap();
+    write(&work, "new.txt", "untracked");
+
+    repo.hub.delete_room(&room.code).await.unwrap();
+
+    assert_kept(&repo, &room, &work);
+    assert!(work.join(".strix/.gitignore").exists());
+}
