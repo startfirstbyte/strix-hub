@@ -5126,3 +5126,22 @@ fn a_failed_turn_shows_when_the_hub_tries_again() {
     crate::lock_or_recover(&h.retry_until, "retry_until").insert(worker, i64::MAX);
     assert!(shown(&h, &room, 0)["wait"].is_null());
 }
+
+#[test]
+fn task_action_takes_only_its_four_exact_words() {
+    let h = hub();
+    for action in ["", "Retry", "resume", "delete"] {
+        assert_eq!(
+            h.task_action(1, action).unwrap_err().to_string(),
+            "Action must be retry, cancel, done, or review",
+            "{action}"
+        );
+    }
+    for action in ["retry", "cancel", "done"] {
+        assert_eq!(
+            h.task_action(1, action).unwrap_err().to_string(),
+            "Task #1 does not exist",
+            "{action}"
+        );
+    }
+}
