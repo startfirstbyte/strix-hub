@@ -1,6 +1,6 @@
+import type { RefObject } from "react";
 import type { Env } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
-import EnvPopover from "../../inspector/EnvPopover";
 import ProviderMenuButton, { type ProviderMenuButtonProps } from "./ProviderMenuButton";
 
 /** Dots on the branch button: red when PR is CI, yellow when running. */
@@ -12,18 +12,25 @@ function prDot(env: Env | null): string | null {
 }
 
 type RoomHeaderProps = ProviderMenuButtonProps & {
-  code: string;
-  env: { data: Env | null; reload: () => Promise<unknown> };
+  env: { data: Env | null };
+  infoButton: RefObject<HTMLButtonElement | null>;
+  infoOpen: boolean;
+  onToggleInfo: () => void;
   canvasOpen: boolean;
   onToggleCanvas: () => void;
 };
 
 /** Room controls, portaled by Room into the shared window header. */
-export default function RoomHeader({ code, env, canvasOpen, onToggleCanvas, ...providers }: RoomHeaderProps) {
-  const { info, open, setOpen } = providers;
-  const envOpen = open === "env";
+export default function RoomHeader(props: RoomHeaderProps) {
+  const { env, infoButton, infoOpen, onToggleInfo, canvasOpen, onToggleCanvas, ...providers } = props;
+  const { info } = providers;
   const dot = prDot(env.data);
   const branch = env.data?.git?.branch;
+  const infoLabel = [
+    `${infoOpen ? "Close" : "Open"} room info`,
+    branch,
+    dot === "var(--err)" && "a PR needs attention",
+  ].filter(Boolean).join(", ");
 
   return (
     <div className="room-head" data-tauri-drag-region="">
@@ -42,10 +49,8 @@ export default function RoomHeader({ code, env, canvasOpen, onToggleCanvas, ...p
       </div>
       <ProviderMenuButton {...providers} />
       <div className="head-actions">
-        <button className="btn icon-btn-sm" aria-haspopup="dialog" aria-expanded={envOpen}
-          aria-label={`Environment and changes${branch ? `: ${branch}` : ""}`}
-          title={branch ? `${branch}${dot === "var(--err)" ? ", a PR needs attention" : ""}` : "Environment and changes"}
-          onClick={() => setOpen(envOpen ? null : "env")}>
+        <button ref={infoButton} className="btn icon-btn-sm" aria-pressed={infoOpen} aria-label={infoLabel} title={infoLabel}
+          onClick={onToggleInfo}>
           {Icon.branch(16)}
           {dot && <span className="dot-sm" style={{ background: dot }} />}
         </button>
@@ -53,16 +58,6 @@ export default function RoomHeader({ code, env, canvasOpen, onToggleCanvas, ...p
           title={canvasOpen ? "Close canvas" : "Open canvas"} onClick={onToggleCanvas}>
           {Icon.canvas(16)}
         </button>
-        {envOpen && (
-          <EnvPopover
-            code={code}
-            env={env.data}
-            projectId={env.data?.project_id ?? info?.project_id ?? null}
-            onReload={async () => { await env.reload(); }}
-            onClose={() => setOpen(null)}
-            onMembers={() => setOpen("providers")}
-          />
-        )}
       </div>
     </div>
   );

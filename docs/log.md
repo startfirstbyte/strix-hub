@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-25
+
+- Room info is now [a panel between the chat and Canvas](design/decisions.md#git-branches-and-pull-requests), and both panels can be open together.
+
 ## 2026-12-24
 
 - A message queued for an agent that is out of quota now shows when the quota resets.

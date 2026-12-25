@@ -516,7 +516,7 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
     assert.equal(header.querySelector(".crumb-title").textContent, "Compact room header");
     assert.equal(rootEl.querySelector(".members-strip"), null);
     assert.equal(rootEl.querySelector(".members-grid"), null);
-    assert.ok(header.querySelector('[aria-label^="Environment and changes"]').classList.contains("icon-btn-sm"));
+    assert.ok(header.querySelector('[aria-label^="Open room info"]').classList.contains("icon-btn-sm"));
     assert.ok(header.querySelector('[aria-label="Open canvas"]').classList.contains("icon-btn-sm"));
     const trigger = () => header.querySelector(".header-providers .prov-stack");
     assert.equal(trigger().getAttribute("aria-label"), "Providers: Codex (Master), Antigravity. not added: Claude");
@@ -582,11 +582,12 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
     });
     assert.equal(header.querySelector("#providers-menu"), null);
 
-    // EnvPopover "Agents" button opens ProvidersMenuPopover.
-    await act(async () => header.querySelector('[aria-label^="Environment and changes"]').click());
-    const agentsBtn = Array.from(header.querySelectorAll(".popover button")).find((b) => b.textContent.includes("Agents"));
-    await act(async () => agentsBtn.click());
+    // The Agents row of Room info opens the provider menu and leaves the panel open.
+    await act(async () => header.querySelector('[aria-label^="Open room info"]').click());
+    const agentsRow = Array.from(rootEl.querySelectorAll(".side-panel button")).find((b) => b.title === "Open the providers menu");
+    await act(async () => agentsRow.click());
     assert.ok(header.querySelector("#providers-menu"));
+    assert.ok(rootEl.querySelector(".side-panel"));
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -633,7 +634,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
   };
   const scrimZ = zIndexOf(".scrim");
   assert.ok(scrimZ !== null);
-  for (const layer of [".backdrop", ".compact-pill", ".popover", ".prov-pop", ".lab-menu"]) {
+  for (const layer of [".backdrop", ".compact-pill", ".prov-pop", ".lab-menu"]) {
     const z = zIndexOf(layer);
     assert.ok(z !== null && z < scrimZ, `${layer} z-index (${z}) must be below .scrim (${scrimZ})`);
   }
@@ -838,7 +839,7 @@ test("popups outside a scroller scroll by themselves because the window is clipp
 
   assert.match(rules(".app"), /overflow:\s*clip/);
   for (const selector of ["html", "body"]) assert.match(rules(selector), /overscroll-behavior:\s*none/, selector);
-  for (const selector of [".popover", ".canvas-bar .menu", ".header-providers .prov-pop"]) {
+  for (const selector of [".canvas-bar .menu", ".header-providers .prov-pop"]) {
     assert.match(rules(selector), /max-height:/, selector);
     assert.match(rules(selector), /overflow-y:\s*auto/, selector);
   }

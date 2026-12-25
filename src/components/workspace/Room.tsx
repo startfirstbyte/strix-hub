@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useMemo, useRef, useState, type CSSProperties } from "react";
 import { hub, type Attachment, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { HIDDEN_CRITICAL_POLL_MS, useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
@@ -7,12 +7,14 @@ import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "../shared/Splitter";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
+import RoomInfoPanel from "../inspector/RoomInfoPanel";
 import type { CanvasRef } from "../../lib/canvasRef";
 import type { FileRef } from "../../lib/reply";
 import { OpenCanvasContext, type CanvasOpener } from "./markdown/CanvasLink";
 import RoomHeader from "./room/RoomHeader";
 import type { HeaderPopover } from "./room/headerPopover";
 import { usePermissionMode } from "./room/usePermissionMode";
+import { useSidePanels } from "./room/useSidePanels";
 import { useWorktreeOffer } from "./room/useWorktreeOffer";
 
 const EMPTY_MEMBERS: Member[] = [];
@@ -27,59 +29,20 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
   /** Opens New Room for this project folder with New worktree on. */
   onOpenWorktree?: (folder: string) => void;
 }) {
-  const [canvasState, setCanvasState] = useState<"closed" | "open" | "closing">("closed");
-  const canvasOpen = canvasState === "open";
-  const canvasMounted = canvasState !== "closed";
-  const slideOffset = useRef<number | null>(null);
-  const wasFull = useRef(false);
-  const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [headerPopover, setHeaderPopover] = useState<HeaderPopover | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
   const chatPane = useRef<HTMLElement>(null);
+  const infoButton = useRef<HTMLButtonElement>(null);
   // A new object per click, so a second click on the same mention selects it again.
   const [revealBoard, setRevealBoard] = useState<CanvasRef | null>(null);
+  const side = useSidePanels(chatPane, () => setRevealBoard(null));
+  const { open: openPanel } = side;
   const openCanvas = useCallback((ref: CanvasRef) => {
     setRevealBoard({ ...ref });
-    setCanvasState("open");
-  }, []);
-
-  useLayoutEffect(() => {
-    const first = chatPane.current?.nextElementSibling;
-    const canvas = canvasFull ? first : first?.nextElementSibling;
-    const finishClose = () => {
-      setCanvasState("closed");
-      setCanvasFull(false);
-      setRevealBoard(null);
-    };
-    const previous = slideOffset.current;
-    slideOffset.current = null;
-    const resized = wasFull.current !== canvasFull;
-    wasFull.current = canvasFull;
-    if (canvasState === "closed" || resized) return;
-    if (!first || !canvas?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      if (!canvasOpen) finishClose();
-      return;
-    }
-
-    // Keep pane widths fixed and resume interrupted slides from the visible position.
-    const distance = canvas.getBoundingClientRect().right - first.getBoundingClientRect().left;
-    const from = previous ?? (canvasOpen ? distance : 0);
-    const to = canvasOpen ? 0 : distance;
-    const frames = [from, to].map(x => ({ transform: x ? `translateX(${x}px)` : "translateX(0)" }));
-    const timing: KeyframeAnimationOptions = { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)", fill: canvasOpen ? "none" : "forwards" };
-    const slides = (canvasFull ? [canvas] : [first, canvas]).map(el => el.animate(frames, timing));
-    if (!canvasOpen) slides[0].onfinish = finishClose;
-    return () => {
-      const progress = slides[0].effect?.getComputedTiming().progress;
-      if (progress != null && progress < 1 && first.isConnected) {
-        slideOffset.current = from + (to - from) * progress;
-      }
-      slides[0].onfinish = null;
-      slides.forEach(slide => slide.cancel());
-    };
-  }, [canvasState, canvasFull, canvasOpen]);
+    openPanel("canvas");
+  }, [openPanel]);
 
   const roomKey = ["room", code, "detail"];
   const room = useHubQuery(roomKey, () => hub.room(code), 3000);
@@ -156,17 +119,27 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
     ...(files.error ? [`Could not load files: ${files.error}`] : []),
   ];
   let chatPaneStyle: CSSProperties | undefined;
-  if (canvasMounted) chatPaneStyle = canvasFull ? { display: "none" } : { flexBasis: chatWidth };
+  if (side.canvasFull) chatPaneStyle = { display: "none" };
+  else if (side.canvasVisible) chatPaneStyle = { flexBasis: chatWidth };
+  else if (side.chatCompact) chatPaneStyle = { flex: "1 1 0" };
+
+  function closeInfo() {
+    side.close("info");
+    infoButton.current?.focus();
+  }
 
   return (
     <>
       {header && createPortal(
-        <RoomHeader code={code} info={info} activeAgents={activeAgents}
+        <RoomHeader info={info} activeAgents={activeAgents}
           env={env} waitingPermissionIds={waitingPermissionIds} providerChanges={providerChanges}
           open={headerPopover} setOpen={setHeaderPopover} onOpenConnections={onOpenConnections}
-          canvasOpen={canvasOpen} onToggleCanvas={() => { setCanvasState(canvasOpen ? "closing" : "open"); }} />, header
+          infoButton={infoButton} infoOpen={side.infoOpen}
+          onToggleInfo={() => (side.infoOpen ? side.close("info") : side.open("info"))}
+          canvasOpen={side.canvasOpen}
+          onToggleCanvas={() => (side.canvasOpen ? side.close("canvas") : side.open("canvas"))} />, header
       )}
-      <section ref={chatPane} className={canvasMounted ? "room split" : "room"} aria-label="Room"
+      <section ref={chatPane} className={side.chatCompact ? "room split" : "room"} aria-label="Room"
         style={chatPaneStyle}>
         {lowMemory && (
           <div className="strip small" role="status" style={{ margin: "0 32px 8px" }}>
@@ -175,7 +148,7 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
         )}
         <OpenCanvasContext.Provider value={canvasOpener}>
           <Chat key={code} code={code} members={agents} files={files.data ?? EMPTY_FILES}
-            compact={canvasMounted} hasFolder={info ? !!info.folder : undefined}
+            compact={side.chatCompact} hasFolder={info ? !!info.folder : undefined}
             permissionMode={permissionModeProps}
             loadErrors={chatLoadErrors}
             queued={room.data?.queued ?? EMPTY_QUEUED}
@@ -185,11 +158,19 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
             onOpenFile={setFile} onOpenPath={setLocalFile} />
         </OpenCanvasContext.Provider>
       </section>
-      {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
-      {canvasMounted && (
-        <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
+      {side.canvasVisible && !side.canvasFull && <Splitter onResize={setChatWidth} />}
+      {side.infoVisible && (
+        <RoomInfoPanel code={code} env={env.data} error={env.error}
+          projectId={env.data?.project_id ?? info?.project_id ?? null}
+          onReload={async () => { await env.reload(); }}
+          onClose={closeInfo} onMembers={() => setHeaderPopover("providers")} />
+      )}
+      {side.infoVisible && side.canvasVisible && <Splitter label="Resize canvas" onResize={setChatWidth} />}
+      {side.canvasMounted && (
+        <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={side.canvasFull}
+          hidden={!side.canvasVisible} besideInfo={side.infoOpen}
           members={activeAgents} reveal={revealBoard}
-          onExpand={() => { if (canvasOpen) setCanvasFull(!canvasFull); }} onClose={() => { setCanvasState("closing"); }} />
+          onExpand={side.toggleCanvasFull} onClose={() => side.close("canvas")} />
       )}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
       {localFile && <FileViewer local={localFile} onClose={() => setLocalFile(null)} />}
