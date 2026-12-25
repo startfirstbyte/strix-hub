@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en" data-theme="night" data-start="info">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="960x600">
+<meta name="strix:group" content="Right sidebar">
+<title>Strix — Right sidebar · Smallest window</title>
+<!-- Room info and Canvas open on their own or side by side. Run the artboard and use the two header icons to see the slide.
+     data-start on <html> lists the open panels, last opened last: "info", "canvas" or "info canvas". Sample data. -->
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  /* Layout and demo behavior only. Visual values come from kit.css. */
+  .i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .mock-label { font-size: 22px; }
+</style>
+</head>
+<body class="room-preview compact-room flat-chat app-shell">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></symbol>
+  <symbol id="i-canvas" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M17 8h1M17 11h1"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 8c0 3 3 4 10 4"/></symbol>
+  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5"/></symbol>
+  <symbol id="i-xcircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="M5 3l14 7-6 2-2 6z"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5M11 10V4a1.5 1.5 0 0 1 3 0v6M14 10V5.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.9-2.6L3.4 14a1.5 1.5 0 0 1 2.4-1.8L8 14"/></symbol>
+  <symbol id="i-comment" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></symbol>
+  <symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></symbol>
+  <symbol id="i-codex" viewBox="0 0 24 24"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+</svg>
+
+<header class="app-header">
+  <button type="button" class="btn icon-btn-sm nav-toggle" id="nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="i" width="16" height="16"><use href="#i-sidebar"/></svg></button>
+  <div class="header-content">
+    <header class="room-head">
+      <div class="room-crumb"><span class="crumb-folder">api-server</span><span class="crumb-sep" aria-hidden="true">/</span><h1 class="crumb-title">Payment redesign</h1></div>
+      <div class="header-add"></div>
+      <div class="header-providers"><button type="button" class="compact-pill" aria-haspopup="dialog" aria-expanded="false">Providers <span class="provider-count">2</span><svg class="i" width="14" height="14"><use href="#i-down"/></svg></button></div>
+      <div class="head-actions">
+        <button type="button" class="btn icon-btn-sm" id="info-toggle"><svg class="i" width="16" height="16"><use href="#i-branch"/></svg><span class="dot-sm is-err"></span></button>
+        <button type="button" class="btn icon-btn-sm" id="canvas-toggle"><svg class="i" width="16" height="16"><use href="#i-canvas"/></svg></button>
+      </div>
+    </header>
+  </div>
+  <div class="window-controls">
+    <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
+    <button type="button" class="win-btn is-close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+  </div>
+</header>
+
+<div class="app-body">
+<nav class="nav chat-sidebar" id="nav" aria-label="Rooms">
+  <div class="nav-actions">
+    <button type="button" class="btn"><svg class="i" width="20" height="20"><use href="#i-plus"/></svg><span>New room</span></button>
+    <button type="button" class="btn"><svg class="i" width="20" height="20"><use href="#i-plug"/></svg><span>Connections</span></button>
+  </div>
+  <div class="nav-groups">
+    <div class="nav-group">
+      <button type="button" class="nav-project" aria-expanded="true">api-server<svg class="i" width="14" height="14"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item" aria-current="page"><span class="nav-title"><span>Payment redesign</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Add Apple Pay</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Clean up payment logs</span></span></button></div>
+    </div>
+    <div class="nav-group">
+      <button type="button" class="nav-project" aria-expanded="true">sample-app<svg class="i" width="14" height="14"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Security review</span></span></button></div>
+    </div>
+  </div>
+</nav>
+<div class="nav-divider" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+
+<main class="panel-host">
+  <section class="room" id="room" aria-label="Room">
+    <div class="chat-shell">
+      <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Messages">
+        <div class="timeline">
+          <div class="me"><div class="bubble"><div class="msg-body">Can we simplify the payment screen on mobile? Keep the order total visible while I enter my card details.</div></div><div class="meta">10:02</div></div>
+          <article class="provider-reply">
+            <div class="msg-head"><span class="prov-badge c-codex" aria-hidden="true"><svg class="i"><use href="#i-codex"/></svg></span><b class="c-codex">Codex</b></div>
+            <div class="msg-content"><div class="status-row"><span class="badge-status st-plan">Plan</span><div class="lead">I’ll find where the total disappears, then ask Claude to revise the layout.</div></div></div>
+            <div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:03</span></div>
+          </article>
+          <article class="provider-reply">
+            <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true"><svg class="i"><use href="#i-claude"/></svg></span><b class="c-claude">Claude</b></div>
+            <div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">The total now stays above the card fields.</div></div>
+              <div class="md-reply"><ul>
+                <li>New layout: <button type="button" class="file-chip" id="mention" title="Open in Canvas"><svg class="i" width="13" height="13"><use href="#i-canvas"/></svg><span class="fc-name">Checkout/Payment.html</span></button></li>
+                <li>Pull request #248 is open. One check fails, and I’m looking at it.</li>
+              </ul></div></div>
+            <div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:09</span></div>
+          </article>
+          <div class="me"><div class="bubble"><div class="msg-body">Good. Please check the error state before we ship.</div></div><div class="meta">10:12</div></div>
+          <article class="provider-reply">
+            <div class="msg-head"><span class="prov-badge c-codex" aria-hidden="true"><svg class="i"><use href="#i-codex"/></svg></span><b class="c-codex">Codex</b></div>
+            <div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">Card errors now appear below the field they belong to. Pull request #251 is open.</div></div></div>
+            <div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:18</span></div>
+          </article>
+        </div>
+      </div>
+      <div class="composer">
+        <form class="chat-composer" id="composer">
+          <label class="sr" for="msg">Message</label>
+          <textarea class="field" id="msg" rows="1" placeholder="Write a message or @mention…"></textarea>
+          <div class="row chat-composer-actions">
+            <div class="row"><button type="button" class="btn icon-btn" aria-label="Attach files"><svg class="i" width="18" height="18"><use href="#i-clip"/></svg></button><span class="muted small">Default: Codex</span></div>
+            <div class="row chat-composer-submit"><button type="button" class="pri icon-btn" aria-label="Send" disabled><svg class="i" width="20" height="20"><use href="#i-send"/></svg></button></div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <div class="splitter" id="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize chat" title="Drag to resize, double-click to reset" hidden></div>
+
+  <aside class="side-panel" id="info" aria-label="Room info" hidden>
+    <div class="side-panel-bar"><h2>Room info</h2><button type="button" class="btn icon-btn-sm" data-close aria-label="Close room info" title="Close room info (Esc)"><svg class="i" width="16" height="16"><use href="#i-x"/></svg></button></div>
+    <div class="side-panel-body" tabindex="0" role="region" aria-label="Room details">
+      <section class="side-section">
+        <div class="side-section-head"><h3>Environment</h3></div>
+        <button type="button" class="side-row" title="Open folder"><svg class="i" width="18" height="18"><use href="#i-folder"/></svg><span class="side-row-main">api-server<span class="side-row-sub">~/Projects/api-server</span></span></button>
+        <div class="side-row"><svg class="i" width="18" height="18"><use href="#i-branch"/></svg><span class="side-row-main"><span class="mono">feat/mobile-checkout</span><span class="side-row-sub">1 commit to push, 3 files changed</span></span></div>
+        <button type="button" class="side-row" title="Open on GitHub"><svg class="i" width="18" height="18"><use href="#i-link"/></svg><span class="side-row-main">acme/api-server</span></button>
+      </section>
+      <section class="side-section">
+        <div class="side-section-head"><h3>Changes</h3><button type="button" class="btn icon-btn-sm" aria-label="Refresh changes" title="Refresh git and PRs"><svg class="i" width="16" height="16"><use href="#i-refresh"/></svg></button></div>
+        <div class="seg-sm" id="filter" role="group" aria-label="Filter pull requests"><button type="button" aria-pressed="true">All in this room</button><button type="button" aria-pressed="false">Linked by agents</button></div>
+        <ul class="pr-list">
+          <li class="pr-row is-err"><svg class="i" width="18" height="18"><use href="#i-xcircle"/></svg><button type="button" class="pr-open"><span class="pr-title">Keep the order total visible while paying</span><span class="pr-meta">#248 <span class="add">+214</span> <span class="del">−37</span> <span class="err">1 check failing</span></span></button></li>
+          <li class="pr-row" data-by-hand><svg class="i" width="18" height="18"><use href="#i-pr"/></svg><button type="button" class="pr-open"><span class="pr-title">Show card errors below the field they belong to</span><span class="pr-meta">#251 <span class="add">+96</span> <span class="del">−12</span> <span class="warn">Checks running</span></span></button></li>
+        </ul>
+        <ul class="pr-list" id="merged" hidden>
+          <li class="pr-row is-merged"><svg class="i" width="18" height="18"><use href="#i-merge"/></svg><button type="button" class="pr-open"><span class="pr-title">Move the payment form into its own screen</span><span class="pr-meta">#243 <span class="add">+289</span> <span class="del">−118</span> <span>Merged</span></span></button></li>
+          <li class="pr-row is-merged"><svg class="i" width="18" height="18"><use href="#i-merge"/></svg><button type="button" class="pr-open"><span class="pr-title">Retry a payment after a lost connection</span><span class="pr-meta">#239 <span class="add">+158</span> <span class="del">−71</span> <span>Merged</span></span></button></li>
+          <li class="pr-row is-merged"><svg class="i" width="18" height="18"><use href="#i-merge"/></svg><button type="button" class="pr-open"><span class="pr-title">Remove the old checkout page</span><span class="pr-meta">#231 <span class="add">+24</span> <span class="del">−604</span> <span>Merged</span></span></button></li>
+        </ul>
+        <button type="button" class="btn side-more" id="more" aria-expanded="false" aria-controls="merged">Show 3 merged</button>
+        <div class="field-group" style="margin-top: var(--sp-3)"><label class="small" for="pr-link">Link a pull request</label><input class="field sm" id="pr-link" placeholder="Number or URL"></div>
+      </section>
+      <section class="side-section">
+        <div class="side-section-head"><h3>Agents</h3></div>
+        <button type="button" class="side-row" title="Open the providers menu"><span class="side-row-main">Models, labels and usage</span><span class="side-row-end">2 connected</span></button>
+      </section>
+      <section class="side-section">
+        <div class="side-section-head"><h3>Permissions</h3></div>
+        <p class="small muted" style="margin: 0">No saved rules</p>
+      </section>
+    </div>
+  </aside>
+  <section class="canvas" id="canvas" aria-label="Canvas" hidden>
+    <div class="canvas-bar">
+      <button type="button" class="btn icon-btn-sm" id="list-toggle" aria-label="Artboard list" title="Artboard list"><svg class="i" width="16" height="16"><use href="#i-sidebar"/></svg></button>
+      <button type="button" class="btn"><span>Checkout</span><svg class="i" width="14" height="14"><use href="#i-down"/></svg></button>
+      <span class="grow"></span>
+      <button type="button" class="btn"><svg class="i" width="14" height="14"><use href="#i-play"/></svg> Run</button>
+      <button type="button" class="btn icon-btn-sm" aria-label="Expand canvas" title="Expand canvas"><svg class="i" width="16" height="16"><use href="#i-expand"/></svg></button>
+      <button type="button" class="btn icon-btn-sm" data-close aria-label="Close canvas" title="Close canvas"><svg class="i" width="16" height="16"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="canvas-body">
+      <nav class="board-list" id="list" aria-label="Artboards"></nav>
+      <div class="canvas-area" id="area">
+        <div class="boards" id="boards"></div>
+        <div class="toolbar">
+          <button type="button" class="btn icon-btn" aria-pressed="true" aria-label="Select"><svg class="i" width="20" height="20"><use href="#i-select"/></svg></button>
+          <button type="button" class="btn icon-btn" aria-pressed="false" aria-label="Pan"><svg class="i" width="20" height="20"><use href="#i-hand"/></svg></button>
+          <button type="button" class="btn icon-btn" aria-pressed="false" aria-label="Comment"><svg class="i" width="20" height="20"><use href="#i-comment"/></svg></button>
+          <button type="button" class="btn icon-btn" id="fit" aria-label="Fit to view"><svg class="i" width="20" height="20"><use href="#i-target"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+</div>
+
+<script>
+  const get = (id) => document.getElementById(id);
+  const PANELS = { info: get("info"), canvas: get("canvas") };
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const SLIDE = { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)" };
+  // Chat 320 + divider 7 + Room info 280 + Canvas 320: the narrowest room that shows both panels.
+  const BOTH_MIN_WIDTH = 927;
+  /** Panels the user opened, last opened last. When both do not fit, only the last one shows. */
+  let opened = [];
+  let visible = [];
+
+  // Canvas content: three drawn boards, enough to judge the layout.
+  const DESKTOP = [["Cart", 1200, 800], ["Payment", 1200, 800]];
+  const MOBILE = [["PaymentMobile", 390, 800]];
+  const rect = (x, y, w, h, fill, r = 10) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="var(--${fill})"/>`;
+  const text = (x, y, value) => `<text class="mock-label" x="${x}" y="${y}">${value}</text>`;
+  function mock(name, w) {
+    const bar = rect(0, 0, w, 72, "sunk", 0) + text(24, 45, name === "Cart" ? "Cart" : "Payment");
+    if (w < 500) return bar + rect(24, 104, 342, 110, "accent-soft") + text(48, 168, "Total $128.00") + text(24, 270, "Card number") + rect(24, 288, 342, 60, "ground") + text(24, 396, "Expires") + rect(24, 414, 162, 60, "ground") + text(204, 396, "CVC") + rect(204, 414, 162, 60, "ground") + rect(24, 690, 342, 68, "accent");
+    const side = rect(800, 120, 360, 420, "sunk") + text(832, 172, "Total $128.00") + rect(832, 210, 296, 22, "line") + rect(832, 250, 220, 22, "line") + rect(832, 440, 296, 64, "accent");
+    if (name === "Cart") return bar + [120, 270, 420].map((y) => rect(40, y, 720, 124, "ground") + rect(64, y + 20, 84, 84, "accent-soft") + rect(176, y + 30, 300, 22, "line") + rect(176, y + 70, 180, 18, "line")).join("") + side;
+    return bar + text(40, 150, "Card number") + rect(40, 170, 720, 68, "ground") + text(40, 290, "Expires") + rect(40, 310, 348, 68, "ground") + text(412, 290, "CVC") + rect(412, 310, 348, 68, "ground") + side;
+  }
+  const board = ([name, w, h]) => `<div class="board-item"${name === "Payment" ? " data-selected" : ""}><div class="board-label" style="width:${w}px;font-size:${Math.max(16, Math.round(w / 45))}px"><b>${name}</b></div><svg class="board checkout" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${name} screen">${mock(name, w)}</svg></div>`;
+  const group = (title, items) => `<div class="board-group"><div class="group-title">${title} <span>${items.length}</span></div><div class="board-grid" style="grid-template-columns: repeat(${items.length}, max-content)">${items.map(board).join("")}</div></div>`;
+  const names = (title, items) => `<div class="board-list-title small muted">${title} <span>${items.length}</span></div><ul>${items.map(([name]) => `<li><button type="button" class="btn"${name === "Payment" ? ' aria-current="true"' : ""}><span>${name}</span></button></li>`).join("")}</ul>`;
+  get("boards").innerHTML = group("Desktop", DESKTOP) + group("Mobile", MOBILE);
+  get("list").innerHTML = names("Desktop", DESKTOP) + names("Mobile", MOBILE);
+  function fit() {
+    const area = get("area");
+    const layer = get("boards");
+    if (!area.clientWidth) return;
+    const h = area.clientHeight - 64;
+    const scale = Math.min(1, area.clientWidth / layer.offsetWidth, h / layer.offsetHeight);
+    layer.style.transform = `translate(${(area.clientWidth - layer.offsetWidth * scale) / 2}px, ${(h - layer.offsetHeight * scale) / 2}px) scale(${scale})`;
+  }
+  function showList(open) {
+    get("list").hidden = !open;
+    get("list-toggle").setAttribute("aria-pressed", String(open));
+  }
+  get("list-toggle").onclick = () => showList(get("list").hidden);
+  get("fit").onclick = fit;
+  new ResizeObserver(fit).observe(get("area"));
+
+  /** Put the given panels in the layout. */
+  function apply(shown) {
+    const canvasOpen = shown.includes("canvas");
+    for (const [key, el] of Object.entries(PANELS)) el.hidden = !shown.includes(key);
+    get("room").classList.toggle("split", canvasOpen);
+    get("room").classList.toggle("with-panel", !canvasOpen && shown.includes("info"));
+    get("splitter").hidden = !canvasOpen;
+  }
+  function settle() {
+    for (const el of [get("splitter"), PANELS.info, PANELS.canvas]) for (const slide of el.getAnimations()) slide.cancel();
+    Object.assign(PANELS.canvas.style, { marginRight: "", flex: "" });
+    apply(visible);
+  }
+  const bothFit = () => get("room").parentElement.clientWidth >= BOTH_MIN_WIDTH;
+  function show(next, animate = true) {
+    settle();
+    opened = next;
+    const before = visible;
+    visible = bothFit() ? opened : opened.slice(-1);
+    const entering = visible.filter((key) => !before.includes(key));
+    const leaving = before.filter((key) => !visible.includes(key));
+    if (!entering.length && !leaving.length) return;
+    for (const key of Object.keys(PANELS)) {
+      const open = visible.includes(key);
+      const what = key === "info" ? "room info" : "canvas";
+      const toggle = get(`${key}-toggle`);
+      toggle.setAttribute("aria-pressed", String(open));
+      toggle.title = `${open ? "Close" : "Open"} ${what}${key === "info" ? ": 1 check failing" : ""}`;
+      toggle.setAttribute("aria-label", toggle.title);
+    }
+    // A closing panel keeps its place until the slide ends, so no pane changes width while it moves.
+    apply(entering.length ? visible : before);
+    if (entering.includes("canvas")) showList(PANELS.canvas.offsetWidth >= 720);
+    if (!animate || reduced.matches) { settle(); return; }
+    const { info, canvas } = PANELS;
+    const both = !info.hidden && !canvas.hidden;
+    let moving = [info];
+    let distance = info.offsetWidth;
+    if ((entering[0] ?? leaving[0]) === "canvas") {
+      moving = both ? [get("splitter"), info, canvas] : [get("splitter"), canvas];
+      distance = canvas.offsetWidth + (both ? 0 : get("splitter").offsetWidth);
+    } else if (both) {
+      // Canvas lies over Room info and uncovers it.
+      moving = [canvas];
+      distance = -distance;
+      if (entering.length) canvas.style.flex = `0 0 ${canvas.offsetWidth - distance}px`;
+      canvas.style.marginRight = `${distance}px`;
+    }
+    const frames = [{ transform: `translateX(${distance}px)` }, { transform: "none" }];
+    if (!entering.length) frames.reverse();
+    const slides = moving.map((el) => el.animate(frames, { ...SLIDE, fill: "forwards" }));
+    slides[0].onfinish = settle;
+  }
+  // In a narrow window a click replaces or closes the panel for good; it never brings the other one back.
+  const without = (key) => bothFit() ? opened.filter((other) => other !== key) : [];
+  function open(key) { show([...without(key), key]); }
+  for (const [key, el] of Object.entries(PANELS)) {
+    const close = () => { show(without(key)); get(`${key}-toggle`).focus(); };
+    get(`${key}-toggle`).onclick = () => { if (visible.includes(key)) show(without(key)); else open(key); };
+    el.querySelector("[data-close]").onclick = close;
+    if (key === "info") el.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+  }
+  get("mention").onclick = () => open("canvas");
+  // A narrower window hides the panel opened first; it comes back when there is room again.
+  addEventListener("resize", () => show(opened, false));
+
+  get("more").onclick = () => {
+    const list = get("merged");
+    list.hidden = !list.hidden;
+    get("more").setAttribute("aria-expanded", String(!list.hidden));
+    get("more").textContent = list.hidden ? "Show 3 merged" : "Hide merged";
+  };
+  get("filter").onclick = (event) => {
+    const chosen = event.target.closest("button");
+    if (!chosen) return;
+    for (const button of get("filter").children) button.setAttribute("aria-pressed", String(button === chosen));
+    document.querySelector("[data-by-hand]").hidden = chosen === get("filter").lastElementChild;
+  };
+  get("nav-toggle").onclick = () => {
+    get("nav").inert = !get("nav").inert;
+    const toggle = get("nav-toggle");
+    toggle.setAttribute("aria-expanded", String(!get("nav").inert));
+    toggle.title = get("nav").inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    setTimeout(() => show(opened, false), SLIDE.duration + 30);
+  };
+  get("composer").onsubmit = (event) => event.preventDefault();
+
+  const bar = get("splitter");
+  function resize(width) {
+    const max = bar.parentElement.clientWidth - (get("info").hidden ? 360 : 320) - bar.offsetWidth - get("info").offsetWidth;
+    get("room").style.setProperty("--chat-width", `${Math.round(Math.max(320, Math.min(max, width)))}px`);
+  }
+  bar.onpointerdown = (event) => bar.setPointerCapture(event.pointerId);
+  bar.onpointermove = (event) => { if (bar.hasPointerCapture(event.pointerId)) resize(event.clientX - get("room").getBoundingClientRect().left); };
+  bar.ondblclick = () => resize(420);
+  bar.onkeydown = (event) => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") resize(get("room").offsetWidth + (event.key === "ArrowLeft" ? -16 : 16));
+  };
+
+  show(document.documentElement.dataset.start.split(" "), false);
+  document.fonts.ready.then(() => { get("scroll").scrollTop = get("scroll").scrollHeight; });
+</script>
+</body>
+</html>

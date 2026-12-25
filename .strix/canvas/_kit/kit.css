@@ -389,6 +389,8 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .room-preview .toolbar > * { flex: none; }
 .room-preview .toolbar > form { flex: 0 1 auto; min-width: 0; }
 .room-preview .toolbar > form input { min-width: 0; }
+/* Canvas beside Room info can be 320px wide. */
+@container (max-width: 340px) { .room-preview .toolbar { padding: 4px 2px; gap: 0; } .room-preview .toolbar .canvas-ask-open { padding: 4px 6px; } }
 .room-preview .prov-head { display: flex; align-items: center; gap: 12px; min-height: 36px; flex-wrap: wrap; row-gap: 8px; }
 .room-preview .prov-name { font-weight: 600; font-size: 17px; }
 .room-preview .master-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: none; border-radius: var(--r-pill); padding: 4px 12px; font-size: 14px; color: var(--muted); cursor: pointer; white-space: nowrap; }
@@ -1270,3 +1272,43 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 /* The kit page demo leaves out .chat-sidebar, which the shared sidebar script would bind to. */
 .sbx.nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
 .sbx .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+
+/* --- Side panel (right-sidebar). Room info between the chat and Canvas when both fit, otherwise one panel at a time.
+   Mirrors src/styles/room-info.css. --- */
+.panel-host { position: relative; overflow-x: clip; }
+.side-panel { flex: 0 0 clamp(240px, 24%, 280px); min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--surface); }
+.splitter:not([hidden]) + .side-panel { border-left: 0; }
+.side-panel:has(+ .canvas:not([hidden])) { border-right: 1px solid var(--line); }
+.panel-host > .side-panel:not([hidden]) + .canvas { min-width: 320px; }
+.side-panel-bar { display: flex; flex: none; align-items: center; gap: var(--sp-1); height: 40px; padding: 0 var(--sp-1) 0 var(--sp-3); border-bottom: 1px solid var(--line); }
+.side-panel-bar h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-sm); font-weight: 600; }
+.side-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-1) var(--sp-3) var(--sp-4); font-size: 13px; }
+.side-section + .side-section { margin-top: var(--sp-2); padding-top: var(--sp-1); border-top: 1px solid var(--line); }
+.side-section-head { display: flex; align-items: center; gap: var(--sp-2); min-height: 32px; }
+.side-section-head h3 { flex: 1; margin: 0; font-size: var(--fs-sm); font-weight: 600; }
+.side-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 28px; padding: 3px 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; text-align: left; }
+.side-row > svg { flex: none; color: var(--ink-2); }
+.side-row-main { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.side-row-sub { display: block; color: var(--muted); font-size: var(--fs-xs); }
+.side-row-end { flex: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+button.side-row { cursor: pointer; }
+button.side-row:hover .side-row-main { color: var(--accent); }
+.pr-list { list-style: none; margin: 0; padding: 0; }
+.pr-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: var(--sp-3); padding: 6px 0; }
+.pr-row > svg { margin-top: 1px; color: var(--accent); }
+.pr-row.is-merged > svg { color: var(--rev); }
+.pr-row.is-err > svg { color: var(--err); }
+.pr-open { display: block; min-width: 0; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; line-height: 1.45; text-align: left; cursor: pointer; }
+.pr-open:hover .pr-title { color: var(--accent); }
+.pr-title { display: block; overflow-wrap: anywhere; }
+.pr-meta { display: flex; flex-wrap: wrap; column-gap: var(--sp-2); color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pr-meta .add { color: var(--accent); }
+.pr-meta .del { color: var(--err); }
+.pr-meta .warn { color: var(--warn); }
+.side-more { min-height: 32px; margin-left: 24px; padding: 4px 8px; font-size: 13px; }
+.side-skeleton { height: 12px; margin: 12px 0; border-radius: var(--r-pill); background: var(--sunk); }
+.room-preview .room.with-panel { flex: 1 1 0; min-width: 320px; container-type: inline-size; }
+@container (max-width: 480px) {
+  .room-preview .with-panel .timeline { padding: var(--sp-4) var(--sp-5); gap: 18px; }
+  .room-preview .with-panel .composer { padding: var(--sp-2) var(--sp-4) var(--sp-4); }
+}

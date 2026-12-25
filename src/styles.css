@@ -2,6 +2,7 @@
 @import "./styles/shell.css";
 @import "./styles/chat.css";
 @import "./styles/overlays.css";
+@import "./styles/room-info.css";
 @import "./styles/canvas.css";
 @import "./styles/lobby.css";
 @import "./styles/inspector.css";

@@ -29,11 +29,24 @@ export function useChatWidth() {
   return useState(loadWidth);
 }
 
+/** The pane that a bar resizes. Room info keeps its width, so the bar at the edge of Canvas resizes the chat too. */
+function paneOf(bar: HTMLElement) {
+  let pane = bar.previousElementSibling as HTMLElement;
+  while (pane.matches(".side-panel, .splitter")) pane = pane.previousElementSibling as HTMLElement;
+  return pane;
+}
+
 /** The existing width of the chat (the narrow window is narrowed by the flex) and the widest one leaves enough room for the canvas. */
 function measure(bar: HTMLElement, min: number, remaining: number, limit: number) {
-  const chat = bar.previousElementSibling as HTMLElement;
-  const next = bar.nextElementSibling;
-  const reserved = next ? parseFloat(getComputedStyle(next).minWidth) || remaining : remaining;
+  const chat = paneOf(bar);
+  // Room info can sit between the chat and Canvas. A pane that does not shrink keeps its width, others keep their minimum.
+  let reserved = 0;
+  for (let next = chat.nextElementSibling as HTMLElement | null; next; next = next.nextElementSibling as HTMLElement | null) {
+    if (next === bar) continue;
+    const { flexShrink, minWidth } = getComputedStyle(next);
+    reserved += flexShrink === "0" ? next.offsetWidth : parseFloat(minWidth) || 0;
+  }
+  reserved ||= remaining;
   const max = bar.parentElement!.clientWidth - bar.offsetWidth - reserved;
   return { width: chat.offsetWidth, max: Math.max(min, Math.min(limit, max)) };
 }
@@ -41,7 +54,11 @@ function measure(bar: HTMLElement, min: number, remaining: number, limit: number
 const clamp = (w: number, max: number, min: number) => Math.round(Math.max(min, Math.min(max, w)));
 
 /** It's a vertical drawer between the chat and the canvas. */
-export default function Splitter({ onResize, sidebar = false }: { onResize: (width: number) => void; sidebar?: boolean }) {
+export default function Splitter({ onResize, sidebar = false, label = sidebar ? "Resize sidebar" : "Resize chat" }: {
+  onResize: (width: number) => void;
+  sidebar?: boolean;
+  label?: string;
+}) {
   const min = sidebar ? 180 : MIN_CHAT;
   const remaining = sidebar ? 320 : MIN_CANVAS;
   const limit = sidebar ? 420 : Infinity;
@@ -56,8 +73,11 @@ export default function Splitter({ onResize, sidebar = false }: { onResize: (wid
     const el = bar.current!;
     const update = () => setShown(measure(el, min, remaining, limit));
     const ro = new ResizeObserver(update);
-    ro.observe(el.previousElementSibling!);
+    const pane = paneOf(el);
+    ro.observe(pane);
     ro.observe(el.parentElement!);
+    // Room info opens next to Canvas without changing the chat width.
+    if (!sidebar) for (let next = pane.nextElementSibling; next; next = next.nextElementSibling) ro.observe(next);
     // Opening Canvas changes the minimum workspace width even when the sidebar stays the same size.
     const observer = sidebar && el.nextElementSibling ? new MutationObserver(update) : null;
     if (observer) observer.observe(el.nextElementSibling!, { childList: true });
@@ -68,7 +88,7 @@ export default function Splitter({ onResize, sidebar = false }: { onResize: (wid
   useEffect(() => () => document.body.classList.remove("resizing"), []);
 
   return (
-    <div ref={bar} className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={sidebar ? "Resize sidebar" : "Resize chat"}
+    <div ref={bar} className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={label}
       aria-valuemin={min} aria-valuemax={shown.max} aria-valuenow={shown.width} title="Drag to resize, double-click to reset"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -86,7 +106,7 @@ export default function Splitter({ onResize, sidebar = false }: { onResize: (wid
         if (d.last === null && next === d.width) return;
         d.last = next;
         // The drawer just changes the frame, not repaints the room every time the mouse moves.
-        (e.currentTarget.previousElementSibling as HTMLElement).style.flexBasis = `${next}px`;
+        paneOf(e.currentTarget).style.flexBasis = `${next}px`;
       }}
       // Run after both the pointerup and the pointercancel.
       onLostPointerCapture={() => {

@@ -13,6 +13,8 @@ type MemberWithLabels = Member & { labels?: { name: string }[] };
 const EMPTY_ASK = { open: false, draft: { text: "" } };
 /** Below this window width the artboard list starts hidden, so it does not squeeze the canvas. */
 const LIST_OPEN_MIN_WIDTH = 1440;
+/** The widest .side-panel in styles/room-info.css. */
+const ROOM_INFO_WIDTH = 280;
 
 function useSubmission() {
   const inFlight = useRef(false);
@@ -46,6 +48,10 @@ export default function CanvasPanel(props: {
   code: string;
   version: number;
   full: boolean;
+  /** Mounted but not shown: Room info has its place in a narrow window. */
+  hidden?: boolean;
+  /** Room info is open next to the canvas. */
+  besideInfo?: boolean;
   members?: Member[];
   /** An artboard to show: each new object selects it, also when it names the board shown before. */
   reveal?: CanvasRef | null;
@@ -58,7 +64,10 @@ export default function CanvasPanel(props: {
   const [selected, setSelected] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [menu, setMenu] = useState(false);
-  const [listOpen, setListOpen] = useState(() => window.innerWidth >= LIST_OPEN_MIN_WIDTH);
+  const [startWidth] = useState(() => window.innerWidth);
+  // Null until the user shows or hides the list.
+  const [listChoice, setListChoice] = useState<boolean | null>(null);
+  const listOpen = listChoice ?? startWidth - (props.besideInfo ? ROOM_INFO_WIDTH : 0) >= LIST_OPEN_MIN_WIDTH;
   const [draft, setDraft] = useState<CommentDraft | null>(null);
   const [ask, setAsk] = useState(EMPTY_ASK);
   const [flash, setFlash] = useState<{ message: string } | null>(null);
@@ -177,10 +186,10 @@ export default function CanvasPanel(props: {
   const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
   return (
-    <section className="canvas" aria-label="Canvas">
+    <section className="canvas" aria-label="Canvas" hidden={props.hidden}>
       <div className="canvas-bar">
         <button className="btn icon-btn-sm" aria-pressed={listOpen} aria-label="Artboard list"
-          title={listOpen ? "Hide artboard list" : "Show artboard list"} onClick={() => setListOpen(!listOpen)}>
+          title={listOpen ? "Hide artboard list" : "Show artboard list"} onClick={() => setListChoice(!listOpen)}>
           {Icon.sidebar(16)}
         </button>
         <div className="canvas-pages">

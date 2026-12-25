@@ -54,6 +54,8 @@
 .toolbar > * { flex: none; }
 .toolbar > form { flex: 0 1 auto; min-width: 0; }
 .toolbar > form input { min-width: 0; }
+/* Canvas beside Room info can be 320px wide. */
+@container (max-width: 340px) { .toolbar { padding: 4px 2px; gap: 0; } .toolbar .canvas-ask-open { padding: 4px 6px; } }
 /* Narrow canvas: place the zoom cluster on the toolbar so that it doesn't intersect.
    The width is 680px and matches the ZOOM_STACK_WIDTH in useCanvasViewport.ts. */
 @container (max-width: 680px) { .zoom { bottom: 76px; } }

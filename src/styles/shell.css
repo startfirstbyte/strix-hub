@@ -16,6 +16,8 @@
 .header-content { flex: 1; min-width: 0; }
 .app-body { --divider-width: 7px; display: flex; flex: 1; min-height: 0; }
 .main:has(> .canvas) { min-width: 360px; overflow-x: clip; }
+/* Keep 320px for chat and 240px for Room info. */
+.main:has(> .side-panel) { min-width: 560px; overflow-x: clip; }
 /* Keep 320px for chat, 7px for the divider and 360px for Canvas. */
 .main:has(> .room + .splitter) { min-width: 687px; }
 .nav {

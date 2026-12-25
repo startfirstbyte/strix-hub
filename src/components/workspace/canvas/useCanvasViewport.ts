@@ -157,7 +157,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
         setFullscreen(null);
         return;
       }
-      if (fullscreenRef.current) return;
+      if (fullscreenRef.current || areaRef.current?.closest("[hidden]")) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && zoomKey(e.key)) {
