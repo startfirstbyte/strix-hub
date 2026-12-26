@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-26
+
+- The sidebar now [keeps projects and rooms in a fixed order](design/decisions.md#phòng-vai-quyền). Opening or messaging a room no longer moves them.
+
 ## 2026-12-25
 
 - Room info is now [a panel between the chat and Canvas](design/decisions.md#git-branches-and-pull-requests), and both panels can be open together.

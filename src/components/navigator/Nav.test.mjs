@@ -6,7 +6,7 @@ import { createServer } from "vite";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit, TauriEvent } from "@tauri-apps/api/event";
 
-test("sidebar preserves Hub order, renders each room once and restores expanded width", async (t) => {
+test("sidebar keeps room order when activity changes, renders each room once and restores expanded width", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   class ResizeObserver { observe() {} disconnect() {} }
   // react-dom checks input event support once, when this first test loads it, and keeps the result for the file.
@@ -27,7 +27,7 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.getElementById("root"));
   const rooms = ["Pinned room", "Older room", "New activity"].map((name, index) => ({
-    name, code: String(index), project_id: 1, project: "strix", pinned: index === 0, pending_permissions: 0
+    id: index, name, code: String(index), project_id: 1, project: "strix", pinned: index === 0, pending_permissions: 0
   }));
   let open = true;
   const actions = [];
@@ -111,7 +111,7 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.equal(document.querySelector(".nav-project").getAttribute("aria-expanded"), "false");
     await act(() => render([{ ...rooms[0], pinned: false, project_id: null, project: null }, rooms[1]]));
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
-      ["No folder", "strix1"]);
+      ["strix1", "No folder"]);
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
     await act(() => root.render(createElement(AppHeader, { open: true, previewWindow: true })));
     const preview = document.querySelector(".app-header > .window-controls:last-child");
@@ -150,6 +150,25 @@ async function loadNav(t, storage) {
 
 const sidebarRoom = (code, project_id, project, pending_permissions = 0, pinned = false) =>
   ({ code, name: code, project_id, project, folder: null, pinned, pending_permissions });
+
+test("sidebar keeps project and room order when the Hub reorders rooms by activity", async (t) => {
+  const mount = await loadNav(t, new Map());
+  const room = (id, project_id, project) => ({
+    id, code: String(id), name: `Room ${id}`, project_id, project, pinned: false, pending_permissions: 0
+  });
+  const rooms = [room(1, 3, "web"), room(2, 1, "app 10"), room(3, null, null), room(4, 2, "App 2"), room(5, 3, "web")];
+  const shown = document => ["nav-project-name", "nav-name"].map(name =>
+    Array.from(document.querySelectorAll(`.${name}`), element => element.textContent));
+  const expected = [["App 2", "app 10", "web", "No folder"], ["Room 4", "Room 2", "Room 5", "Room 1", "Room 3"]];
+  for (const ordered of [rooms, rooms.toReversed(), [rooms[2], rooms[0], rooms[4], rooms[1], rooms[3]]]) {
+    const { document, unmount } = await mount(ordered);
+    try {
+      assert.deepEqual(shown(document), expected);
+    } finally {
+      await unmount();
+    }
+  }
+});
 
 test("sidebar keeps collapsed project groups after a remount", async (t) => {
   const storage = new Map();
@@ -192,7 +211,7 @@ test("a collapsed project group shows its room count and pending permission tota
   const view = await mount([sidebarRoom("a", 1, "shop", 2), sidebarRoom("b", 1, "shop", 3),
     sidebarRoom("c", 2, "api")]);
   try {
-    const [shop, api] = view.document.querySelectorAll(".nav-project");
+    const [api, shop] = view.document.querySelectorAll(".nav-project");
     const summary = header => [header.querySelector(".nav-count")?.textContent,
       header.querySelector(".badge")?.textContent, header.getAttribute("aria-label")];
     assert.deepEqual(summary(shop), [undefined, undefined, null]);
