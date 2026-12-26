@@ -233,6 +233,10 @@ These paths describe `main` at the reviewed revision. A local checkout with `pro
 <a name="3-dữ-liệu"></a>
 ## 3. Data
 
+Migration 051 adds local MCP storage. The [MCP storage module](../../crates/hub/src/mcp_servers/store.rs) owns `mcp_servers`, `mcp_tool_policies` and `mcp_secret_garbage`. It verifies and signs definitions and sorted policies in the write transaction. The last tool list is an unsigned display cache. Changing command, arguments or environment names clears policies.
+
+Credential operations run outside the database lock. A save records a pending credential name, writes the new OS entry, then switches the reference and queues the previous entry in one transaction. Deletion queues the old entry with the row deletion. Desktop startup retries pending deletions on a blocking worker.
+
 SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database. HTTP handlers, MCP tools and `cleanup_loop` do their database work on the Tokio blocking pool through `Hub::run_blocking`, so a slow query does not hold an async worker. Every connection sets `foreign_keys = ON` and `synchronous = NORMAL`, because SQLite does not keep these settings in the file.
 
 For a fresh database, [`storage/db.rs`](../../crates/hub/src/storage/db.rs) uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and runs one ordered migration table (`MIGRATIONS`) from version 5 onward to `SCHEMA_VERSION`, wrapping each migration's SQL, any Rust hook (v10 rule revocation, v17 legacy window-member cleanup), and `PRAGMA user_version` update in a single transaction.[^storage]

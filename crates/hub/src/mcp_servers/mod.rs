@@ -1,0 +1,79 @@
+//! Local MCP storage. Call on a blocking thread because the OS may prompt for access.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Consumers arrive in #18 and #19")
+)]
+mod secrets;
+mod signature;
+mod store;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use secrets::Secrets;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Policy {
+    Allow,
+    Ask,
+    Block,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+pub(crate) struct ToolPolicy {
+    pub policy: Policy,
+    pub read_only: bool,
+    pub fingerprint: String,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+pub(crate) struct Server {
+    pub id: i64,
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env_names: Vec<String>,
+    pub shared: bool,
+    pub enabled: bool,
+    pub revision: i64,
+    pub policies: BTreeMap<String, ToolPolicy>,
+    #[serde(skip)]
+    pub tools: Option<serde_json::Value>,
+    secret_rev: String,
+    #[serde(skip)]
+    mac: Vec<u8>,
+}
+
+pub(crate) struct Draft {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub shared: bool,
+    pub env: BTreeMap<String, Option<String>>,
+}
+
+#[derive(PartialEq, Debug)]
+pub(crate) enum Trust {
+    Trusted,
+    NeedsConfirmation,
+    CredentialStoreUnavailable,
+}
+
+pub(crate) struct Launch {
+    pub server: Server,
+    pub env: BTreeMap<String, String>,
+}
+
+pub(crate) enum ListedServer {
+    Valid {
+        server: Box<Server>,
+        state: Trust,
+        digest: String,
+    },
+    Invalid {
+        id: i64,
+        name: String,
+    },
+}
