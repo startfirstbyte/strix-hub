@@ -69,6 +69,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 
 | Decision | Status |
 |---|---|
+| Local MCP definitions and tool policies share an HMAC-SHA256 signature. The desktop credential store holds the signing key and environment values. Staging a fresh entry before switching references preserves the previous settings if a save fails. | Storage implemented ([#17](https://github.com/startfirstbyte/strix-hub/issues/17)) |
 | Strix uses MCP Streamable HTTP (rmcp) for agents and a local HTTP API for the UI. See [protocol and authentication](../architecture/technical-spec.md#4-mcp-protocol-mcp). | Implemented |
 | The Hub provisions MCP configuration with a token. | Implemented (#27). The Hub provisions Antigravity. The app removed Add to Claude Code and the Commands/Connections setup snippets for Claude (#82). Issue #83 removed `strix setup` alongside self-launched sessions. |
 | CLI sign-in uses the Connections panel and the PTY flow documented below. | Implemented (#68, #69, #81, #82) |

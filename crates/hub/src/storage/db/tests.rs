@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 50);
+    assert_eq!(SCHEMA_VERSION, 51);
     for (table, column) in [
         ("rooms", "folder"),
         ("rooms", "worktree"),
@@ -2051,4 +2051,39 @@ fn reopening_an_existing_database_sets_synchronous_normal() {
         .pragma_query_value(None, "synchronous", |r| r.get(0))
         .unwrap();
     assert_eq!(sync, 1, "PRAGMA synchronous should be NORMAL (1) on reopen");
+}
+
+#[test]
+fn mcp_migration_preserves_rooms_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let conn = create_v40(&path);
+    run_migrations(&conn, 40, 50).unwrap();
+    conn.execute_batch(
+        "INSERT INTO rooms(code,name) VALUES ('abcd','Existing');
+ INSERT INTO settings(key,value) VALUES('example','original');",
+    )
+    .unwrap();
+    drop(conn);
+    let upgraded = open(&path).unwrap();
+    for db in [&upgraded, &open_in_memory().unwrap()] {
+        assert_eq!(user_version(db), 51);
+        for table in ["mcp_servers", "mcp_tool_policies", "mcp_secret_garbage"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+    let preserved: bool = upgraded
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM rooms WHERE code='abcd' AND name='Existing')
+         AND EXISTS(SELECT 1 FROM settings WHERE key='example' AND value='original')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(preserved);
 }

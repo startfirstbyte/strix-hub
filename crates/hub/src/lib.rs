@@ -15,6 +15,7 @@ mod dependencies;
 mod harness;
 pub mod hub;
 pub mod logging;
+pub(crate) mod mcp_servers;
 pub(crate) mod permissions;
 mod projects;
 mod rooms;
@@ -131,6 +132,8 @@ pub async fn serve_with_owner(
     let hub = Arc::new(Hub::new(conn));
     if let Some(key) = owner_key {
         hub.set_owner_key(&key);
+        #[cfg(not(test))]
+        hub.init_mcp_secrets();
     }
     // Agents never receive the user's token, so they cannot call `/api` with what Strix gives them.
     let agent_token = auth::new_token();
