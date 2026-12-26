@@ -32,7 +32,6 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
   });
   const [pinError, setPinError] = useState<string | null>(null);
   const groups = new Map<string, { title: string; folder: string | null; projectId: number | null; rooms: RoomInfo[] }>();
-  // A pinned room stays in its project group and moves to the top of it.
   for (const room of rooms) {
     const key = room.project_id == null ? "unfiled" : String(room.project_id);
     let group = groups.get(key);
@@ -43,7 +42,13 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
     }
     group.rooms.push(room);
   }
-  for (const group of groups.values()) group.rooms.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  // The Hub lists rooms by activity. The sidebar keeps its own fixed order, so opening or messaging a room moves nothing.
+  const sortedGroups = Array.from(groups).sort(([, a], [, b]) =>
+    Number(a.projectId == null) - Number(b.projectId == null)
+      || a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" })
+      || (a.projectId ?? 0) - (b.projectId ?? 0));
+  // A pinned room stays in its project group and moves to the top of it. The rest are newest first.
+  for (const group of groups.values()) group.rooms.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.id - a.id);
   function toggleGroup(key: string) {
     const next = new Set(collapsed);
     if (next.has(key)) next.delete(key);
@@ -89,7 +94,7 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
       {props.error && <p className="small err">Hub not reachable: {props.error}</p>}
       {pinError && <p className="small err" role="alert">Could not pin: {pinError}</p>}
       {!rooms.length && !props.error && <p className="small muted">No rooms yet.</p>}
-      <div className="nav-groups">{Array.from(groups, ([key, group]) => {
+      <div className="nav-groups">{sortedGroups.map(([key, group]) => {
         const isCollapsed = collapsed.has(key);
         // Only a collapsed header sums requests; an expanded group shows them on each room.
         const hiddenPending = isCollapsed ? group.rooms.reduce((sum, room) => sum + room.pending_permissions, 0) : 0;
