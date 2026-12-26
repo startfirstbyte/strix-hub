@@ -14,3 +14,4 @@ Use this index to distinguish recorded decisions and their implementation status
 - [Automatic Handoff Proposal](task-handoff-proposal.md) describes handing over the Master role on a usage limit and the open tasks of a removed member.
 - [Room Worktree Proposal](room-worktree-proposal.md) lets New Room create a Git worktree, so two rooms of one project can write at the same time.
 - [Waiting Reply Proposal](waiting-reply-proposal.md) sends a queued message to a separate read-only run of the agent.
+- [Local MCP Gateway Proposal](mcp-local-gateway-proposal.md) lets the Hub connect to local MCP servers and offer their tools to every provider under one policy ([#15](https://github.com/startfirstbyte/strix-hub/issues/15)).
