@@ -15,6 +15,10 @@ sources:
 
 The write policy determines which members may write files. A permission request appears as a card where the user decides whether an agent can perform an operation. An approved rule can be reused within its assigned scope, such as a project.
 
+## Local MCP storage
+
+The desktop Hub uses macOS Keychain, Windows Credential Manager or Linux Secret Service for environment values and the signing key. SQLite stores environment names and a random reference. Server settings and tool policies must pass signature verification before launch. A mismatch requires explicit confirmation. A locked or unavailable credential store prevents launch and saving. Standalone `strix serve` has no credential store. Signatures cannot detect restoration of a previously signed snapshot or protect against a process with access to the signing key.
+
 ## Write Access
 
 The Hub captures turn access at admission. The executing task grants write access when its label has `writes_code = 1` or is built-in Testing or Design. For these turns, `write_policy` grants write access while the task is running and has no `waiting_on` value. A user chat turn with no executing task has write access for the turn. Member labels prioritize task assignment. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).

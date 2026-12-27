@@ -819,6 +819,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
                  AND name NOT IN ('projects', 'labels', 'settings',
+                                  'mcp_servers', 'mcp_tool_policies', 'mcp_secret_garbage',
                                   'permission_rules', 'skill_script_trusts', 'skills', 'skill_revisions',
                                   'skill_blobs', 'skill_revision_files', 'sqlite_sequence')",
         )

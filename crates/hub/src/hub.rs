@@ -121,6 +121,7 @@ pub struct Hub {
     /// Initial information of the open Strix agent turns is running (`member_id` → `TurnStart`).
     pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
     pub(crate) full_access_grants: Mutex<HashMap<i64, FullAccessGrant>>,
+    pub(crate) mcp_secrets: std::sync::OnceLock<crate::mcp_servers::Secrets>,
     /// Hash of the desktop app's in-memory key, required to enable Full access.
     pub(crate) owner_key_hash: std::sync::OnceLock<String>,
     /// `hub_task_update` is updated in the running order (`member_id` → `task_id`).
@@ -385,6 +386,7 @@ impl Hub {
             activity: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
             full_access_grants: Mutex::new(HashMap::new()),
+            mcp_secrets: std::sync::OnceLock::new(),
             owner_key_hash: std::sync::OnceLock::new(),
             task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
