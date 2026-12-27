@@ -90,13 +90,5 @@ export function buildChatTimeline(
     ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
   ].sort(compareItems);
   const pendingPerms = perms.filter((p) => p.status === "pending");
-  const runningTaskMemberIds = new Set<number>();
-  if (hideTaskMessages) {
-    for (const p of visiblePlans) {
-      for (const t of p.tasks) {
-        if (t.state === "running") runningTaskMemberIds.add(t.member_id);
-      }
-    }
-  }
-  return { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds };
+  return { items, pendingPerms, allTaskMessages, plansByMessageId };
 }

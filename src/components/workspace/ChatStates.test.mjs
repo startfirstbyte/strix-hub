@@ -361,6 +361,8 @@ test("the clocks of a working agent and a running task read the same durations",
   assert.equal(line.querySelector(".act-time").textContent, "5s");
   await act(async () => line.click());
   assert.equal(document.querySelector(".act-recent .act-time").textContent, "1h 02m");
+  // The agent running a task keeps its own line at the bottom.
+  assert.equal(document.querySelectorAll(".act-line").length, 2);
 
   await openTask(7);
   assert.equal(taskRow(7).querySelector("li.cur .num").textContent, "5s");

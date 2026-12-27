@@ -38,11 +38,9 @@ test("groups replies under the attached plan and restores them if plan polling f
   assert.deepEqual(timeline.items.map(({ key }) => key), ["m1"]);
   assert.deepEqual(timeline.plansByMessageId.get(1), [plan]);
   assert.deepEqual(timeline.allTaskMessages.get(8), [reply]);
-  assert.deepEqual([...timeline.runningTaskMemberIds], [11]);
 
   const fallback = buildChatTimeline([prompt, reply], [], [plan], false);
   assert.deepEqual(fallback.items.map(({ key }) => key), ["m1", "m2"]);
-  assert.equal(fallback.runningTaskMemberIds.size, 0);
 });
 
 test("hides successful approvals including older events and orders simultaneous message IDs", () => {

@@ -48,15 +48,13 @@ export default function Timeline(props: TimelineProps) {
   }, []);
 
   const visiblePlans = plans ?? EMPTY_PLANS;
-  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
+  const { items, pendingPerms, allTaskMessages, plansByMessageId } = useMemo(
     () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.queued),
     [messages, perms, visiblePlans, hideTaskMessages, props.queued],
   );
-  // The open Strix agent is running a turn; the response to the turn will appear in the
-  // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
-  const working = props.members.filter(
-    (m) => m.launched && (m.activity || m.status === "working") && !runningTaskMemberIds.has(m.id),
-  );
+  // Every working agent Strix launched, including one running a task: its task row can be scrolled far
+  // out of view. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
+  const working = props.members.filter((m) => m.launched && (m.activity || m.status === "working"));
 
   const { rows, totalSize, measureRow, keepRow } = useVirtualRows(items, scroller, stickRef);
 
