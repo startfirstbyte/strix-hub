@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import AppHeader from "./components/navigator/AppHeader";
 import Nav from "./components/navigator/Nav";
 import { pruneDrafts } from "./components/workspace/chatDrafts";
@@ -11,17 +10,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 import { setUiRoute } from "./lib/uiErrors";
+import { withViewTransition } from "./lib/viewTransition";
 import { noProviderConnected } from "./lib/providers";
 import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerCatalog";
 
 export type View = { kind: "lobby"; folder?: string; worktree?: boolean } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "skills" };
-
-/** Run a view change inside the shared main-area transition (docs/design/view-transition.md). */
-function withViewTransition(change: () => void) {
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reduce || !("startViewTransition" in document)) return change();
-  document.startViewTransition(() => flushSync(change));
-}
 
 export default function App() {
   const client = useQueryClient();
