@@ -110,7 +110,7 @@ Quitting Strix stops every server process. If the Hub process is killed on macOS
 | C2 | Claude turns load only the Strix server (`--strict-mcp-config`). | [`claude.rs`](../../crates/hub/src/agents/providers/claude.rs) | yes |
 | C3 | Codex writers keep their configured servers. A restricted read-only turn fails if an external server is enabled. | [`validate_restricted_profile`](../../crates/hub/src/agents/providers/codex.rs) | yes |
 | C4 | Antigravity Auto turns deny every configured server except `strix`. | [`external_mcp_denies`](../../crates/hub/src/agents/providers/antigravity.rs) | yes |
-| C5 | Strix sets `MCP_CALL_BUDGET` (5 min approval wait, script timeout, 60 s) as the MCP tool timeout for Claude and Codex, and none for `agy`. Measured: this does not keep a silent call alive. Claude stops at 300 s, `agy` at 180 s, and an `rmcp` session with the Hub's defaults ends after 300 s without traffic. See [Measured Call Limits](#measured-call-limits). | [`permissions/mod.rs`](../../crates/hub/src/permissions/mod.rs), [`claude.rs`](../../crates/hub/src/agents/providers/claude.rs), [`codex.rs`](../../crates/hub/src/agents/providers/codex.rs), [`transport/mod.rs`](../../crates/hub/src/transport/mod.rs) | Measured on Linux with a test server. **Unverified** on the Hub's own endpoint, macOS, and Windows |
+| C5 | Strix sets `MCP_CALL_BUDGET` (5 min approval wait, script timeout, 60 s) as the MCP timeout for Claude (whole call and silent call), Codex, and `agy`, and keeps Hub sessions 60 s longer. Before 2026-12-27 silent calls were cut earlier. See [Measured Call Limits](#measured-call-limits). | [`permissions/mod.rs`](../../crates/hub/src/permissions/mod.rs), [`claude.rs`](../../crates/hub/src/agents/providers/claude.rs), [`codex.rs`](../../crates/hub/src/agents/providers/codex.rs), [`agy_config.rs`](../../crates/hub/src/agents/agy_config.rs), [`transport/mod.rs`](../../crates/hub/src/transport/mod.rs) | Measured on Linux with a test server. **Unverified** on the Hub's own endpoint, macOS, and Windows |
 | C6 | An in-turn approval pauses the Hub's turn clock. `agy` also gets `--print-timeout`, which the Hub cannot pause. With `--print-timeout 3600s`, a 600 s call finished. | [`prompt_waits.rs`](../../crates/hub/src/permissions/prompt_waits.rs), [`antigravity.rs`](../../crates/hub/src/agents/providers/antigravity.rs) | Measured for a wait that ends inside the print timeout. **Unverified** when a wait crosses it |
 | C7 | A live approval is eligible in Auto only (Claude, Codex, `AntigravityCommand`). Skill script cards are eligible in every mode. | [`begin_live_approval`](../../crates/hub/src/permissions/live.rs) | yes |
 | C8 | A provider approval accepts **Once** or **Deny**, only while its waiter is live. **Always** is for skill scripts. | [`decide_provider_action`](../../crates/hub/src/permissions/decision.rs) | yes |
@@ -140,10 +140,9 @@ Not measured:
 
 - The Hub's own endpoint, macOS, and Windows.
 - The Codex app-server path that read-only reviews use.
-- A session expiry that is longer than the call. The passing runs had it off.
 - Claude's `--permission-prompt-tool` call. It is assumed to follow the same limits as other calls.
 
-Likely effect today, not tested on the Hub: `agy` loses an approval answered after 3 minutes, and all three CLIs lose a Strix call that stays silent for more than 5 minutes. From the code, not tested: no Hub tool handler watches for a cancelled call, so a card can stay open after the CLI gave up, and approving it could still run the action.
+The table shows the settings before the fix. Strix now sets the limits in C5, and a cancelled `hub_run_command`, `hub_skill_run` or `hub_skill_script_add` call closes its card without running the action. Rechecked the same day with those values (480 s limits, session expiry 540 s): a 450 s call returned its result on all three CLIs.
 
 ## Writers of the Affected State
 
@@ -332,4 +331,4 @@ I3 does not cover approval decisions: C11 still applies to MCP cards.
 | Q8. Results and limits: label results as external data, pass images, replace other non-text content, use the limits table | Accept | User | Accepted 2026-12-26 |
 | Q9. After a restart, can Connections show and edit a server's tools before the server runs again? | Yes, save each server's last tool list | User | Accepted 2026-12-26 |
 | Q10. Offer one shared copy of a server for all projects? | Yes, Blender needs it | User | Accepted 2026-12-26 |
-| Q11. Change the timeouts before #20? See [Measured Call Limits](#measured-call-limits) | Yes, as a separate fix: keep Hub sessions longer than `MCP_CALL_BUDGET`, set Claude's idle limit and `agy`'s `timeoutSeconds` to the budget, and expire the card when its call is cancelled. The card flow itself stays | User | Waiting |
+| Q11. Change the timeouts before #20? See [Measured Call Limits](#measured-call-limits) | Yes, as a separate fix: keep Hub sessions longer than `MCP_CALL_BUDGET`, set Claude's idle limit and `agy`'s `timeoutSeconds` to the budget, and expire the card when its call is cancelled. The card flow itself stays | User | Accepted 2026-12-27 |

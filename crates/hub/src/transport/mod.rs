@@ -4,7 +4,10 @@ pub mod api;
 pub mod auth;
 pub(crate) mod mcp;
 
-use std::sync::Arc;
+#[cfg(test)]
+mod tests;
+
+use std::{sync::Arc, time::Duration};
 
 use axum::{Router, middleware};
 use rmcp::transport::streamable_http_server::{
@@ -13,6 +16,7 @@ use rmcp::transport::streamable_http_server::{
 use tokio_util::sync::CancellationToken;
 
 use crate::hub::Hub;
+use crate::permissions::MCP_CALL_BUDGET;
 
 use self::{auth::Guard, mcp::HubMcp};
 
@@ -32,7 +36,7 @@ pub fn app_with_agent_token(
     let config = StreamableHttpServerConfig::default().with_cancellation_token(ct);
     let mcp = StreamableHttpService::new(
         move || Ok(HubMcp::new(mcp_hub.clone())),
-        Arc::new(LocalSessionManager::default()),
+        Arc::new(session_manager()),
         config,
     );
     let user = Guard {
@@ -48,4 +52,12 @@ pub fn app_with_agent_token(
         .nest("/api", api::router(hub))
         .layer(middleware::from_fn_with_state(user, auth::require_token));
     Router::new().merge(mcp).merge(api)
+}
+
+/// rmcp closes a session after 300 s without traffic by default. That is shorter than a call that
+/// waits for approval and then runs a script, so keep the session open longer than the call budget.
+fn session_manager() -> LocalSessionManager {
+    let mut manager = LocalSessionManager::default();
+    manager.session_config.keep_alive = Some(MCP_CALL_BUDGET + Duration::from_secs(60));
+    manager
 }

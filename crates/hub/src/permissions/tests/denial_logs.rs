@@ -22,6 +22,10 @@ impl Capture {
         }
     }
 
+    pub(crate) fn text(&self) -> String {
+        std::fs::read_to_string(self.file.path()).unwrap()
+    }
+
     pub(crate) fn check(
         &self,
         source: &str,
