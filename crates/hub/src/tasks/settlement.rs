@@ -6,6 +6,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::dispatch::{deliver_assignment, dispatch_and_report, dispatch_and_report_for};
+use super::question;
 use super::retry::{self, FailedTask};
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target, TaskStatus};
@@ -640,6 +641,12 @@ fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settle
         failure_reason: ended.error.and_then(WaitReason::from_failure),
     };
     apply_turn_decision(tx, &ctx, &decision, settled)?;
+    // Only a turn that asked may replace the kept question: a side chat turn restores the wait too.
+    if let Some(message_id) = ended.result_msg_id
+        && (updated_this_task || matches!(decision, TaskTurnDecision::Ask { .. }))
+    {
+        question::remember(tx, ended.room_id, ended.member_id, task_id, message_id)?;
+    }
     if !matches!(decision, TaskTurnDecision::Fail { .. }) {
         retry::clear(tx, task_id)?;
     }

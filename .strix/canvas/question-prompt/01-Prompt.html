@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x900">
+<meta name="strix:group" content="Desktop">
+<title>Strix — Agent question prompt (Desktop)</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<script>
+  {
+    const p = new URLSearchParams(location.search).get("theme");
+    const q = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      if (p === "night" || (p !== "light" && q.matches)) document.documentElement.dataset.theme = "night";
+      else delete document.documentElement.dataset.theme;
+    };
+    apply();
+    q.addEventListener("change", apply);
+  }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  .room-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: var(--surface); }
+  .room-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  .room-dock { flex: none; padding: var(--sp-2) var(--sp-8) var(--sp-4); background: var(--surface); }
+  .room-dock-inner { max-width: 880px; margin: 0 auto; }
+
+  /* Task card styling using kit tokens only */
+  .tasks-box { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); }
+  .task-item { border-top: 1px solid var(--line); }
+  .task-item:first-child { border-top: 0; }
+  .task-item summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3); min-height: 44px;
+  }
+  .task-item summary::-webkit-details-marker { display: none; }
+  .task-item summary:hover { background: var(--ground); }
+  .task-chev { color: var(--muted); display: inline-flex; transform: rotate(-90deg); flex: none; }
+  .task-item[open] .task-chev { transform: none; }
+  .task-st { display: inline-flex; flex: none; color: var(--accent); }
+  .task-st-warn { color: var(--warn); }
+  .task-title { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 500; }
+  .task-status { font-size: var(--fs-xs); font-weight: 600; color: var(--warn); white-space: nowrap; }
+  .task-detail { padding: var(--sp-1) var(--sp-4) var(--sp-3) calc(var(--sp-8) + var(--sp-2)); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .task-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-5); }
+  .task-detail h2 { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); margin-bottom: var(--sp-1); }
+  .task-steps, .task-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-xs); color: var(--ink-2); }
+  .task-steps li, .task-tools li { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+  .task-tools b { font-weight: 600; color: var(--ink); width: 42px; flex: none; }
+  .task-talk-box { background: var(--ground); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-xs); }
+  .task-talk-box h2 { margin: 0 0 var(--sp-1); }
+  .task-talk-row { display: flex; gap: var(--sp-2); align-items: baseline; }
+  .task-talk-row b { width: 112px; flex: none; font-weight: 600; }
+</style>
+</head>
+<body class="compact-room flat-chat">
+<div class="app">
+<!-- strix-sidebar {"active": "Connect the Hub to stdio MCP servers", "groups": {"strix-hub": ["Connect the Hub to stdio MCP servers", "Question prompt design"]}} -->
+<header class="app-header" data-tauri-drag-region="">
+  <button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg>
+  </button>
+  <div class="header-content" data-tauri-drag-region=""></div>
+  <div class="window-controls">
+    <button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button>
+    <button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button>
+    <button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button>
+  </div>
+</header>
+<nav class="nav chat-sidebar" aria-label="Rooms">
+  <div class="nav-actions">
+    <button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button>
+    <button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button>
+  </div>
+  <div class="nav-groups">
+    <div class="nav-group">
+      <button class="nav-project" aria-expanded="true">strix-hub<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+      <div class="nav-row">
+        <button class="nav-item" title="Connect the Hub to stdio MCP servers" aria-label="Connect the Hub to stdio MCP servers, 1 waiting for your answer" aria-current="page">
+          <span class="nav-title"><span>Connect the Hub to stdio MCP servers</span><span class="badge">1</span></span>
+        </button>
+        <button class="nav-pin" aria-label="Pin room" title="Pin room" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button>
+      </div>
+      <div class="nav-row">
+        <button class="nav-item" title="Question prompt design" aria-label="Question prompt design">
+          <span class="nav-title"><span>Question prompt design</span></span>
+        </button>
+        <button class="nav-pin" aria-label="Pin room" title="Pin room" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button>
+      </div>
+    </div>
+  </div>
+</nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+
+<main class="room-main">
+  <header class="room-head grow">
+    <div class="room-crumb">
+      <span class="crumb-folder">strix-hub</span>
+      <span class="crumb-sep">/</span>
+      <h3 class="crumb-title">Connect the Hub to stdio MCP servers</h3>
+    </div>
+    <div class="header-add"></div>
+    <div class="header-providers">
+      <button type="button" class="compact-pill" aria-expanded="false">Providers <span class="provider-count">3</span> ⌄</button>
+    </div>
+    <div class="head-actions">
+      <button type="button" class="btn icon-btn-sm" aria-label="Environment" title="feat/mcp-client">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></svg>
+        <span class="dot-sm"></span>
+      </button>
+      <button type="button" class="btn icon-btn-sm" aria-label="Canvas" title="Canvas">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="room-scroll">
+    <div class="timeline">
+      <div class="me">
+        <div class="bubble">Implement #18 to connect the Hub to stdio MCP servers, then run an independent review.</div>
+        <div class="meta">08:40</div>
+      </div>
+
+      <article class="provider-reply">
+        <div class="msg-head">
+          <span class="prov-badge c-claude" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span>
+          <b class="c-claude">Claude</b><span>Master</span>
+        </div>
+        <div class="msg-content">
+          <div class="md-reply"><p>Assigned task #18 to Codex for the stdio MCP client implementation and tests. I will review the diff once Codex reports ready.</p></div>
+        </div>
+        <div class="msg-foot"><time class="msg-foot-time">08:41</time></div>
+      </article>
+
+      <div class="tasks-box" aria-label="Tasks">
+        <details class="task-item" open>
+          <summary>
+            <span class="task-st task-st-warn" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><circle cx="12" cy="16" r=".8" fill="currentColor"/></svg>
+            </span>
+            <span class="tag c-codex">Codex · Code</span>
+            <span class="task-title cut">#18: Connect the Hub to stdio MCP servers</span>
+            <span class="task-status">Waiting for you</span>
+            <span class="task-chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <div class="task-detail">
+            <div class="task-cols">
+              <div>
+                <h2>Steps</h2>
+                <ul class="task-steps">
+                  <li><span class="task-st" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Fix lifecycle and shutdown races</li>
+                  <li><span class="task-st" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Isolate refresh and preserve errors and safe logs</li>
+                  <li><span class="task-st" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Run regressions and workspace checks</li>
+                </ul>
+              </div>
+              <div>
+                <h2>Recent tools</h2>
+                <ul class="task-tools">
+                  <li><b>Edit</b><span class="mono cut">crates/hub/src/mcp_servers/client.rs</span><span class="muted">2s</span></li>
+                  <li><b>Shell</b><span class="mono cut">cargo test -p strix-hub --lib mcp_servers</span><span class="muted">18s</span></li>
+                  <li><b>Hub</b><span class="mono cut">hub_task_update (waiting · user)</span><span class="muted">1s</span></li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="task-wait">
+              <b>You need to answer.</b>
+              <button type="button" class="task-link" id="show-question-btn">Show question</button>
+            </div>
+
+            <div class="task-talk-box">
+              <h2>Messages · 2 messages</h2>
+              <div class="task-talk-row">
+                <b class="c-codex">Codex</b>
+                <span class="soft">Issue #18 is implemented locally and awaiting independent review. All nine required scenarios passed.</span>
+              </div>
+              <div class="task-talk-row">
+                <b class="c-claude">Claude</b>
+                <span class="soft">Found 1 P1, 5 P2 and 2 P3 issues. Ordinary setting values can break a server's results if redacted unconditionally.</span>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <div class="room-dock">
+    <div class="room-dock-inner">
+      <section class="qp" id="question-prompt" aria-label="Question from Codex for task #18">
+        <div class="qp-head">
+          <span class="qp-who c-codex">
+            <span class="prov-badge c-codex" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg>
+            </span>
+            Codex · Code
+          </span>
+          <span class="qp-sep" aria-hidden="true">·</span>
+          <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+          <div class="qp-head-end">
+            <button type="button" class="btn icon-btn-sm qp-close" id="qp-dismiss" aria-label="Dismiss question" title="Dismiss (Esc)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="qp-body">
+          <div class="md-reply">
+            <p>May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?</p>
+          </div>
+        </div>
+
+        <div class="qp-choices" role="radiogroup" aria-label="Choices">
+          <button type="button" class="qp-choice" role="radio" aria-checked="false" data-choice="Redact values of 8+ bytes">
+            <span class="qp-key">1</span>
+            <span class="qp-choice-text">
+              <span class="qp-choice-label">Redact values of 8+ bytes</span>
+              <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+            </span>
+            <span class="qp-rec">Recommended</span>
+          </button>
+          <button type="button" class="qp-choice" role="radio" aria-checked="false" data-choice="Keep every exact value">
+            <span class="qp-key">2</span>
+            <span class="qp-choice-text">
+              <span class="qp-choice-label">Keep every exact value</span>
+              <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="qp-foot">
+          <div class="qp-input-row">
+            <input type="text" class="qp-input" id="qp-other" placeholder="Type another answer…" aria-label="Type another answer">
+            <button type="button" class="pri qp-send" id="qp-send" disabled>Send</button>
+          </div>
+          <div class="qp-keys">
+            <span><kbd>1</kbd>–<kbd>2</kbd> pick a choice</span>
+            <span><kbd>Enter</kbd> send</span>
+            <span><kbd>Esc</kbd> dismiss</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="composer">
+        <form class="chat-composer chat-composer-inline" onsubmit="event.preventDefault()">
+          <textarea aria-label="Message" placeholder="Message Claude, or @" rows="1"></textarea>
+          <div class="row chat-composer-actions">
+            <button type="button" class="btn icon-btn chat-composer-attach" aria-label="Attach files" title="Attach files">
+              <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-width="1.75" viewBox="0 0 24 24" width="16"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <div class="row chat-composer-submit">
+              <div class="chat-composer-permission">
+                <button type="button" class="chat-composer-permission-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Permission mode: Full access" data-mode="full_access">
+                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/></svg>
+                  <span>Full access</span>
+                  <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 9 7 7 7-7"/></svg>
+                </button>
+              </div>
+              <button type="submit" class="pri icon-btn" aria-label="Send" title="Send" disabled>
+                <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" viewBox="0 0 24 24" width="15"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</main>
+</div>
+
+<script>
+  const promptEl = document.getElementById("question-prompt");
+  const choices = [...promptEl.querySelectorAll(".qp-choice")];
+  const otherInput = document.getElementById("qp-other");
+  const sendBtn = document.getElementById("qp-send");
+  const dismissBtn = document.getElementById("qp-dismiss");
+  const showBtn = document.getElementById("show-question-btn");
+  let selectedChoice = null;
+
+  function syncSend() {
+    sendBtn.disabled = !selectedChoice && !otherInput.value.trim();
+  }
+
+  function pickChoice(index) {
+    const btn = choices[index];
+    if (!btn) return;
+    selectedChoice = btn.dataset.choice;
+    choices.forEach((c, i) => c.setAttribute("aria-checked", String(i === index)));
+    otherInput.value = "";
+    syncSend();
+  }
+
+  choices.forEach((btn, i) => btn.addEventListener("click", () => pickChoice(i)));
+
+  otherInput.addEventListener("input", () => {
+    if (otherInput.value.trim()) {
+      selectedChoice = null;
+      choices.forEach(c => c.setAttribute("aria-checked", "false"));
+    }
+    syncSend();
+  });
+
+  dismissBtn.addEventListener("click", () => {
+    promptEl.hidden = true;
+    showBtn.focus();
+  });
+
+  showBtn.addEventListener("click", () => {
+    promptEl.hidden = false;
+    choices[0].focus();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (promptEl.hidden) return;
+    const inText = document.activeElement?.matches("input, textarea");
+    if (event.key === "Escape") {
+      event.preventDefault();
+      promptEl.hidden = true;
+      showBtn.focus();
+      return;
+    }
+    if (!inText && event.key >= "1" && event.key <= String(choices.length)) {
+      event.preventDefault();
+      pickChoice(Number(event.key) - 1);
+      choices[Number(event.key) - 1].focus();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !sendBtn.disabled) {
+      if (document.activeElement?.closest("#question-prompt")) {
+        event.preventDefault();
+        sendBtn.click();
+      }
+    }
+  });
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
+  toggle.onclick = () => {
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+  };
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - 327));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(256);
+});
+{
+  const scrollEl = document.querySelector(".room-scroll");
+  if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+}
+</script>
+</body>
+</html>

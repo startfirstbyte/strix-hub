@@ -5,10 +5,11 @@ import { retryTime } from "../../../lib/api/format.ts";
 export interface BlockerLinks {
   onOpenTask: (taskId: number) => void;
   onOpenApproval: (requestId: number) => void;
+  onShowQuestion: (taskId: number) => void;
 }
 
 /** What holds the task, who must act, and when Strix tries again. */
-export default function TaskBlocker({ task, assignee, onOpenTask, onOpenApproval }: BlockerLinks & {
+export default function TaskBlocker({ task, assignee, onOpenTask, onOpenApproval, onShowQuestion }: BlockerLinks & {
   task: TaskView;
   assignee: string;
 }) {
@@ -40,9 +41,21 @@ export default function TaskBlocker({ task, assignee, onOpenTask, onOpenApproval
         </div>
       );
     case "user":
+      // Without a question to answer, such as a gate decision or a turn that still runs, show the note.
+      if (!wait.ask) {
+        return (
+          <div className="small">
+            <b>You need to answer.</b> {wait.question}
+          </div>
+        );
+      }
       return (
         <div className="small">
-          <b>You need to answer.</b> {wait.question}
+          <b>You need to answer.</b>{" "}
+          <button type="button" className="task-link task-show-question" data-show-question={task.id}
+            onClick={() => onShowQuestion(task.id)}>
+            Show question
+          </button>
         </div>
       );
     case "provider":

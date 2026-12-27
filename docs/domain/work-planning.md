@@ -98,7 +98,9 @@ The task list says what holds a task that is not progressing. It only reads what
 | --- | --- |
 | Unfinished dependency | The labels of the blocking tasks. Choosing one opens that task. |
 | Pending permission request | A link to the approval card. It comes before any other reason of a running task. |
-| Question for the user or an agent | Who must answer and the question: the note of the wait, else the assignee's last message on the task. |
+| Question for an agent | Who must answer and the question: the note of the wait, else the assignee's last message on the task. |
+| Question for the user | A **Show question** link to the panel above the message box, once the assignee's turn ends. Until then, the note of the wait. The panel shows the reply that asked, else the whole note of the wait, else the assignee's last message on the task. |
+| Gate or review decision | Who must decide and the note of the wait. The task's own buttons make the decision. |
 | Usage limit | The reported reset as the retry time, or that the reset is unknown. A task that waits for an agent with a known reset shows it too. |
 | Failed turn with an automatic attempt pending | The time of the next attempt. |
 
