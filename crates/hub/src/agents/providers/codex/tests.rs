@@ -100,7 +100,10 @@ fn auto_requires_unmanaged_configuration_and_read_only_uses_only_strix_mcp() {
         "strix":{"enabled":true},
         "disabled":{"enabled":false}
     }}});
-    assert!(validate_restricted_profile(&local, &config, false).is_ok());
+    assert_eq!(
+        validate_restricted_profile(&local, &config, false).unwrap(),
+        Vec::<String>::new()
+    );
     assert!(
         validate_restricted_profile(
             &json!({"requirements":{"featureRequirements":{"hooks":true}}}),
@@ -118,8 +121,86 @@ fn auto_requires_unmanaged_configuration_and_read_only_uses_only_strix_mcp() {
         "strix":{"enabled":true},
         "workspace-tools":{"command":"helper"}
     }}});
-    assert!(validate_restricted_profile(&local, &external, true).is_ok());
-    assert!(validate_restricted_profile(&local, &external, false).is_err());
+    assert_eq!(
+        validate_restricted_profile(&local, &external, true).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        validate_restricted_profile(&local, &external, false).unwrap(),
+        ["workspace-tools"]
+    );
+}
+
+/// Opens a read-only thread against a stand-in app server whose project has an MCP server,
+/// which the server reports as `status` once the thread runs.
+async fn open_read_only_thread(session: Option<&str>, status: &str) -> Result<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    let (_hub, mut job, _) = fixture(dir.path());
+    job.permission_mode = Some(RoomPermissionMode::Auto);
+    job.turn_access = Some(crate::agents::TurnAccess::Read);
+    job.can_write = false;
+    job.session = session.map(String::from);
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let (read, write) = tokio::io::split(client);
+    let mut client = Rpc::from_streams(write, read);
+    let (read, write) = tokio::io::split(server);
+    let mut server = Rpc::from_streams(write, read);
+    let provider = async {
+        let mut thread = Value::Null;
+        loop {
+            let Ok(request) = server.recv().await else {
+                return thread;
+            };
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "configRequirements/read" => json!({"requirements":null}),
+                "config/read" => json!({"config":{"mcp_servers":{"strix":{},"codegraph":{}}}}),
+                "thread/start" | "thread/resume" => {
+                    thread = request.clone();
+                    json!({
+                        "thread":{"id":"thread-1"},"approvalPolicy":"never",
+                        "approvalsReviewer":"user",
+                        "sandbox":{"type":"readOnly","networkAccess":false},
+                    })
+                }
+                "mcpServerStatus/list" => {
+                    assert_eq!(request["params"]["threadId"], "thread-1");
+                    json!({"data":[
+                        {"name":"strix","runtimeStatus":"connected"},
+                        {"name":"codegraph","runtimeStatus":status},
+                    ],"nextCursor":null})
+                }
+                other => panic!("Unexpected request {other}"),
+            };
+            server.reply(&request["id"], result).await.unwrap();
+        }
+    };
+    let opened = async move {
+        let opened = open_review_thread(&job, &mut client).await;
+        drop(client);
+        opened
+    };
+    let (opened, thread) = tokio::join!(opened, provider);
+    opened.map(|_| thread)
+}
+
+#[tokio::test]
+async fn a_read_only_thread_switches_off_the_projects_mcp_servers() {
+    for (session, method) in [(None, "thread/start"), (Some("thread-1"), "thread/resume")] {
+        let thread = open_read_only_thread(session, "disabled").await.unwrap();
+        assert_eq!(thread["method"], method);
+        assert_eq!(
+            thread["params"]["config"],
+            json!({"mcp_servers.codegraph.enabled":false})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_thread_stops_when_an_mcp_server_stays_on() {
+    let error = open_read_only_thread(None, "connected").await.unwrap_err();
+    assert!(error.to_string().contains("did not switch off"));
 }
 
 #[test]

@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-28
+
+- A read-only Codex turn in a project with its own MCP server no longer fails: Strix [switches that server off for the turn](domain/permissions.md).
+
 ## 2026-12-26
 
 - The sidebar now [keeps projects and rooms in a fixed order](design/decisions.md#phòng-vai-quyền). Opening or messaging a room no longer moves them.
