@@ -74,6 +74,7 @@ pub(crate) enum ListedServer {
     },
     Invalid {
         id: i64,
-        name: String,
+        /// `None` when the stored name itself cannot be read.
+        name: Option<String>,
     },
 }

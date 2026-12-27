@@ -89,7 +89,7 @@ With **Ask** instead of **Allow**, step 6 first shows a card. The tool runs only
 | UC1 | Add a server | Enter name, command, arguments, and environment values. Choose one copy per project (default) or one shared copy. Review the exact command and the warning that it runs with your access outside the sandbox. Save, then enable | Name `strix` or already used: rejected. Credential store locked or missing: the secret is not saved | #17, #19, #22 |
 | UC2 | Import from JSON | Paste an `mcpServers` block, review each command, choose servers, confirm | Invalid JSON: error, text kept. URL entry or unknown field: listed as not imported. Name already used: skip, rename, or replace. Approval settings are ignored | #23 |
 | UC3 | Test a server | Pick a project. Strix starts the server, lists its tools, and stops it. No tool is called | No project: **Test** is disabled. Start fails: the error is shown, then edit and retry | #18, #19, #22 |
-| UC4 | Set tool permissions | For each tool choose **Allow**, **Ask**, or **Block**, and whether it is read-only | A new tool starts at **Ask**, not read-only. The server's read-only hint is only a suggestion. A changed tool returns to **Ask** | #20, #22 |
+| UC4 | Set tool permissions | For each tool choose **Allow**, **Ask**, or **Block**, and whether it is read-only | A new tool starts at **Ask**, not read-only. The server's read-only hint is only a suggestion. A changed tool returns to **Ask**, unless it is **Block** | #20, #22 |
 | UC5 | Change or remove a server | Edit, enable, disable, or remove. Removing asks for confirmation and deletes the secrets | New command, arguments, or environment names: tool permissions reset. Disable or remove: the running process stops. Edited outside Strix: confirm it again | #19, #22 |
 | UC6 | Approve a tool call | A card shows server, tool, and all arguments. Choose **Allow once** or **Deny** | No answer in 5 minutes, or the turn ends: the tool does not run. Anything changed while waiting: the tool does not run | #20 |
 
@@ -256,7 +256,7 @@ Two rooms that use the same folder outside Git can already write at the same tim
 | K7 | Turn ends, fails, stops, or times out; member removed; room closed or deleted | Card open | Card expires; a late decision is refused; tool not called | `mcp_turn_end_expires_card` |
 | K8 | Same events | Call running | Call is cancelled. The server may already have acted; no replay | `mcp_cancel_during_call` |
 | K9 | Write access or labels changed, server disabled, edited or removed, policy set to Block, Full access revoked | Card open | Approval does not run the tool | `mcp_recheck_after_approval` |
-| K10 | Definition changes | Allow or marked | Reset to Ask, mark cleared | `mcp_changed_definition_asks` |
+| K10 | Definition changes | Allow or marked | Reset to Ask, mark cleared. Block stays Block | `mcp_changed_definition_asks` |
 | K11 | Server missing or exits at startup | Stopped | Status `failed` with the last error; other servers work | `mcp_start_failure_is_isolated` |
 | K12 | Server crashes | Call running | Error; the next call restarts it; no replay | `mcp_crash_no_replay` |
 | K13 | Server disabled, edited, or removed | Call running | Process stopped, call returns an error | `mcp_disable_stops_call` |

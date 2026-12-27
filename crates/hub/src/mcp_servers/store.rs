@@ -1,6 +1,6 @@
 use super::{Draft, Launch, ListedServer, Policy, Server, ToolPolicy, Trust};
 use crate::Hub;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
@@ -71,6 +71,66 @@ fn load(conn: &Connection, id: i64) -> Result<Server> {
     })
 }
 
+/// Whether `load` failed because of the stored values, not the database itself.
+fn is_malformed(error: &anyhow::Error) -> bool {
+    use rusqlite::Error;
+    error.is::<serde_json::Error>()
+        || error.is::<rusqlite::types::FromSqlError>()
+        || matches!(
+            error.downcast_ref::<Error>(),
+            Some(
+                Error::InvalidColumnType(..)
+                    | Error::FromSqlConversionFailure(..)
+                    | Error::IntegralValueOutOfRange(..)
+            )
+        )
+}
+
+fn require_trusted(server: &Server, key: &str) -> Result<()> {
+    if !server.trusted(key)? {
+        tracing::warn!(
+            server = server.id,
+            "MCP server signature does not match its settings"
+        );
+        bail!(CONFIRM);
+    }
+    Ok(())
+}
+
+/// The policy a tool keeps once its definition has `fingerprint`. A changed definition loses
+/// Allow and the read-only mark. Block stays, and so does a choice made for this definition.
+fn policy_for_definition(current: Option<&ToolPolicy>, fingerprint: &str) -> ToolPolicy {
+    let policy = match current {
+        Some(current) if current.fingerprint == fingerprint => return current.clone(),
+        Some(ToolPolicy {
+            policy: Policy::Block,
+            ..
+        }) => Policy::Block,
+        Some(_) | None => Policy::Ask,
+    };
+    ToolPolicy {
+        policy,
+        read_only: false,
+        fingerprint: fingerprint.to_owned(),
+    }
+}
+
+fn write_policy(conn: &Connection, id: i64, tool: &str, value: &ToolPolicy) -> Result<()> {
+    let policy = serde_json::to_value(value.policy)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO mcp_tool_policies(server_id,tool,policy,read_only,fingerprint)
+         VALUES(?,?,?,?,?)",
+        params![
+            id,
+            tool,
+            policy.as_str(),
+            value.read_only,
+            value.fingerprint
+        ],
+    )?;
+    Ok(())
+}
+
 fn resign(conn: &Connection, id: i64, key: &str) -> Result<Server> {
     let mut server = load(conn, id)?;
     server.sign(key)?;
@@ -100,18 +160,11 @@ impl Hub {
             let id = row.get(0)?;
             let server = match load(&conn, id) {
                 Ok(server) => server,
-                Err(error)
-                    if error.is::<serde_json::Error>()
-                        || error.is::<rusqlite::types::FromSqlError>()
-                        || matches!(
-                            error.downcast_ref::<rusqlite::Error>(),
-                            Some(rusqlite::Error::InvalidColumnType(..))
-                        ) =>
-                {
+                Err(error) if is_malformed(&error) => {
                     tracing::warn!(server = id, "Invalid MCP server data");
                     result.push(ListedServer::Invalid {
                         id,
-                        name: row.get(1)?,
+                        name: row.get(1).ok(),
                     });
                     continue;
                 }
@@ -144,7 +197,7 @@ impl Hub {
         let secrets = self.secrets()?;
         let key = secrets.key(false)?;
         let server = load(&self.conn(), id)?;
-        ensure!(server.trusted(&key)?, CONFIRM);
+        require_trusted(&server, &key)?;
         let env = self.stored_env(&server)?;
         ensure!(load(&self.conn(), id)? == server, CHANGED);
         Ok(Launch { server, env })
@@ -163,7 +216,7 @@ impl Hub {
         let secrets = self.secrets()?;
         let old = id.map(|id| load(&self.conn(), id)).transpose()?;
         if let Some(server) = &old {
-            ensure!(server.trusted(&secrets.key(false)?)?, CONFIRM);
+            require_trusted(server, &secrets.key(false)?)?;
         }
         // Compare even complete drafts. Only a complete draft can repair a lost entry.
         let retained = match old
@@ -203,7 +256,7 @@ impl Hub {
         let tx = conn.transaction()?;
         let id = if let Some(prior) = &old {
             let current = load(&tx, prior.id)?;
-            ensure!(current.trusted(&key)?, CONFIRM);
+            require_trusted(&current, &key)?;
             ensure!(
                 current.revision == prior.revision && current.name == prior.name,
                 CHANGED
@@ -251,16 +304,18 @@ impl Hub {
     fn change_server(
         &self,
         id: i64,
-        change: impl FnOnce(&Connection) -> Result<()>,
+        revision: Option<i64>,
+        change: impl FnOnce(&Connection, &Server) -> Result<()>,
     ) -> Result<Server> {
         let key = self.secrets()?.key(false)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        ensure!(load(&tx, id)?.trusted(&key)?, CONFIRM);
-        change(&tx)?;
+        let current = load(&tx, id)?;
+        require_trusted(&current, &key)?;
+        ensure!(revision.is_none_or(|r| r == current.revision), CHANGED);
+        change(&tx, &current)?;
         let saved = resign(&tx, id, &key)?;
         tx.commit()?;
-        tracing::debug!(server = id, "Updated MCP server");
         Ok(saved)
     }
 
@@ -282,67 +337,97 @@ impl Hub {
     }
 
     pub(crate) fn set_enabled(&self, id: i64, enabled: bool) -> Result<Server> {
-        self.change_server(id, |tx| {
+        let saved = self.change_server(id, None, |tx, _| {
             tx.execute(
                 "UPDATE mcp_servers SET enabled=?1,revision=revision+1 WHERE id=?2 AND enabled<>?1",
                 params![enabled, id],
             )?;
             Ok(())
-        })
+        })?;
+        tracing::info!(server = id, enabled, "Set MCP server enabled state");
+        Ok(saved)
     }
 
-    pub(crate) fn set_tool_policy(&self, id: i64, tool: &str, value: ToolPolicy) -> Result<Server> {
-        let policy = serde_json::to_value(value.policy)?;
-        self.change_server(id, |tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO mcp_tool_policies(server_id,tool,policy,read_only,fingerprint)
-                 VALUES(?,?,?,?,?)",
-                params![id, tool, policy.as_str(), value.read_only, value.fingerprint],
-            )?;
-            Ok(())
-        })
+    /// Save the user's choice for a tool of the server at `revision`.
+    pub(crate) fn set_tool_policy(
+        &self,
+        id: i64,
+        revision: i64,
+        tool: &str,
+        value: &ToolPolicy,
+    ) -> Result<Server> {
+        let saved = self.change_server(id, Some(revision), |tx, _| {
+            write_policy(tx, id, tool, value)
+        })?;
+        tracing::info!(
+            server = id,
+            policy = ?value.policy,
+            read_only = value.read_only,
+            "Set MCP tool policy"
+        );
+        Ok(saved)
     }
 
+    /// Withdraw approval of a tool whose definition no longer matches its fingerprint.
+    /// `revision` is the server revision that returned the new definition.
     pub(crate) fn reset_tool_policy(
         &self,
         id: i64,
+        revision: i64,
         tool: &str,
-        fingerprint: String,
+        fingerprint: &str,
     ) -> Result<Server> {
-        self.set_tool_policy(
-            id,
-            tool,
-            ToolPolicy {
-                policy: Policy::Ask,
-                read_only: false,
-                fingerprint,
-            },
-        )
+        let mut policy = Policy::Ask;
+        let saved = self.change_server(id, Some(revision), |tx, server| {
+            let value = policy_for_definition(server.policies.get(tool), fingerprint);
+            policy = value.policy;
+            write_policy(tx, id, tool, &value)
+        })?;
+        tracing::info!(
+            server = id,
+            ?policy,
+            "Checked MCP tool policy against a changed definition"
+        );
+        Ok(saved)
     }
 
-    pub(crate) fn save_tool_list(&self, id: i64, tools: &[serde_json::Value]) -> Result<Server> {
-        self.change_server(id, |tx| {
+    /// Cache the tools that the server returned at `revision`.
+    pub(crate) fn save_tool_list(
+        &self,
+        id: i64,
+        revision: i64,
+        tools: &[serde_json::Value],
+    ) -> Result<Server> {
+        let saved = self.change_server(id, Some(revision), |tx, _| {
             tx.execute(
                 "UPDATE mcp_servers SET tools=? WHERE id=?",
                 params![serde_json::to_string(tools)?, id],
             )?;
             Ok(())
-        })
+        })?;
+        tracing::debug!(server = id, tools = tools.len(), "Saved MCP tool list");
+        Ok(saved)
     }
 
     pub(crate) fn delete_mcp_server(&self, id: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let rev: String = tx.query_row(
+        // An unreadable reference must not keep the user from removing the server.
+        let rev: Option<String> = tx.query_row(
             "DELETE FROM mcp_servers WHERE id=? RETURNING secret_rev",
             [id],
-            |row| row.get(0),
+            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
         )?;
-        let entry = format!("{PREFIX}{rev}");
-        record(&tx, &entry)?;
+        let entry = rev.map(|rev| format!("{PREFIX}{rev}"));
+        if let Some(entry) = &entry {
+            record(&tx, entry)?;
+        }
         tx.commit()?;
         drop(conn);
-        self.retire(&entry);
+        match &entry {
+            Some(entry) => self.retire(entry),
+            None => tracing::warn!(server = id, "MCP credential reference is unreadable"),
+        }
         tracing::info!(server = id, "Removed MCP server");
         Ok(())
     }

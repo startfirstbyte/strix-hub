@@ -158,7 +158,8 @@ fn mcp_secrets_stay_out_of_storage_errors_and_logs() {
 fn mcp_tampering_requires_explicit_confirmation() {
     let (h, _) = setup();
     let id = h.create_mcp_server(draft()).unwrap().id;
-    h.set_tool_policy(id, "list", allow()).unwrap();
+    let mut revision = 1;
+    h.set_tool_policy(id, revision, "list", &allow()).unwrap();
     for sql in [
         "UPDATE mcp_servers SET command='edited'",
         "UPDATE mcp_servers SET enabled=1",
@@ -170,9 +171,12 @@ fn mcp_tampering_requires_explicit_confirmation() {
         assert!(h.launch_definition(id).is_err());
         assert!(h.set_enabled(id, false).is_err());
         assert!(h.update_mcp_server(id, draft()).is_err());
-        assert!(h.save_tool_list(id, &[]).is_err());
-        assert!(h.reset_tool_policy(id, "list", "changed".into()).is_err());
-        h.confirm(id, &digest).unwrap();
+        assert!(h.save_tool_list(id, revision, &[]).is_err());
+        assert!(
+            h.reset_tool_policy(id, revision, "list", "changed")
+                .is_err()
+        );
+        revision = h.confirm(id, &digest).unwrap().revision;
         h.launch_definition(id).unwrap();
     }
     h.conn()
@@ -186,11 +190,11 @@ fn mcp_policy_and_revision() {
     let (h, _) = setup();
     let id = h.create_mcp_server(draft()).unwrap().id;
     assert_eq!(h.set_enabled(id, true).unwrap().revision, 2);
-    h.set_tool_policy(id, "list", allow()).unwrap();
-    let reset = h.reset_tool_policy(id, "list", "new".into()).unwrap();
+    h.set_tool_policy(id, 2, "list", &allow()).unwrap();
+    let reset = h.reset_tool_policy(id, 2, "list", "new").unwrap();
     assert_eq!(reset.policies["list"].policy, Policy::Ask);
     assert!(!reset.policies["list"].read_only);
-    h.save_tool_list(id, &[serde_json::json!({"name":"list"})])
+    h.save_tool_list(id, 2, &[serde_json::json!({"name":"list"})])
         .unwrap();
     let mut update = draft();
     update.env.insert("TOKEN".into(), None);
@@ -267,7 +271,7 @@ fn mcp_delete_and_retirement_are_recoverable() {
             let (h, fake) = setup();
             let server = h.create_mcp_server(draft()).unwrap();
             let id = server.id;
-            h.set_tool_policy(id, "list", allow()).unwrap();
+            h.set_tool_policy(id, 1, "list", &allow()).unwrap();
             fail_before(&h, "INSERT ON mcp_secret_garbage");
             assert!(h.delete_mcp_server(id).is_err());
             assert!(
@@ -348,7 +352,7 @@ fn review(h: &Hub) -> (String, Trust) {
 fn mcp_replace_lost_credentials_preserves_policy() {
     let (h, fake) = setup();
     let server = h.create_mcp_server(draft()).unwrap();
-    h.set_tool_policy(server.id, "list", allow()).unwrap();
+    h.set_tool_policy(server.id, 1, "list", &allow()).unwrap();
     let entry = format!("mcp-server-{}", server.secret_rev);
     fake.delete(&entry).unwrap();
     let mut partial = draft();
@@ -402,24 +406,207 @@ fn mcp_windows_limit_precedes_staging() {
 
 #[test]
 fn mcp_invalid_row_is_removable_and_other_servers_visible() {
+    for (set, readable_name) in [
+        ("args='[1]'", true),
+        ("command=CAST(x'ff' AS TEXT)", true),
+        ("secret_rev=x'00'", true),
+        ("secret_rev=CAST(x'ff' AS TEXT)", true),
+        ("name=x'00'", false),
+        ("name=CAST(x'ff' AS TEXT)", false),
+    ] {
+        let (h, _) = setup();
+        let broken = h.create_mcp_server(draft()).unwrap();
+        let other = h
+            .create_mcp_server(Draft {
+                name: "other".into(),
+                ..draft()
+            })
+            .unwrap();
+        h.conn()
+            .execute(
+                &format!("UPDATE mcp_servers SET {set} WHERE id=?"),
+                [broken.id],
+            )
+            .unwrap();
+        let rows = h.list_mcp_servers().unwrap();
+        assert_eq!(rows.len(), 2, "{set}");
+        let expected = readable_name.then_some("blender");
+        assert!(
+            rows.iter().any(|row| matches!(row,
+                ListedServer::Invalid { id, name }
+                    if *id == broken.id && name.as_deref() == expected)),
+            "{set}"
+        );
+        assert!(
+            rows.iter().any(|row| matches!(row,
+                ListedServer::Valid { server, state: Trust::Trusted, .. }
+                    if server.id == other.id)),
+            "{set}"
+        );
+        h.delete_mcp_server(broken.id).unwrap();
+        assert_eq!(h.list_mcp_servers().unwrap().len(), 1, "{set}");
+        h.launch_definition(other.id).unwrap();
+    }
+}
+
+#[test]
+fn mcp_changed_definition_never_loosens_a_policy() {
+    for (policy, read_only, fingerprint, expected, still_read_only) in [
+        (Policy::Allow, true, "original", Policy::Ask, false),
+        (Policy::Ask, true, "original", Policy::Ask, false),
+        (Policy::Block, true, "original", Policy::Block, false),
+        // The user already chose for the new definition.
+        (Policy::Allow, true, "new", Policy::Allow, true),
+        (Policy::Block, false, "new", Policy::Block, false),
+    ] {
+        let (h, _) = setup();
+        let id = h.create_mcp_server(draft()).unwrap().id;
+        let chosen = ToolPolicy {
+            policy,
+            read_only,
+            fingerprint: fingerprint.into(),
+        };
+        let saved = h.set_tool_policy(id, 1, "list", &chosen).unwrap();
+        assert_eq!(saved.policies["list"].policy, policy);
+        let kept = &h.reset_tool_policy(id, 1, "list", "new").unwrap().policies["list"];
+        assert_eq!(kept.policy, expected, "{policy:?} {fingerprint}");
+        assert_eq!(kept.read_only, still_read_only, "{policy:?} {fingerprint}");
+        assert_eq!(kept.fingerprint, "new");
+    }
+}
+
+#[test]
+fn mcp_tool_writes_for_an_old_revision_are_rejected() {
     let (h, _) = setup();
-    let broken = h.create_mcp_server(draft()).unwrap();
-    let other = h
-        .create_mcp_server(Draft {
-            name: "other".into(),
-            ..draft()
-        })
+    let id = h.create_mcp_server(draft()).unwrap().id;
+    let edited = h
+        .update_mcp_server(
+            id,
+            Draft {
+                command: "other".into(),
+                ..draft()
+            },
+        )
         .unwrap();
-    h.conn()
-        .execute("UPDATE mcp_servers SET args='[1]' WHERE id=?", [broken.id])
+    let tools = [serde_json::json!({"name":"list"})];
+    for result in [
+        h.set_tool_policy(id, 1, "list", &allow()),
+        h.reset_tool_policy(id, 1, "list", "new"),
+        h.save_tool_list(id, 1, &tools),
+    ] {
+        assert!(result.err().unwrap().to_string().contains("changed"));
+    }
+    let current = h.launch_definition(id).unwrap().server;
+    assert!(current.policies.is_empty() && current.tools.is_none());
+    h.set_tool_policy(id, edited.revision, "list", &allow())
         .unwrap();
-    let rows = h.list_mcp_servers().unwrap();
-    assert!(matches!(&rows[0],ListedServer::Invalid{id,name} if *id==broken.id && name=="blender"));
-    assert!(
-        matches!(&rows[1],ListedServer::Valid{server,state:Trust::Trusted,..} if server.id==other.id)
-    );
-    h.delete_mcp_server(broken.id).unwrap();
-    assert_eq!(h.list_mcp_servers().unwrap().len(), 1);
+}
+
+#[test]
+fn mcp_credential_error_kind_hides_the_error_text() {
+    for (error, kind) in [
+        (
+            keyring::Error::NoStorageAccess(VALUE.into()),
+            "no_storage_access",
+        ),
+        (
+            keyring::Error::PlatformFailure(VALUE.into()),
+            "platform_failure",
+        ),
+        (
+            keyring::Error::BadEncoding(VALUE.as_bytes().to_vec()),
+            "bad_encoding",
+        ),
+    ] {
+        assert_eq!(secrets::error_kind(&error.into()), kind);
+    }
+}
+
+#[test]
+fn mcp_events_name_the_server_and_outcome_only() {
+    crate::keep_debug_callsites_enabled();
+    let (h, fake) = setup();
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(logs.reopen().unwrap())
+        .finish();
+    let id = tracing::subscriber::with_default(subscriber, || {
+        let id = h.create_mcp_server(draft()).unwrap().id;
+        h.set_tool_policy(id, 1, "private-tool", &allow()).unwrap();
+        h.reset_tool_policy(id, 1, "private-tool", "new").unwrap();
+        h.save_tool_list(id, 1, &[serde_json::json!({"name":"private-tool"})])
+            .unwrap();
+        h.set_enabled(id, true).unwrap();
+        h.conn()
+            .execute("UPDATE mcp_servers SET command='private-command'", [])
+            .unwrap();
+        assert!(h.launch_definition(id).is_err());
+        let (digest, _) = review(&h);
+        h.confirm(id, &digest).unwrap();
+        fake.locked.store(true, SeqCst);
+        assert!(h.launch_definition(id).is_err());
+        fake.locked.store(false, SeqCst);
+        fake.delete("mcp-mac-key").unwrap();
+        assert!(h.launch_definition(id).is_err());
+        h.conn()
+            .execute("UPDATE mcp_servers SET secret_rev=x'00'", [])
+            .unwrap();
+        h.delete_mcp_server(id).unwrap();
+        id
+    });
+    let log = std::fs::read_to_string(logs.path()).unwrap();
+    let server = format!("server={id}");
+    for (level, message, fields) in [
+        ("INFO", "Saved MCP server", vec![server.as_str()]),
+        (
+            "INFO",
+            "Set MCP tool policy",
+            vec![&server, "policy=Allow", "read_only=true"],
+        ),
+        (
+            "INFO",
+            "Checked MCP tool policy against a changed definition",
+            vec![&server, "policy=Ask"],
+        ),
+        ("DEBUG", "Saved MCP tool list", vec![&server, "tools=1"]),
+        (
+            "INFO",
+            "Set MCP server enabled state",
+            vec![&server, "enabled=true"],
+        ),
+        (
+            "WARN",
+            "MCP server signature does not match its settings",
+            vec![&server],
+        ),
+        ("INFO", "Confirmed MCP server", vec![&server]),
+        (
+            "WARN",
+            "MCP credential store operation failed",
+            vec!["operation=\"read_key\"", "kind=\"unknown\""],
+        ),
+        ("WARN", "MCP signing key is missing", vec![]),
+        (
+            "WARN",
+            "MCP credential reference is unreadable",
+            vec![&server],
+        ),
+        ("INFO", "Removed MCP server", vec![&server]),
+    ] {
+        let line = log
+            .lines()
+            .find(|line| line.contains(message))
+            .unwrap_or_else(|| panic!("missing {message:?} in {log}"));
+        assert!(line.contains(level), "{line}");
+        for field in fields {
+            assert!(line.contains(field), "missing {field} in {line}");
+        }
+    }
+    for private in [VALUE, "private-tool", "private-command", "uvx", "TOKEN"] {
+        assert!(!log.contains(private), "{private} is in {log}");
+    }
 }
 
 #[test]
@@ -433,7 +620,7 @@ fn mcp_unchanged_save_and_rename_keep_credentials_revision_and_tools() {
             })
             .unwrap();
         let cached = hub
-            .save_tool_list(original.id, &[serde_json::json!({"name":"list"})])
+            .save_tool_list(original.id, 1, &[serde_json::json!({"name":"list"})])
             .unwrap();
         fake.fail_set.store(true, SeqCst);
         for name in ["blender", "renamed"] {

@@ -11,9 +11,31 @@ pub(super) fn check_windows_size(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn unavailable(_: anyhow::Error) -> anyhow::Error {
-    tracing::warn!("MCP credential store operation failed");
-    anyhow!(ERROR)
+// The error text can hold credential bytes or names, so only its kind may be logged.
+pub(super) fn error_kind(error: &anyhow::Error) -> &'static str {
+    use keyring::Error;
+    match error.downcast_ref::<Error>() {
+        Some(Error::PlatformFailure(_)) => "platform_failure",
+        Some(Error::NoStorageAccess(_)) => "no_storage_access",
+        Some(Error::NoEntry) => "no_entry",
+        Some(Error::BadEncoding(_)) => "bad_encoding",
+        Some(Error::TooLong(..)) => "too_long",
+        Some(Error::Invalid(..)) => "invalid_attribute",
+        Some(Error::Ambiguous(_)) => "ambiguous",
+        // `keyring::Error` is non-exhaustive.
+        Some(_) | None => "unknown",
+    }
+}
+
+fn unavailable(operation: &'static str) -> impl FnOnce(anyhow::Error) -> anyhow::Error {
+    move |error| {
+        tracing::warn!(
+            operation,
+            kind = error_kind(&error),
+            "MCP credential store operation failed"
+        );
+        anyhow!(ERROR)
+    }
 }
 
 const KEY: &str = "mcp-mac-key";
@@ -67,20 +89,23 @@ impl Secrets {
         }
     }
     pub(super) fn get(&self, name: &str) -> Result<String> {
-        self.backend.get(name).map_err(unavailable)?.context(ERROR)
+        self.backend
+            .get(name)
+            .map_err(unavailable("read"))?
+            .context(ERROR)
     }
     pub(super) fn set(&self, name: &str, value: &str) -> Result<()> {
-        self.backend.set(name, value).map_err(unavailable)
+        self.backend.set(name, value).map_err(unavailable("write"))
     }
     pub(super) fn delete(&self, name: &str) -> Result<()> {
-        self.backend.delete(name).map_err(unavailable)
+        self.backend.delete(name).map_err(unavailable("delete"))
     }
     pub(super) fn check_size(&self, value: &str) -> Result<()> {
         self.backend.check_size(value)
     }
 
     pub(super) fn existing_key(&self) -> Result<Option<String>> {
-        self.backend.get(KEY).map_err(unavailable)
+        self.backend.get(KEY).map_err(unavailable("read_key"))
     }
 
     pub(super) fn key(&self, create: bool) -> Result<String> {
@@ -88,7 +113,10 @@ impl Secrets {
         if let Some(key) = self.existing_key()? {
             return Ok(key);
         }
-        anyhow::ensure!(create, "MCP server needs confirmation");
+        if !create {
+            tracing::warn!("MCP signing key is missing");
+            anyhow::bail!("MCP server needs confirmation");
+        }
         let key = crate::auth::new_token();
         self.set(KEY, &key)?;
         Ok(key)
