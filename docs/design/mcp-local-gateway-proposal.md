@@ -140,10 +140,9 @@ Not measured:
 
 - The Hub's own endpoint, macOS, and Windows.
 - The Codex app-server path that read-only reviews use.
-- A session expiry that is longer than the call. The passing runs had it off.
 - Claude's `--permission-prompt-tool` call. It is assumed to follow the same limits as other calls.
 
-The table shows the settings before the fix. Strix now sets the limits in C5, and a cancelled `hub_run_command`, `hub_skill_run` or `hub_skill_script_add` call closes its card without running the action.
+The table shows the settings before the fix. Strix now sets the limits in C5, and a cancelled `hub_run_command`, `hub_skill_run` or `hub_skill_script_add` call closes its card without running the action. Rechecked the same day with those values (480 s limits, session expiry 540 s): a 450 s call returned its result on all three CLIs.
 
 ## Writers of the Affected State
 
