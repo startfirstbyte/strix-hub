@@ -192,6 +192,36 @@ test("timeline growth follows the bottom until the reader scrolls up", async (t)
   assert.equal(scroll.scrollTop, 1000);
 });
 
+test("the message box mentions a member whose label has a space without it", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  // linkedom has no selection, which placing the caret after a mention needs.
+  window.HTMLElement.prototype.setSelectionRange = () => {};
+  window.HTMLElement.prototype.focus = () => {};
+  t.after(() => {
+    delete window.HTMLElement.prototype.setSelectionRange;
+    delete window.HTMLElement.prototype.focus;
+  });
+  const members = ["Claude", "Claude 2"].map((label, i) => ({
+    id: i + 1, label, app: "claude_code", status: "active", labels: [],
+  }));
+  await renderChat(t, { members, compact: true });
+  const box = document.querySelector("#msg");
+  const type = async (value) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value").set.call(box, value);
+    await act(async () => box.dispatchEvent(new window.Event("input", { bubbles: true })));
+  };
+  const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
+
+  await click(Array.from(document.querySelectorAll(".sug-chip")).find((chip) => chip.textContent === "@Claude 2"));
+  assert.equal(box.value, "@Claude2 ");
+
+  await type("@claude2");
+  const suggestions = Array.from(document.querySelectorAll('.suggest-bar [role="option"]'));
+  assert.deepEqual(suggestions.map((option) => option.querySelector("b").textContent), ["@Claude 2"]);
+  await click(suggestions[0]);
+  assert.equal(box.value, "@Claude2 ");
+});
+
 test("jumping to the latest message hands focus to the message input", async (t) => {
   t.mock.method(hub, "messages", async () => []);
   await renderChat(t);

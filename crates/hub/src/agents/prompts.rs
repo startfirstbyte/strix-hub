@@ -6,7 +6,7 @@ pub(super) const RESPONSE_GUIDANCE: &str = "How to respond to the user
 - Include context that affects the outcome or decision. For configuration, identify its source, precedence, consumer, and effective value. State what remains unverified.
 - Use Markdown tables for comparisons or status and plain-text arrow diagrams for flows.
 - When reporting status, start the first line with DONE, ASK, or BLOCKED, then give the conclusion. Use ASK when you need an answer to proceed.
-- Ask questions at the end when the answer affects the next step. When there are multiple options, use an Option | Impact | Recommendation table and explain your recommendation. Wait for the user's decision when the next step requires approval.";
+- Ask questions at the end when the answer affects the next step. When you ask the user to choose, always include the Option | Impact | Recommendation table with one row per option, even for two options or a one-line question, because Strix turns the rows into choices. Explain your recommendation and keep such a reply short, without extra status tables. Wait for the user's decision when the next step requires approval.";
 
 pub(super) const HISTORY_GUIDANCE: &str = "If the briefing says messages were omitted or truncated and your work depends on them, call hub_history before acting. Use the senders and tasks in the notice to judge relevance, and skip history unrelated to your work.";
 

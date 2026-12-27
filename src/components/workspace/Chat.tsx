@@ -7,6 +7,8 @@ import { useRoomMessages } from "./useRoomMessages";
 import Composer from "./chat/Composer";
 import Timeline from "./chat/Timeline";
 import QueuedMessages from "./chat/QueuedMessages";
+import QuestionPrompt, { type QuestionPromptHandle } from "./chat/QuestionPrompt";
+import { answerMessage, useQuestions, type PendingQuestion } from "./chat/useQuestions";
 import { groupQueuedMessages } from "./chat/queueStatus";
 import { useAttachments } from "./chat/useAttachments";
 import SkillRevisionModal from "./skills/SkillRevisionModal";
@@ -50,6 +52,9 @@ export default function Chat(props: ChatProps) {
   const [error, setError] = useState<string | null>(null);
   const [openSkill, setOpenSkill] = useState<MessageSkill | null>(null);
   const stick = useRef(true);
+  const shell = useRef<HTMLDivElement>(null);
+  const prompt = useRef<QuestionPromptHandle>(null);
+  const questions = useQuestions(code, tasks.data, props.members);
 
   const attachments = useAttachments({
     code,
@@ -57,6 +62,25 @@ export default function Chat(props: ChatProps) {
     onUploadDiscarded: () => props.onChatEvent({ kind: "uploadDiscarded" }),
     onError: setError,
   });
+
+  /** The composer's draft is left alone: the answer is its own message. */
+  async function answerQuestion(question: PendingQuestion, answer: string) {
+    await hub.say(code, answerMessage(question.member, answer));
+    questions.hide(question.key);
+    stick.current = true;
+    props.onChatEvent({ kind: "messageSent", hasAttachments: false });
+  }
+
+  function showQuestion(taskId: number) {
+    const key = questions.unhide(taskId);
+    if (key !== undefined) prompt.current?.show(key);
+  }
+
+  /** The task's "Show question" button if it is on screen, else the message box. */
+  function focusAfterQuestion(taskId: number | null) {
+    const link = taskId === null ? null : shell.current?.querySelector<HTMLElement>(`[data-show-question="${taskId}"]`);
+    (link ?? shell.current?.querySelector<HTMLElement>("#msg"))?.focus({ preventScroll: true });
+  }
 
   async function sendNow(request: QueuedRequest) {
     setError(null);
@@ -77,7 +101,7 @@ export default function Chat(props: ChatProps) {
   ];
 
   return (
-    <div className="chat-shell" {...attachments.dragProps}>
+    <div className="chat-shell" ref={shell} {...attachments.dragProps}>
       {attachments.dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-box">
@@ -107,6 +131,7 @@ export default function Chat(props: ChatProps) {
         stickRef={stick}
         onOpenSkill={setOpenSkill}
         onError={setError}
+        onShowQuestion={showQuestion}
       />
       <Composer
         code={code}
@@ -120,6 +145,9 @@ export default function Chat(props: ChatProps) {
         queued={<QueuedMessages groups={queued} messages={messagesById} files={props.files}
           onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} onSendNow={sendNow}
           onOpenWorktree={props.onOpenWorktree} />}
+        prompt={<QuestionPrompt ref={prompt} questions={questions.questions} onSend={answerQuestion}
+          onDismiss={(question) => questions.hide(question.key)} onFocusLeft={focusAfterQuestion}
+          onOpenPath={props.onOpenPath} />}
         attachments={attachments}
         onError={setError}
         onSent={(hasAttachments) => {

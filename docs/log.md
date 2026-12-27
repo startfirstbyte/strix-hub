@@ -4,6 +4,10 @@
 
 - On Linux, changing screens or rooms [no longer animates](design/view-transition.md#linux), because the animation could hang the GPU and freeze the window.
 
+## 2026-12-27
+
+- A task that asks the user now [shows the whole question above the message box](design/decisions.md#rooms-roles-and-permissions), with the offered choices and a field for another answer.
+
 ## 2026-12-26
 
 - The sidebar now [keeps projects and rooms in a fixed order](design/decisions.md#phòng-vai-quyền). Opening or messaging a room no longer moves them.

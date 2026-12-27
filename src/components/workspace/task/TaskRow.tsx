@@ -38,6 +38,7 @@ export default function TaskRow({
   onOpenPath,
   onOpenTask,
   onOpenApproval,
+  onShowQuestion,
 }: BlockerLinks & {
   task: TaskView;
   member?: Member;
@@ -73,7 +74,7 @@ export default function TaskRow({
   const isMutedTitle = state === "waiting_dep" || state === "cancelled";
   const isTerminal = state === "done" || state === "cancelled";
 
-  const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member, { onOpenTask, onOpenApproval });
+  const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member, { onOpenTask, onOpenApproval, onShowQuestion });
   const fileChips = state === "done" && taskAttachments.map((file) => (
     <TaskFile key={file.id} summary file={file} onOpenFile={onOpenFile} />
   ));
@@ -102,8 +103,8 @@ export default function TaskRow({
   const currentTool = live?.current ?? null;
   const hasSteps = steps.length > 0;
   const hasTools = tools.length > 0 || currentTool !== null;
-  // The blocker line already quotes the note of a question.
-  const noteIsQuestion = (task.wait?.kind === "user" || task.wait?.kind === "provider") && task.wait.question !== null;
+  // The blocker line or the question panel already shows the note of a question.
+  const noteIsQuestion = task.wait?.kind === "user" || (task.wait?.kind === "provider" && task.wait.question !== null);
   const showDoneToolSummary =
     state === "done" && !hasSteps && !hasTools && taskMessages.length === 0 && (!task.note || task.tool_count > 0);
 
@@ -178,7 +179,7 @@ export default function TaskRow({
             </div>
           )}
           <TaskBlocker task={task} assignee={member?.label ?? prov.name}
-            onOpenTask={onOpenTask} onOpenApproval={onOpenApproval} />
+            onOpenTask={onOpenTask} onOpenApproval={onOpenApproval} onShowQuestion={onShowQuestion} />
           {task.note && !noteIsQuestion && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
           {showDoneToolSummary && (
             <div className="small muted num">

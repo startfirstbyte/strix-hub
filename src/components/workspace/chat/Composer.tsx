@@ -29,6 +29,7 @@ export default function Composer({
   error,
   loadErrors,
   queued,
+  prompt,
   attachments,
   onError,
   onSent,
@@ -42,6 +43,8 @@ export default function Composer({
   error: string | null;
   loadErrors: string[];
   queued: ReactNode;
+  /** A question waiting for the user, shown above the message box. */
+  prompt?: ReactNode;
   attachments: ReturnType<typeof useAttachments>;
   onError: (message: string | null) => void;
   onSent: (hasAttachments: boolean) => void;
@@ -163,6 +166,7 @@ export default function Composer({
         </p>
       ))}
       {queued}
+      {prompt}
       <MentionSuggestions
         suggestOpen={mentions.suggestOpen}
         suggestMatches={mentions.suggestMatches}
