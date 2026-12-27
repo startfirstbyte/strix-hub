@@ -37,6 +37,12 @@ function useParsedQuestion(text: string) {
   }, [text]);
 }
 
+/** The choice that a lone choice number, typed as the answer, stands for. */
+function numberedChoice(typed: string, count: number): number | null {
+  const choice = Number(typed) - 1;
+  return /^[1-9]$/.test(typed) && choice < count ? choice : null;
+}
+
 function answerControl(section: HTMLElement): HTMLElement | null {
   const input = section.querySelector<HTMLInputElement>(".qp-input");
   return section.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
@@ -90,7 +96,9 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
   if (!question) return null;
   const { key, task, member } = question;
   const draft = drafts.get(key) ?? EMPTY_DRAFT;
-  const answer = draft.choice === null ? draft.text.trim() : options[draft.choice]?.label ?? "";
+  const typed = draft.text.trim();
+  const selected = draft.choice ?? numberedChoice(typed, options.length);
+  const answer = selected === null ? typed : options[selected]?.label ?? "";
   const provider = providerMeta(task.provider, member);
   const inputLabel = options.length ? "Type another answer" : "Type your answer";
   const keyCount = Math.min(options.length, 9);
@@ -211,7 +219,7 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
           <div className="qp-choices" role="radiogroup" aria-label="Choices">
             {options.map((option, i) => (
               // rules-check: allow ts-12-index-key rows of one parsed table never move
-              <button key={i} type="button" className="qp-choice" role="radio" aria-checked={draft.choice === i}
+              <button key={i} type="button" className="qp-choice" role="radio" aria-checked={selected === i}
                 disabled={draft.sending} onClick={() => pick(i)}>
                 <span className="qp-key">{i + 1}</span>
                 <span className="qp-choice-text">
@@ -233,11 +241,11 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
           )}
           <div className="qp-input-row">
             <input type="text" className={draft.error ? "qp-input is-err" : "qp-input"} value={draft.text}
-              placeholder="Type another answer…" aria-label={inputLabel} aria-invalid={!!draft.error}
+              placeholder={`${inputLabel}…`} aria-label={inputLabel} aria-invalid={!!draft.error}
               disabled={draft.sending}
               onChange={(e) => {
-                const typed = e.target.value;
-                update(key, { text: typed, choice: typed.trim() ? null : draft.choice, error: null });
+                const { value } = e.target;
+                update(key, { text: value, choice: value.trim() ? null : draft.choice, error: null });
               }} />
             <button type="button" className="pri qp-send" disabled={draft.sending || !answer}
               onClick={() => void send(question)}>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Member, PlanView, TaskView } from "../../../lib/api";
+import { mentionName } from "../../../lib/mention";
 
 /** A task that waits for the user's answer. */
 export interface PendingQuestion {
@@ -10,9 +11,9 @@ export interface PendingQuestion {
   text: string;
 }
 
-/** The room message that answers: the Hub matches the mention against the label without spaces. */
+/** The room message that answers, addressed to the member who asked. */
 export function answerMessage(member: Member, answer: string): string {
-  return `@${member.label.replace(/\s+/g, "")} ${answer}`;
+  return `@${mentionName(member.label)} ${answer}`;
 }
 
 function pendingQuestions(plans: readonly PlanView[], members: readonly Member[]): PendingQuestion[] {

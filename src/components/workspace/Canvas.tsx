@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { canvasUrl, hub, type Canvas as CanvasData, type Member } from "../../lib/api";
 import type { CanvasRef } from "../../lib/canvasRef";
 import { Icon } from "../../lib/icons";
+import { mentionName } from "../../lib/mention";
 import { useHubQuery } from "../../stores/hubQueries";
 import Artboard, { type CommentDraft } from "./canvas/Artboard";
 import BoardFullscreen from "./canvas/BoardFullscreen";
@@ -171,7 +172,7 @@ export default function CanvasPanel(props: {
     const where = current ? ` [.strix/canvas/${current.name}]` : "";
     void askSubmission.submit(async () => {
       try {
-        await hub.say(code, `@${askMention}${where} ${text}`);
+        await hub.say(code, `@${mentionName(askMention)}${where} ${text}`);
         setAsk((latest) => latest.draft === draft ? EMPTY_ASK : latest);
         say(`Sent to ${askMention}`);
       } catch (e) {

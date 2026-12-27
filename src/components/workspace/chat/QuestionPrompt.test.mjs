@@ -150,6 +150,7 @@ test("offers the table as choices without sending on a click or taking focus", a
   assert.match(choices()[0].textContent, /1Redact long valuesShort values stay visibleRecommended/);
   assert.doesNotMatch(choices()[1].textContent, /Recommended/);
   assert.equal(labelled("Type another answer"), input());
+  assert.equal(input().getAttribute("placeholder"), "Type another answer…");
   assert.equal(sendButton().disabled, true);
   assert.equal(labelled("Waiting tasks"), null);
   // The message box stays, and nothing takes focus by appearing.
@@ -172,6 +173,7 @@ test("asks for a typed answer when there is no option table", async (t) => {
 
   assert.equal(panel().querySelector('[role="radiogroup"]'), null);
   assert.equal(labelled("Type your answer"), input());
+  assert.equal(input().getAttribute("placeholder"), "Type your answer…");
   assert.equal(panel().querySelector(".qp-body").textContent.trim(), "Which server should I use?");
 });
 
@@ -199,6 +201,32 @@ test("number keys pick a choice and Enter sends only from the answer controls", 
   await press(choices()[1], "Enter");
   assert.deepEqual(say.mock.calls[0].arguments, ["demo", "@Claude Keep every value"]);
 });
+
+test("a choice number typed as the answer picks that choice", async (t) => {
+  const { say } = await renderChat(t, [waiting(3, 1, { text: WITH_CHOICES, message_id: 5 })]);
+
+  await type(input(), " 2 ");
+  assert.deepEqual(checked(), ["false", "true"]);
+  assert.equal(input().value, " 2 ");
+  await press(input(), "Enter");
+  assert.deepEqual(say.mock.calls[0].arguments, ["demo", "@Claude Keep every value"]);
+});
+
+for (const [name, text, typed] of [
+  ["words that start with a number", WITH_CHOICES, "2 weeks"],
+  ["more than one digit", WITH_CHOICES, "12"],
+  ["a number past the last choice", WITH_CHOICES, "5"],
+  ["a number when there are no choices", "ASK How many weeks?", "2"],
+]) {
+  test(`sends ${name} as typed`, async (t) => {
+    const { say } = await renderChat(t, [waiting(3, 1, { text, message_id: 5 })]);
+
+    await type(input(), typed);
+    assert.equal(checked().includes("true"), false);
+    await press(input(), "Enter");
+    assert.deepEqual(say.mock.calls[0].arguments, ["demo", `@Claude ${typed}`]);
+  });
+}
 
 test("sends the typed answer once and leaves the message draft alone", async (t) => {
   const { say, events } = await renderChat(t, [waiting(3, 2, { text: WITH_CHOICES, message_id: 5 })]);
