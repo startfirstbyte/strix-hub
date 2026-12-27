@@ -1,6 +1,6 @@
 use super::{AgentJob, Provider};
 use crate::hub::Hub;
-use crate::permissions::TurnRule;
+use crate::permissions::{MCP_CALL_BUDGET, TurnRule};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,9 @@ pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
     let want = json!({
         "serverUrl": format!("http://127.0.0.1:{port}/mcp"),
         "headers": {"Authorization": format!("Bearer {token}")},
-        "disabled": false
+        "disabled": false,
+        // agy gives up on a silent call after 180 s by default.
+        "timeoutSeconds": MCP_CALL_BUDGET.as_secs()
     });
     let servers = ensure_object(cfg)
         .entry("mcpServers")
@@ -42,6 +44,7 @@ pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
         c["serverUrl"] == want["serverUrl"]
             && c["headers"] == want["headers"]
             && c["disabled"] == want["disabled"]
+            && c["timeoutSeconds"] == want["timeoutSeconds"]
     }) {
         return false;
     }

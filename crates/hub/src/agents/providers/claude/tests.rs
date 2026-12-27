@@ -558,7 +558,11 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
         })
         .collect();
     let wait = crate::permissions::MCP_CALL_BUDGET.as_millis();
-    for name in ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] {
+    for name in [
+        "MCP_TOOL_TIMEOUT",
+        "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
+        "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+    ] {
         let v: u128 = env
             .iter()
             .find(|(k, _)| k == name)

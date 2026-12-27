@@ -1512,8 +1512,18 @@ fn merges_agy_config_without_losing_entries() {
     let mut mcp = json!({"mcpServers": {"github": {"command": "gh-mcp"}}});
     assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
     assert_eq!(mcp["mcpServers"]["strix"]["disabled"], false);
+    let budget = crate::permissions::MCP_CALL_BUDGET.as_secs();
+    assert_eq!(mcp["mcpServers"]["strix"]["timeoutSeconds"], budget);
     assert!(!merge_agy_mcp(&mut mcp, 7777, "t1"));
     assert_eq!(mcp["mcpServers"]["github"]["command"], "gh-mcp");
+    // An entry written without the timeout is rewritten once.
+    mcp["mcpServers"]["strix"]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeoutSeconds");
+    assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
+    assert_eq!(mcp["mcpServers"]["strix"]["timeoutSeconds"], budget);
+    assert!(!merge_agy_mcp(&mut mcp, 7777, "t1"));
     mcp["mcpServers"]["strix"]["disabled"] = json!(true);
     assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
     assert_eq!(mcp["mcpServers"]["strix"]["disabled"], false);

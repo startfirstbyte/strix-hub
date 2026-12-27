@@ -17,10 +17,13 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 
 use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::hub::Hub;
 use crate::permissions::PromptOutcome;
+
+const LOG_TARGET: &str = module_path!();
 
 pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
     "Strix is a local meeting room for multiple agents.
@@ -290,6 +293,23 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
     r.map_err(|e| e.to_string())
 }
 
+/// rmcp cancels `ct` when the client cancels the call or its session closes, but keeps polling the
+/// handler. Drop `work` then, so an approval the client gave up on cannot run its action.
+async fn unless_cancelled(
+    ct: &CancellationToken,
+    tool: &'static str,
+    work: impl Future<Output = Result<String, String>>,
+) -> Result<String, String> {
+    tokio::select! {
+        biased;
+        () = ct.cancelled() => {
+            tracing::info!(target: LOG_TARGET, tool, "MCP call cancelled");
+            Err("The call was cancelled. Nothing further runs.".into())
+        }
+        result = work => result,
+    }
+}
+
 #[tool_router]
 impl HubMcp {
     #[tool(
@@ -308,20 +328,24 @@ impl HubMcp {
     async fn hub_run_command(
         &self,
         Parameters(r): Parameters<CommandReq>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<String, String> {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            out(reviewed_command::run(&self.hub, r).await)
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let CommandReq {
-                member_key,
-                command,
-            } = r;
-            drop((member_key, command));
-            Err("Reviewed Antigravity commands require Windows or macOS.".into())
-        }
+        unless_cancelled(&ctx.ct, "hub_run_command", async {
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                out(reviewed_command::run(&self.hub, r).await)
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                let CommandReq {
+                    member_key,
+                    command,
+                } = r;
+                drop((member_key, command));
+                Err("Reviewed Antigravity commands require Windows or macOS.".into())
+            }
+        })
+        .await
     }
 
     #[tool(
@@ -449,11 +473,15 @@ impl HubMcp {
     async fn hub_skill_run(
         &self,
         Parameters(r): Parameters<SkillRunReq>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<String, String> {
-        out(self
-            .hub
-            .run_skill_script(&r.member_key, r.skill_id, &r.script)
-            .await)
+        unless_cancelled(&ctx.ct, "hub_skill_run", async {
+            out(self
+                .hub
+                .run_skill_script(&r.member_key, r.skill_id, &r.script)
+                .await)
+        })
+        .await
     }
 
     #[tool(
@@ -462,11 +490,15 @@ impl HubMcp {
     async fn hub_skill_script_add(
         &self,
         Parameters(r): Parameters<SkillScriptAddReq>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<String, String> {
-        out(self
-            .hub
-            .add_skill_script(&r.member_key, r.skill_id, &r.path)
-            .await)
+        unless_cancelled(&ctx.ct, "hub_skill_script_add", async {
+            out(self
+                .hub
+                .add_skill_script(&r.member_key, r.skill_id, &r.path)
+                .await)
+        })
+        .await
     }
 
     #[tool(

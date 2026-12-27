@@ -78,6 +78,8 @@ A request that nobody answers expires after 24 hours. The Hub checks every five 
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
 
+When a client cancels a waiting `hub_run_command`, `hub_skill_run` or `hub_skill_script_add` call, the Hub drops the wait: the card expires and the action does not run. A skill script that is already running stops, as when the turn stops. So that a CLI does not give up on a call that is still waiting, Strix sets each CLI's MCP timeouts to `MCP_CALL_BUDGET` and keeps Hub MCP sessions 60 seconds longer. [Time limits](../../crates/hub/src/permissions/mod.rs) · [Session expiry](../../crates/hub/src/transport/mod.rs) · [Cancellation](../../crates/hub/src/transport/mcp.rs).
+
 ## Trace a Denial
 
 Find `Permission denied` in the [local logs](../architecture/technical-spec.md#local-logs). Use `request` to look up the original card in `permission_requests`. A blocked action without a card adds no database row. The log omits the command, path, user note and denial message.

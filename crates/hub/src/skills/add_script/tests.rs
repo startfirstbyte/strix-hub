@@ -1,6 +1,14 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequest, CallToolRequestParams, ClientConfig, ClientRequest},
+    service::PeerRequestOptions,
+    transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -585,4 +593,79 @@ fn the_changed_part_covers_the_first_to_the_last_difference() {
         "Changed part, from line 3 (- current, + new):\n+ a\n"
     );
     assert_eq!(part("a\r\n", "a\n"), "Only line endings change.\n");
+}
+
+/// A real `notifications/cancelled` from an MCP client: rmcp keeps polling the handler, so the tool
+/// itself has to drop the wait.
+#[tokio::test]
+async fn a_cancelled_mcp_call_expires_its_card_and_saves_nothing() {
+    let s = Session::new();
+    let capture = crate::permissions::DenialCapture::start();
+    let stop = CancellationToken::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let router = crate::transport::app(s.hub.clone(), "token", stop.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = ClientConfig::default()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(uri).auth_header("token"),
+        ))
+        .await
+        .unwrap();
+    let revision = s.skill().summary.revision;
+
+    let arguments = serde_json::json!({
+        "member_key": s.key,
+        "skill_id": s.skill_id,
+        "path": "check.sh",
+    });
+    let params = CallToolRequestParams::new("hub_skill_script_add")
+        .with_arguments(arguments.as_object().unwrap().clone());
+    let call = client
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    let card = wait_until(|| s.cards().into_iter().find(|card| card.in_turn)).await;
+    call.cancel(Some("the client gave up".into()))
+        .await
+        .unwrap();
+
+    wait_until(|| {
+        s.cards()
+            .into_iter()
+            .find(|other| other.id == card.id && other.status == "expired")
+    })
+    .await;
+    assert!(
+        s.hub
+            .decide_permission(card.id, "once", None, None)
+            .is_err(),
+        "a late approval must be refused"
+    );
+    assert!(s.scripts().is_empty());
+    assert_eq!(s.skill().summary.revision, revision);
+    let log = capture.text();
+    assert!(
+        log.lines().any(|line| line.contains("MCP call cancelled")
+            && line.contains("tool=\"hub_skill_script_add\"")
+            && !line.contains(&s.key)),
+        "{log}"
+    );
+    stop.cancel();
+}
+
+async fn wait_until<T>(mut find: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(found) = find() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the card did not reach the expected state")
 }
