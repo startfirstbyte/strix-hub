@@ -1,4 +1,4 @@
-//! Internal only. No transport may dispatch here before the policy check in #20.
+//! Internal only. Agents reach tools through the policy gate in `gate.rs`, never through this.
 mod process;
 mod protocol;
 
@@ -94,14 +94,21 @@ struct Launching {
     probe: Option<Arc<()>>,
 }
 
+/// One `tools/call`, with the definition it may be sent under.
+struct ToolCall {
+    params: CallToolRequestParams,
+    /// Fingerprint of the approved definition. Only tests send a call without one.
+    approved: Option<String>,
+}
+
 enum Response {
-    Unsent(Option<CallToolRequestParams>),
+    Unsent(Option<ToolCall>),
     Finished(Result<Value>),
 }
 
 struct Request {
     probe: Option<Arc<()>>,
-    tool: Option<CallToolRequestParams>,
+    tool: Option<ToolCall>,
     cancel: CancellationToken,
     reply: oneshot::Sender<Response>,
 }
@@ -117,14 +124,20 @@ impl Hub {
         )
         .await
     }
+    /// Call a tool without an approval. Only tests may: agents go through the gate.
+    #[cfg(test)]
     pub(crate) async fn mcp_call(
         self: &Arc<Self>,
         id: i64,
         folder: &Path,
-        tool: CallToolRequestParams,
+        params: CallToolRequestParams,
         cancel: CancellationToken,
     ) -> Result<Value> {
-        self.mcp_request(id, folder, Some(tool), cancel, Launching::default())
+        let call = ToolCall {
+            params,
+            approved: None,
+        };
+        self.mcp_request(id, folder, Some(call), cancel, Launching::default())
             .await
     }
     /// Like `mcp_tools`, but start nothing unless the server is still at `revision`.
@@ -141,20 +154,25 @@ impl Hub {
         self.mcp_request(id, folder, None, CancellationToken::new(), launching)
             .await
     }
-    /// Like `mcp_call`, but send nothing unless the server is still at `revision`.
-    pub(crate) async fn mcp_call_revision(
+    /// Call a tool only if the server is still at `revision` and the process that sends lists
+    /// the definition with the fingerprint `approved`.
+    pub(crate) async fn mcp_call_approved(
         self: &Arc<Self>,
-        id: i64,
-        revision: i64,
+        (id, revision): (i64, i64),
+        approved: &str,
         folder: &Path,
-        tool: CallToolRequestParams,
+        params: CallToolRequestParams,
         cancel: CancellationToken,
     ) -> Result<Value> {
         let launching = Launching {
             revision: Some(revision),
             probe: None,
         };
-        self.mcp_request(id, folder, Some(tool), cancel, launching)
+        let call = ToolCall {
+            params,
+            approved: Some(approved.to_owned()),
+        };
+        self.mcp_request(id, folder, Some(call), cancel, launching)
             .await
     }
     pub(crate) async fn test_mcp_server(self: &Arc<Self>, id: i64, folder: &Path) -> Result<()> {
@@ -179,7 +197,7 @@ impl Hub {
         self: &Arc<Self>,
         id: i64,
         folder: &Path,
-        tool: Option<CallToolRequestParams>,
+        tool: Option<ToolCall>,
         cancel: CancellationToken,
         launching: Launching,
     ) -> Result<Value> {

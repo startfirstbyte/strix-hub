@@ -108,7 +108,8 @@ impl Hub {
             Policy::Block => bail!(BLOCKED),
         };
         let (call, name) = (admitted.clone(), tool.clone());
-        self.run_blocking(move |h| h.commit_mcp_call(&call, &name, &live, approved))
+        let seen = live.clone();
+        self.run_blocking(move |h| h.commit_mcp_call(&call, &name, &seen, approved))
             .await
             .inspect_err(|_| {
                 tracing::info!(
@@ -119,9 +120,9 @@ impl Hub {
                     "Refused an MCP tool call before sending it"
                 );
             })?;
-        self.mcp_call_revision(
-            admitted.server,
-            admitted.revision,
+        self.mcp_call_approved(
+            (admitted.server, admitted.revision),
+            &live,
             &admitted.folder,
             CallToolRequestParams::new(tool).with_arguments(arguments),
             CancellationToken::new(),

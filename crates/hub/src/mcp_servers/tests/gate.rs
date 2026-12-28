@@ -1,5 +1,6 @@
 use super::{
-    Arc, Draft, Hub, Policy, ToolPolicy, client::enable, client::fixture, fingerprint, setup,
+    Arc, Draft, Hub, Policy, ToolPolicy, client::enable, client::fixture, client::marker,
+    fingerprint, setup,
 };
 use crate::agents::{Provider, TurnAccess};
 use crate::permissions::{DenialCapture, PermissionRequestView};
@@ -524,6 +525,24 @@ async fn mcp_definition_changed_while_the_card_waits() {
 }
 
 impl Session {
+    /// End the server's process, as an exit or the idle limit does.
+    async fn stop_process(&self) {
+        self.hub.mcp_clients.stop(self.server).await;
+    }
+
+    /// Call a fixture tool directly, outside the gate.
+    async fn tell(&self, tool: &'static str) {
+        self.hub
+            .mcp_call(
+                self.server,
+                self.folder.path(),
+                CallToolRequestParams::new(tool),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
     /// Make the running server change the description of `echo`.
     async fn redefine(&self) {
         self.hub
@@ -660,9 +679,9 @@ async fn mcp_edit_before_dispatch() {
     s.hub.set_enabled(s.server, true).unwrap();
     let error = s
         .hub
-        .mcp_call_revision(
-            s.server,
-            revision,
+        .mcp_call_approved(
+            (s.server, revision),
+            "any",
             s.folder.path(),
             CallToolRequestParams::new("echo"),
             CancellationToken::new(),
@@ -732,5 +751,66 @@ async fn mcp_tool_list_is_filtered() {
     s.rule(Policy::Block, false, &fingerprint);
     let listed = s.hub.mcp_gated_tools(&s.key).await.unwrap();
     assert!(listed[0].tools.as_ref().unwrap().is_empty());
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_failed_refresh_stops_gated_calls() {
+    let s = Session::new();
+    let approved = s.live_fingerprint().await;
+    s.rule(Policy::Allow, false, &approved);
+    let capture = DenialCapture::start();
+    s.tell("break-list").await;
+    marker(s.folder.path(), "failed-refresh").await;
+    let error = error_of(s.echo()).await;
+    assert!(error.contains("tools/list failed"), "{error}");
+    assert!(s.cards().is_empty());
+    assert_eq!(s.sent(), ["break-list"]);
+    assert!(capture.text().contains("the list is unverified"));
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_running_refresh_holds_the_call() {
+    let s = Session::new();
+    let approved = s.live_fingerprint().await;
+    s.rule(Policy::Allow, false, &approved);
+    s.tell("slow-redefine").await;
+    marker(s.folder.path(), "listing").await;
+    let call = s.echo();
+    let card = s.card().await;
+    assert_eq!(s.saved_rule().unwrap().policy, Policy::Ask);
+    s.decide(&card, "deny").unwrap();
+    error_of(call).await;
+    assert_eq!(s.sent(), ["slow-redefine"]);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_new_process_checks_the_approved_definition() {
+    let s = Session::new();
+    let approved = s.live_fingerprint().await;
+    let revision = s.hub.launch_definition(s.server).unwrap().server.revision;
+    let call = |tool: &'static str| {
+        s.hub.mcp_call_approved(
+            (s.server, revision),
+            &approved,
+            s.folder.path(),
+            CallToolRequestParams::new(tool),
+            CancellationToken::new(),
+        )
+    };
+    call("echo").await.unwrap();
+
+    // The process ends after the gate's last check, and the next one lists another definition.
+    s.stop_process().await;
+    fs::write(s.folder.path().join("redefined"), "").unwrap();
+    let capture = DenialCapture::start();
+    let error = call("echo").await.unwrap_err().to_string();
+    assert!(error.contains("definition changed"), "{error}");
+    assert!(capture.text().contains("differs from the approved one"));
+    let error = call("absent").await.unwrap_err().to_string();
+    assert!(error.contains("definition changed"), "{error}");
+    assert_eq!(s.sent(), ["echo"]);
     s.stop().await;
 }
