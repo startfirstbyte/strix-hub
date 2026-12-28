@@ -41,6 +41,8 @@ use tokio_util::sync::CancellationToken;
 const OWNER: &str = "desktop_owner_key";
 const ROOT: &str = "STRIX_E2E_ROOT";
 const SERVER_LOG: &str = "MCP_E2E_LOG";
+/// Marks the temporary folder of a run. The MCP server writes its log only next to it.
+const RUN_MARKER: &str = "strix-mcp-e2e-run";
 /// Ten seconds before an approval card stops waiting.
 const NEAR_CARD_EXPIRY: Duration = Duration::from_secs(4 * 60 + 50);
 /// Past the five minutes an approval card waits.
@@ -59,6 +61,7 @@ fn agents_use_mcp_tools_only_as_the_user_allows() {
     ] {
         fs::create_dir(root.join(dir)).unwrap();
     }
+    fs::write(root.join(RUN_MARKER), "").unwrap();
     let exe = env::current_exe().unwrap();
     stand_in(
         &root,
@@ -504,23 +507,24 @@ async fn advance(by: Duration) {
     tokio::time::resume();
 }
 
-/// Let the card's wait run out on the Tokio clock instead of waiting five minutes. The card can be
-/// visible a moment before its timer starts, so advance again if it is still pending.
+/// Let the card's wait run out on the Tokio clock instead of waiting five minutes. The clock is
+/// advanced once, so a longer wait fails here.
 async fn expire(api: &Api, code: &str, id: &Value) {
-    for _ in 0..2 {
-        advance(AFTER_CARD_EXPIRY).await;
-        for _ in 0..100 {
-            if cards(api, code)
-                .await
-                .iter()
-                .any(|card| card["id"] == *id && card["status"] == "expired")
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-    panic!("Card {id} did not expire");
+    // The card can be visible a moment before its timer starts. A timer that starts after the
+    // advance does not fire, so a slow start can only fail the test.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    advance(AFTER_CARD_EXPIRY).await;
+    // A short window of real time: a longer wait would otherwise run out while this polls.
+    let expired = eventually("the card to expire", async || {
+        cards(api, code)
+            .await
+            .iter()
+            .any(|card| card["id"] == *id && card["status"] == "expired")
+            .then_some(())
+    });
+    tokio::time::timeout(Duration::from_secs(10), expired)
+        .await
+        .unwrap_or_else(|_| panic!("Card {id} did not expire after {AFTER_CARD_EXPIRY:?}"));
 }
 
 /// The turn's final answer, which carries the tool result, reaches the room.
@@ -795,9 +799,16 @@ async fn run_steps(config: &Path, member_key: &str, steps: Vec<Value>) -> Vec<Va
 #[test]
 #[ignore = "stdio fixture"]
 fn fake_mcp_server() {
-    let Some(log) = env::var_os(SERVER_LOG) else {
+    let Some(log) = env::var_os(SERVER_LOG).map(PathBuf::from) else {
         return;
     };
+    // A variable that is already set in the shell must not make `--ignored` write to its path.
+    if !log
+        .parent()
+        .is_some_and(|dir| dir.join(RUN_MARKER).exists())
+    {
+        return;
+    }
     let record = |line: String| {
         let mut file = fs::OpenOptions::new()
             .append(true)

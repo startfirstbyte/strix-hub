@@ -100,7 +100,7 @@ A **Call MCP tool** card appears when the tool is set to **Ask**. The agent's tu
 - **Deny** refuses the call. The tool does not run.
 - If you do not answer within 5 minutes, the card expires and the tool does not run. Ask the agent again.
 
-A server set to **Allow** shows no card.
+A tool set to **Allow** shows no card.
 
 ## Troubleshooting
 
