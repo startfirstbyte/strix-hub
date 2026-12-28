@@ -7,8 +7,8 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use super::{TaskStatus, WaitingOn, retry, short_summary};
-use crate::{hub::room_members, permissions::REQUEST_TTL_SECS, text};
+use super::{TaskStatus, WaitingOn, question, retry, short_summary};
+use crate::{harness, hub::room_members, permissions::REQUEST_TTL_SECS, text};
 
 /// An unfinished task that another task depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -16,6 +16,14 @@ pub(crate) struct BlockingTask {
     pub(crate) id: i64,
     pub(crate) label: String,
     pub(crate) title: String,
+}
+
+/// What the assignee asked the user, in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct TaskAsk {
+    pub(crate) text: String,
+    /// The reply that asked, when the Hub kept which message it was.
+    pub(crate) message_id: Option<i64>,
 }
 
 /// What holds a task. Times are Unix seconds.
@@ -30,6 +38,9 @@ pub(crate) enum TaskWait {
     },
     User {
         question: Option<String>,
+        /// Absent when the wait is a gate or review decision, which the task's controls make, and
+        /// while the assignee's turn still runs.
+        ask: Option<TaskAsk>,
     },
     /// `retry_at` is set when the provider that must answer is out of quota.
     Provider {
@@ -118,8 +129,11 @@ impl Blockers {
         }
         Ok(match task.waiting_on.and_then(WaitingOn::parse) {
             Some(WaitingOn::User) => {
-                let question = question(conn, task)?;
-                Shown::new("needs_user", Some(TaskWait::User { question }))
+                let wait = TaskWait::User {
+                    question: summary(conn, task)?,
+                    ask: full_ask(conn, room_id, task)?,
+                };
+                Shown::new("needs_user", Some(wait))
             }
             Some(WaitingOn::Provider) => waiting_for_provider(conn, room_id, task)?,
             None => Shown::new(task.status.as_str(), None),
@@ -224,7 +238,7 @@ fn waiting_for_provider(conn: &Connection, room_id: i64, task: &Subject) -> Resu
         state: "waiting_provider",
         waiting_for: target.map(|(_, label)| label),
         wait: Some(TaskWait::Provider {
-            question: question(conn, task)?,
+            question: summary(conn, task)?,
             retry_at,
         }),
     })
@@ -251,12 +265,44 @@ fn target_provider(
     Ok(last_message(conn, task)?.as_deref().and_then(named_in))
 }
 
-/// What the assignee asked: the note of the wait, else its last message on the task.
-fn question(conn: &Connection, task: &Subject) -> Result<Option<String>> {
+/// What the assignee asked, shortened: the note of the wait, else its last message on the task.
+fn summary(conn: &Connection, task: &Subject) -> Result<Option<String>> {
     if let Some(question) = task.note.and_then(short_summary) {
         return Ok(Some(question));
     }
     Ok(last_message(conn, task)?.as_deref().and_then(short_summary))
+}
+
+/// The question in full: the reply that asked, else the note, else the last message on the task.
+fn full_ask(conn: &Connection, room_id: i64, task: &Subject) -> Result<Option<TaskAsk>> {
+    if harness::pending_completion(conn, task.id)?.is_some() || replying(conn, task.member_id)? {
+        return Ok(None);
+    }
+    let asked = question::reply(conn, room_id, task.member_id, task.id, task.note)?;
+    if let Some((id, text)) = asked {
+        return Ok(Some(TaskAsk {
+            text,
+            message_id: Some(id),
+        }));
+    }
+    let text = match task.note.filter(|note| !note.trim().is_empty()) {
+        Some(note) => Some(note.to_owned()),
+        None => last_message(conn, task)?,
+    };
+    Ok(text.map(|text| TaskAsk {
+        text,
+        message_id: None,
+    }))
+}
+
+/// Whether a turn that the Hub started for the member still runs. Its reply is not posted yet, so
+/// the question is not complete and an answer could be asked for twice.
+fn replying(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT launched_by_hub = 1 AND status = 'working' FROM members WHERE id = ?1",
+        [member_id],
+        |r| r.get(0),
+    )?)
 }
 
 fn last_message(conn: &Connection, task: &Subject) -> Result<Option<String>> {

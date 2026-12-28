@@ -13,6 +13,8 @@ use crate::{
     text,
 };
 
+mod question;
+
 fn hub() -> Hub {
     Hub::new(db::open_in_memory().unwrap())
 }
@@ -5023,7 +5025,11 @@ fn a_wait_for_the_user_shows_the_question() {
     assert_eq!(view["state"], "needs_user");
     assert_eq!(
         view["wait"],
-        serde_json::json!({"kind": "user", "question": "Which color?"})
+        serde_json::json!({
+            "kind": "user",
+            "question": "Which color?",
+            "ask": {"text": "Which color?", "message_id": null},
+        })
     );
 }
 

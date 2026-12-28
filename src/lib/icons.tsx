@@ -48,6 +48,7 @@ export const Icon = {
   arrowUp: (s?: number) => <I size={s}><path d="M12 19V5m-6 6 6-6 6 6" /></I>,
   shield: (s?: number) => <I size={s}><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z" /></I>,
   chevronDown: (s?: number) => <I size={s}><path d="m6 9 6 6 6-6" /></I>,
+  chevronLeft: (s?: number) => <I size={s}><path d="m15 6-6 6 6 6" /></I>,
   chevronRight: (s?: number) => <I size={s}><path d="m9 6 6 6-6 6" /></I>,
   search: (s?: number) => <I size={s}><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></I>,
   more: (s?: number) => <I size={s}><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></I>,

@@ -195,7 +195,7 @@ export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath
   return (
     <div className="task-talk">
       <h2>
-        Between providers · {taskMessages.length} {taskMessages.length === 1 ? "message" : "messages"}
+        Messages · {taskMessages.length} {taskMessages.length === 1 ? "message" : "messages"}
       </h2>
       {taskMessages.map((m) => {
         const mention = findMentionedTarget(m.body, m.from, members);

@@ -1,6 +1,8 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { loadSidePanels, saveSidePanels } from "../../../lib/viewMemory";
 import {
-  BOTH_PANELS_MIN_WIDTH, closePanel, finishClosing, NO_SIDE_PANELS, openPanel, shownPanels, type SidePanel,
+  BOTH_PANELS_MIN_WIDTH, closePanel, finishClosing, openPanel, parseOpenedPanels, shownPanels,
+  type SidePanel, type SidePanels,
 } from "./sidePanels";
 
 const SLIDE = { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)" };
@@ -35,8 +37,10 @@ function slideOf(panel: SidePanel, main: HTMLElement) {
 }
 
 /** Room info and Canvas beside the chat: which ones show, and the slide when one opens or closes. */
-export function useSidePanels(chatPane: RefObject<HTMLElement | null>, onCanvasClosed: () => void) {
-  const [panels, setPanels] = useState(NO_SIDE_PANELS);
+export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | null>, onCanvasClosed: () => void) {
+  // Restored panels are there from the first frame, so they do not slide in.
+  const [panels, setPanels] = useState<SidePanels>(() => ({ opened: parseOpenedPanels(loadSidePanels(code)), closing: null }));
+  useEffect(() => saveSidePanels(code, panels.opened), [code, panels.opened]);
   const [canvasFull, setCanvasFull] = useState(false);
   const [bothFit, setBothFit] = useState(false);
   const settled = useRef({ panels, canvasFull, shown: shownPanels(panels, bothFit) });

@@ -166,8 +166,9 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
       }
       if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) fit();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture, so the canvas claims these keys before the app zoom listener, whichever mounted first.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [fit, zoomKey]);
 
   // Signature artboards (name + size, not including timing) only fit back when the layout changes, not every poll.

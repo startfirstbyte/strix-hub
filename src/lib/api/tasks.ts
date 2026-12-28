@@ -19,11 +19,19 @@ export interface BlockingTask {
   title: string;
 }
 
+/** What the assignee asked the user, in full. */
+export interface TaskAsk {
+  text: string;
+  /** The reply that asked, when the Hub kept which message it was. */
+  message_id: number | null;
+}
+
 /** Why a task is not progressing. Times are Unix seconds. */
 export type TaskWait =
   | { kind: "dependencies"; tasks: BlockingTask[] }
   | { kind: "approval"; request_id: number }
-  | { kind: "user"; question: string | null }
+  /** `ask` is null when the wait is a gate or review decision, made with the task's controls. */
+  | { kind: "user"; question: string | null; ask: TaskAsk | null }
   | { kind: "provider"; question: string | null; retry_at: number | null }
   | { kind: "quota"; retry_at: number | null }
   | { kind: "retry"; retry_at: number };

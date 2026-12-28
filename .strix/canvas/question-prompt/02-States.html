@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x1600">
+<meta name="strix:group" content="States">
+<title>Strix — Agent question prompt states</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<script>
+  {
+    const p = new URLSearchParams(location.search).get("theme");
+    const q = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      if (p === "night" || (p !== "light" && q.matches)) document.documentElement.dataset.theme = "night";
+      else delete document.documentElement.dataset.theme;
+    };
+    apply();
+    q.addEventListener("change", apply);
+  }
+</script>
+<style>
+  body { background: var(--ground); padding: var(--sp-4) var(--sp-5); }
+  .sheet-head {
+    max-width: 1392px; margin: 0 auto var(--sp-3);
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--sp-2);
+    padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
+  }
+  .sheet-note {
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill);
+    background: var(--surface); border: 1px solid var(--line);
+    font-size: var(--fs-xs); color: var(--ink-2);
+  }
+  .sheet-note kbd {
+    font-family: var(--font-mono); font-size: var(--fs-xs);
+    padding: 0 var(--sp-1); border: 1px solid var(--line); border-radius: var(--r-sm);
+    background: var(--ground); color: var(--ink);
+  }
+  .grid {
+    max-width: 1392px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3); align-items: start;
+  }
+  .state-card {
+    display: flex; flex-direction: column; gap: var(--sp-2);
+    padding: var(--sp-3); border-radius: var(--r-lg);
+    background: var(--surface); border: 1px solid var(--line);
+  }
+  .state-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+  .state-head h2 { font-size: var(--fs); font-weight: 600; }
+  .state-head span { font-size: var(--fs-xs); color: var(--muted); }
+  .mini-composer {
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--r-xl);
+    background: var(--surface); display: flex; align-items: center; justify-content: space-between;
+    font-size: var(--fs-sm); color: var(--muted);
+  }
+  .mini-composer-end { display: inline-flex; align-items: center; gap: var(--sp-2); }
+
+  /* Dismissed task card preview */
+  .task-preview { border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--surface); }
+  .task-preview-head {
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3); background: var(--ground); border-bottom: 1px solid var(--line);
+    font-size: var(--fs-sm);
+  }
+  .task-preview-body { padding: var(--sp-2) var(--sp-3) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+  .task-talk-mini {
+    background: var(--ground); border-radius: var(--r); padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-xs); color: var(--ink-2); display: flex; flex-direction: column; gap: var(--sp-1);
+  }
+  .task-talk-mini h3 { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="sheet-head">
+  <div>
+    <h1>Agent question prompt — States</h1>
+    <p class="small muted">All eight states for issue #113. Clicking a choice selects it; Send submits so one wrong click never approves an action.</p>
+  </div>
+  <div class="sheet-note" aria-label="Keyboard shortcuts">
+    <span><strong>Keyboard:</strong></span>
+    <span><kbd>1</kbd>–<kbd>9</kbd> pick a choice</span>
+    <span>·</span>
+    <span><kbd>Enter</kbd> sends</span>
+    <span>·</span>
+    <span><kbd>Esc</kbd> dismisses</span>
+  </div>
+</header>
+
+<main class="grid">
+  <!-- 1. Choice selected (with visible keyboard focus) -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>1. Choice selected</h2>
+      <span>Single click selects · visible keyboard focus</span>
+    </div>
+    <section class="qp is-flush is-dense" aria-label="Choice selected example">
+      <div class="qp-head">
+        <span class="qp-who c-codex">
+          <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+          Codex · Code
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+        <div class="qp-head-end">
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply"><p>May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?</p></div>
+      </div>
+      <div class="qp-choices" role="radiogroup" aria-label="Choices">
+        <button type="button" class="qp-choice is-focus" role="radio" aria-checked="true">
+          <span class="qp-key">1</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Redact values of 8+ bytes</span>
+            <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+          </span>
+          <span class="qp-rec">Recommended</span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">2</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Keep every exact value</span>
+            <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+          </span>
+        </button>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-input-row">
+          <input class="qp-input" placeholder="Type another answer…" aria-label="Type another answer">
+          <button type="button" class="pri qp-send">Send</button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 2. No option table -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>2. No option table</h2>
+      <span>Question and free-text box only</span>
+    </div>
+    <section class="qp is-flush is-dense" aria-label="No option table example">
+      <div class="qp-head">
+        <span class="qp-who c-codex">
+          <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+          Codex · Code
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+        <div class="qp-head-end">
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply">
+          <p>Which local stdio MCP server command should I use for the integration check?</p>
+          <p class="muted">Example: <code class="inline-code">npx -y @modelcontextprotocol/server-filesystem .</code></p>
+        </div>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-input-row">
+          <input class="qp-input" placeholder="Type another answer…" aria-label="Type your answer">
+          <button type="button" class="pri qp-send" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 3. Four options -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>3. Four options</h2>
+      <span>Number keys 1–4 · Recommended badge</span>
+    </div>
+    <section class="qp is-flush is-dense" aria-label="Four options example">
+      <div class="qp-head">
+        <span class="qp-who c-claude">
+          <span class="prov-badge c-claude" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span>
+          Claude · Planning
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task">#21: Handle multiple waiting tasks from one agent</span>
+        <div class="qp-head-end">
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply"><p>How should Strix route an answer when the same agent has two tasks waiting for you?</p></div>
+      </div>
+      <div class="qp-choices" role="radiogroup" aria-label="Choices">
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">1</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Include the task number in the reply</span>
+            <span class="qp-choice-impact">No Hub change; relies on the agent reading #id</span>
+          </span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">2</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Send task_id with the answer API</span>
+            <span class="qp-choice-impact">Exact routing; requires a small Hub spec first</span>
+          </span>
+          <span class="qp-rec">Recommended</span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">3</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Queue answers one task at a time</span>
+            <span class="qp-choice-impact">Simple UI; hides the second task until the first resumes</span>
+          </span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">4</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Keep current room mention only</span>
+            <span class="qp-choice-impact">Zero backend work; ambiguous when two tasks wait</span>
+          </span>
+        </button>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-input-row">
+          <input class="qp-input" placeholder="Type another answer…" aria-label="Type another answer">
+          <button type="button" class="pri qp-send" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 4. Long question that scrolls -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>4. Long question (scrolls inside panel)</h2>
+      <span>Message box stays visible underneath</span>
+    </div>
+    <div>
+      <section class="qp is-flush is-dense" aria-label="Long question example">
+        <div class="qp-head">
+          <span class="qp-who c-codex">
+            <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+            Codex · Code
+          </span>
+          <span class="qp-sep" aria-hidden="true">·</span>
+          <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+          <div class="qp-head-end">
+            <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="qp-body is-compact" tabindex="0" aria-label="Scrollable question text">
+          <div class="md-reply">
+            <p>During review, Claude flagged that redacting every configured env value broke ordinary settings like <code class="inline-code">true</code>, <code class="inline-code">8080</code>, or <code class="inline-code">info</code> when they appear inside tool results.</p>
+            <p>Proposed rule update for <code class="inline-code">crates/hub/src/mcp_servers/client.rs</code>:</p>
+            <ul>
+              <li>Only redact setting values whose UTF-8 length is 8 bytes or more.</li>
+              <li>Never mutate MCP tool names or JSON result field keys.</li>
+              <li>Keep full redaction on stderr logs and startup error messages.</li>
+              <li>Add regression tests covering short numeric values and nested JSON payloads.</li>
+            </ul>
+            <p>May I apply this updated rule before running the final review round?</p>
+          </div>
+        </div>
+        <div class="qp-choices" role="radiogroup" aria-label="Choices">
+          <button type="button" class="qp-choice" role="radio" aria-checked="true">
+            <span class="qp-key">1</span>
+            <span class="qp-choice-text">
+              <span class="qp-choice-label">Redact values of 8+ bytes</span>
+              <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+            </span>
+            <span class="qp-rec">Recommended</span>
+          </button>
+          <button type="button" class="qp-choice" role="radio" aria-checked="false">
+            <span class="qp-key">2</span>
+            <span class="qp-choice-text">
+              <span class="qp-choice-label">Keep every exact value</span>
+              <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+            </span>
+          </button>
+        </div>
+        <div class="qp-foot">
+          <div class="qp-input-row">
+            <input class="qp-input" placeholder="Type another answer…" aria-label="Type another answer">
+            <button type="button" class="pri qp-send">Send</button>
+          </div>
+        </div>
+      </section>
+      <div class="mini-composer" aria-label="Message box stays visible">
+        <span>Message Claude, or @</span>
+        <span class="mini-composer-end"><span class="xs">Full access</span><span>↑</span></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Two tasks waiting -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>5. Two tasks waiting</h2>
+      <span>Pager switches between waiting tasks</span>
+    </div>
+    <section class="qp is-flush is-dense" id="pager-demo" aria-label="Two waiting tasks example">
+      <div class="qp-head">
+        <span class="qp-who c-codex" id="pager-who">
+          <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+          <span>Codex · Code</span>
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task" id="pager-task">#18: Connect the Hub to stdio MCP servers</span>
+        <div class="qp-head-end">
+          <div class="qp-pager" role="group" aria-label="Waiting tasks">
+            <button type="button" class="btn icon-btn-sm" id="pager-prev" aria-label="Previous waiting task" disabled>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <span class="qp-pager-count" id="pager-count">1 of 2</span>
+            <button type="button" class="btn icon-btn-sm" id="pager-next" aria-label="Next waiting task">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+          </div>
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply"><p id="pager-question">May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?</p></div>
+      </div>
+      <div class="qp-choices" role="radiogroup" aria-label="Choices">
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">1</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Redact values of 8+ bytes</span>
+            <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+          </span>
+          <span class="qp-rec">Recommended</span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">2</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Keep every exact value</span>
+            <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+          </span>
+        </button>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-input-row">
+          <input class="qp-input" placeholder="Type another answer…" aria-label="Type another answer">
+          <button type="button" class="pri qp-send" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 6. Sending -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>6. Sending</h2>
+      <span>Controls locked while posting answer</span>
+    </div>
+    <section class="qp is-flush is-dense" aria-label="Sending state example" aria-busy="true">
+      <div class="qp-head">
+        <span class="qp-who c-codex">
+          <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+          Codex · Code
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+        <div class="qp-head-end">
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply"><p>May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?</p></div>
+      </div>
+      <div class="qp-choices" role="radiogroup" aria-label="Choices">
+        <button type="button" class="qp-choice" role="radio" aria-checked="true" disabled>
+          <span class="qp-key">1</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Redact values of 8+ bytes</span>
+            <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+          </span>
+          <span class="qp-rec">Recommended</span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false" disabled>
+          <span class="qp-key">2</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Keep every exact value</span>
+            <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+          </span>
+        </button>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-input-row">
+          <input class="qp-input" placeholder="Type another answer…" aria-label="Type another answer" disabled>
+          <button type="button" class="pri qp-send" disabled>
+            <span class="qp-spin" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity=".25"/><path d="M12 3a9 9 0 0 1 9 9"/></svg></span>
+            Sending…
+          </button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 7. Send failed -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>7. Send failed</h2>
+      <span>Typed answer kept · inline error shown</span>
+    </div>
+    <section class="qp is-flush is-dense" aria-label="Send failed example">
+      <div class="qp-head">
+        <span class="qp-who c-codex">
+          <span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+          Codex · Code
+        </span>
+        <span class="qp-sep" aria-hidden="true">·</span>
+        <span class="qp-task">#18: Connect the Hub to stdio MCP servers</span>
+        <div class="qp-head-end">
+          <button type="button" class="btn icon-btn-sm qp-close" aria-label="Dismiss question">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="qp-body">
+        <div class="md-reply"><p>May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?</p></div>
+      </div>
+      <div class="qp-choices" role="radiogroup" aria-label="Choices">
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">1</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Redact values of 8+ bytes</span>
+            <span class="qp-choice-impact">Protects longer secrets; short values stay visible</span>
+          </span>
+          <span class="qp-rec">Recommended</span>
+        </button>
+        <button type="button" class="qp-choice" role="radio" aria-checked="false">
+          <span class="qp-key">2</span>
+          <span class="qp-choice-text">
+            <span class="qp-choice-label">Keep every exact value</span>
+            <span class="qp-choice-impact">Safest for secrets; normal settings can break results</span>
+          </span>
+        </button>
+      </div>
+      <div class="qp-foot">
+        <div class="qp-error" role="alert">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><circle cx="12" cy="16" r=".8" fill="currentColor"/></svg>
+          <span>Could not send answer: Hub disconnected. Your answer is kept — try Send again.</span>
+        </div>
+        <div class="qp-input-row">
+          <input class="qp-input is-err" value="Yes, redact 8+ byte values and leave tool and field names intact." aria-label="Type another answer" aria-invalid="true">
+          <button type="button" class="pri qp-send">Send</button>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- 8. Dismissed -->
+  <section class="state-card">
+    <div class="state-head">
+      <h2>8. Dismissed</h2>
+      <span>Prompt hidden · reopen from task card</span>
+    </div>
+    <div>
+      <div class="task-preview">
+        <div class="task-preview-head">
+          <span class="tag c-codex">Codex · Code</span>
+          <span class="cut grow"><strong>#18: Connect the Hub to stdio MCP servers</strong></span>
+          <span class="xs" style="color: var(--warn); font-weight: 600;">Waiting for you</span>
+        </div>
+        <div class="task-preview-body">
+          <div class="task-wait">
+            <b>You need to answer.</b>
+            <button type="button" class="task-link is-focus">Show question</button>
+          </div>
+          <div class="task-talk-mini">
+            <h3>Messages · 2 messages</h3>
+            <div><strong class="c-codex">Codex:</strong> Issue #18 is implemented locally and awaiting independent review.</div>
+            <div><strong class="c-claude">Claude:</strong> Found 1 P1, 5 P2 and 2 P3 issues.</div>
+          </div>
+        </div>
+      </div>
+      <div class="mini-composer" aria-label="Message box with prompt dismissed">
+        <span>Message Claude, or @</span>
+        <span class="mini-composer-end"><span class="xs">Full access</span><span>↑</span></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const tasks = [
+    {
+      who: "Codex · Code",
+      task: "#18: Connect the Hub to stdio MCP servers",
+      question: "May I change the approved rule so that only setting values of 8 or more characters are hidden, and tool names and result field names are never changed?",
+    },
+    {
+      who: "Claude · Code",
+      task: "#22: Update task wait links in the room timeline",
+      question: "Should dismissing the prompt remember its state per room, or reopen when a new waiting task arrives?",
+    },
+  ];
+  let idx = 0;
+  const prevBtn = document.getElementById("pager-prev");
+  const nextBtn = document.getElementById("pager-next");
+  const countEl = document.getElementById("pager-count");
+  const whoEl = document.getElementById("pager-who").querySelector("span:last-child");
+  const taskEl = document.getElementById("pager-task");
+  const qEl = document.getElementById("pager-question");
+
+  function renderPager() {
+    const t = tasks[idx];
+    whoEl.textContent = t.who;
+    taskEl.textContent = t.task;
+    qEl.textContent = t.question;
+    countEl.textContent = `${idx + 1} of ${tasks.length}`;
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === tasks.length - 1;
+  }
+  prevBtn.addEventListener("click", () => { if (idx > 0) { idx -= 1; renderPager(); } });
+  nextBtn.addEventListener("click", () => { if (idx < tasks.length - 1) { idx += 1; renderPager(); } });
+</script>
+</body>
+</html>

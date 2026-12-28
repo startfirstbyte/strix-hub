@@ -9,6 +9,7 @@ mod dispatch;
 mod gate_timeouts;
 mod handoff;
 mod plan;
+mod question;
 pub(crate) mod quota;
 pub(crate) mod retry;
 mod settlement;
@@ -16,6 +17,7 @@ mod stage_history;
 mod status;
 mod wait;
 pub(crate) use gate_timeouts::gate_timeout_loop;
+pub(crate) use question::forget_room as forget_room_questions;
 pub(crate) use settlement::TaskTurnOutcome;
 pub(crate) use status::cancel_tasks_at_v17;
 #[cfg(test)]

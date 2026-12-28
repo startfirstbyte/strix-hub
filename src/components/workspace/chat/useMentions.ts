@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { Member, ProjectFile } from "../../../lib/api";
+import { mentionName } from "../../../lib/mention";
 import { useProjectFiles } from "./ProjectPicker";
 
 /** Find the `@query` token right in front of the pointer (at the beginning of the line or behind the white space). */
@@ -42,7 +43,8 @@ export function useMentions({
   const lookup = useProjectFiles(code, "", mention?.query ?? "", false, showProjectFiles && !!mention?.query);
   const fileMatches = lookup?.data?.entries.filter(file => !file.dir).slice(0, 5) ?? [];
   const suggestMatches = mention
-    ? providers.filter(member => member.label.toLowerCase().startsWith(mention.query.toLowerCase()))
+    // A query has no spaces, so the name without them covers the label's own prefix too.
+    ? providers.filter(member => mentionName(member.label).toLowerCase().startsWith(mention.query.toLowerCase()))
     : [];
   const count = suggestMatches.length + fileMatches.length + Number(showProjectFiles);
   const suggestOpen = !!mention && !isDismissed && count > 0;
@@ -86,6 +88,7 @@ export function useMentions({
   }
 
   function insertChipMention(label: string) {
+    const name = mentionName(label);
     const el = inputRef.current;
     const pos =
       el && document.activeElement === el
@@ -93,12 +96,12 @@ export function useMentions({
         : Math.min(cursor, text.length);
     const active = matchMention(text, pos);
     if (active) {
-      applyMention(active.start, active.end, label);
+      applyMention(active.start, active.end, name);
       return;
     }
     const before = text.slice(0, pos);
     const needSpace = before.length > 0 && !/\s$/.test(before);
-    applyMention(pos, pos, label, needSpace);
+    applyMention(pos, pos, name, needSpace);
   }
 
   function resetMentions() {
@@ -110,7 +113,7 @@ export function useMentions({
   function selectSuggestion(index: number) {
     const provider = suggestMatches[index];
     if (provider) {
-      insertAutocompleteMention(provider.label);
+      insertAutocompleteMention(mentionName(provider.label));
       return;
     }
     const file = fileMatches[index - suggestMatches.length];

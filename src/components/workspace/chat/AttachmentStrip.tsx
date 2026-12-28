@@ -7,7 +7,7 @@ export default function AttachmentStrip({
   onRetry,
   onRemove,
 }: {
-  pending: PendingFile[];
+  pending: readonly PendingFile[];
   sending: boolean;
   onRetry: (localId: string) => void;
   onRemove: (localId: string) => void;

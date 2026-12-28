@@ -25,6 +25,7 @@ export function TaskBlock({
   onOpenPath,
   onOpenTask,
   onOpenApproval,
+  onShowQuestion,
 }: TaskBlockProps) {
   const byTaskId = useMemo(() => groupTaskMessages(messages), [messages]);
   if (!plan.tasks.length) return null;
@@ -45,6 +46,7 @@ export function TaskBlock({
           onOpenPath={onOpenPath}
           onOpenTask={onOpenTask}
           onOpenApproval={onOpenApproval}
+          onShowQuestion={onShowQuestion}
         />
       ))}
     </div>

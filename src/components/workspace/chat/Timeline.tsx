@@ -30,6 +30,7 @@ type TimelineProps = Pick<ChatProps,
   stickRef: RefObject<boolean>;
   onOpenSkill?: (skill: MessageSkill) => void;
   onError: (error: string | null) => void;
+  onShowQuestion: (taskId: number) => void;
 };
 
 export default function Timeline(props: TimelineProps) {
@@ -156,6 +157,7 @@ export default function Timeline(props: TimelineProps) {
         onOpenPath={props.onOpenPath}
         onOpenTask={openTask}
         onOpenApproval={openApproval}
+        onShowQuestion={props.onShowQuestion}
       />
     );
   }

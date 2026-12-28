@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { Icon } from "../../lib/icons";
 import { LIGHT_SWATCH, NIGHT_SWATCH, THEMES, applyTheme, savedTheme, type ThemeId } from "../../lib/theme";
+import { ZOOM_LEVELS, changeZoom, currentZoom, subscribeZoom } from "../../lib/zoom";
 import WindowControls from "./WindowControls";
 
 type ThemeOption = typeof THEMES[number];
@@ -11,6 +12,23 @@ function swatchStyle(option: ThemeOption): SwatchStyle {
   if (!option.swatch) return { "--sw-a": LIGHT_SWATCH[1], "--sw-b": NIGHT_SWATCH[1], "--sw-dot": "transparent" };
   const [ground, surface, accent] = option.swatch;
   return { "--sw-a": surface, "--sw-b": ground, "--sw-dot": accent };
+}
+
+const isDesktopApp = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function ZoomControls() {
+  const zoom = useSyncExternalStore(subscribeZoom, currentZoom, currentZoom);
+  return <>
+    <div className="settings-title muted xs">Zoom</div>
+    <div className="zoom-row" role="group" aria-label="Zoom">
+      <button role="menuitem" className="btn icon-btn-sm" aria-label="Zoom out (Ctrl -)" title="Zoom out (Ctrl -)"
+        disabled={zoom === ZOOM_LEVELS[0]} onClick={() => changeZoom("out")}>{Icon.minus(16)}</button>
+      <button role="menuitem" className="btn" aria-label="Reset zoom (Ctrl 0)" title="Reset zoom (Ctrl 0)"
+        onClick={() => changeZoom("reset")}>{Math.round(zoom * 100)}%</button>
+      <button role="menuitem" className="btn icon-btn-sm" aria-label="Zoom in (Ctrl +)" title="Zoom in (Ctrl +)"
+        disabled={zoom === ZOOM_LEVELS[ZOOM_LEVELS.length - 1]} onClick={() => changeZoom("in")}>{Icon.plus(16)}</button>
+    </div>
+  </>;
 }
 
 function SettingsMenu() {
@@ -40,6 +58,7 @@ function SettingsMenu() {
           <span className="sr">{option.hint}</span>
         </button>)}
       </div>
+      {isDesktopApp() && <ZoomControls />}
     </div>}
   </div>;
 }
@@ -56,7 +75,7 @@ export default function AppHeader({ open, onToggle, roomHeader, previewWindow = 
       title={label} onClick={onToggle}>{Icon.sidebar(16)}</button>
     <div className="header-content" ref={roomHeader} data-tauri-drag-region="" />
     <SettingsMenu />
-    {(previewWindow || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window)) &&
+    {(previewWindow || isDesktopApp()) &&
       <WindowControls preview={previewWindow} />}
   </header>;
 }

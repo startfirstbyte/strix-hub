@@ -215,6 +215,7 @@ impl Hub {
              WHERE member_id IN (SELECT id FROM members WHERE room_id = ?1)",
             [room],
         )?;
+        crate::tasks::forget_room_questions(&tx, room)?;
         // Every other table with room or member rows cascades from the room.
         tx.execute(
             "DELETE FROM settings WHERE key = 'manual_title:' || ?1",
