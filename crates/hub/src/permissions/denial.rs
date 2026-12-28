@@ -7,6 +7,12 @@ pub(crate) enum DenialSource {
     User,
     Expired,
     WritePolicy,
+    /// The user's policy for an MCP tool.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Agent tools call the gate in #21")
+    )]
+    Policy,
     NotReviewable,
     TurnEnded,
     ProviderExit,
@@ -20,6 +26,7 @@ impl DenialSource {
             Self::User => "user",
             Self::Expired => "expired",
             Self::WritePolicy => "write_policy",
+            Self::Policy => "policy",
             Self::NotReviewable => "not_reviewable",
             Self::TurnEnded => "turn_ended",
             Self::ProviderExit => "provider_exit",
@@ -46,6 +53,7 @@ fn safe_tool(tool: &str) -> &'static str {
         "Task" => "Task",
         "SkillScript" => "SkillScript",
         "SkillScriptAdd" => "SkillScriptAdd",
+        "McpTool" => "McpTool",
         _ => "unknown",
     }
 }

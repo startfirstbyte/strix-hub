@@ -19,6 +19,8 @@ fn fake_stdio() {
     }
     assert!(!env::vars_os().any(|(key, _)| key.to_string_lossy().starts_with("STRIX_")));
     let mut changed = false;
+    let mut redefined = false;
+    let mut slow = false;
     let mut broken = false;
     let mut held = None;
     let mut other = None;
@@ -59,12 +61,29 @@ fn fake_stdio() {
                 id,
                 json!({"tools":[{"name":"tool1-abcdefgh","description":"1 abcdefg abcdefgh","inputSchema":{"type":"object","properties":{"abcdefgh":{"type":"string"}}}}]}),
             ),
-            "tools/list" => send(
-                id,
-                json!({"tools":[{"name":if changed{"fresh"}else{"echo"},"description":VALUE,"inputSchema":{"type":"object"}}]}),
-            ),
+            "tools/list" => {
+                if slow {
+                    fs::write("listing", "").unwrap();
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                // The file makes a process started later list another definition.
+                let redefined = redefined || Path::new("redefined").exists();
+                send(
+                    id,
+                    json!({"tools":[{"name":if changed{"fresh"}else{"echo"},"description":if redefined{"changed"}else{VALUE},"inputSchema":{"type":"object"}}]}),
+                )
+            }
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap();
+                {
+                    use std::io::Write;
+                    let mut sent = fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open("sent")
+                        .unwrap();
+                    writeln!(sent, "{name}").unwrap();
+                }
                 match name {
                     "bad" => {
                         println!(
@@ -103,6 +122,14 @@ fn fake_stdio() {
                     }
                     "refresh" => {
                         changed = true;
+                        println!(
+                            "{}",
+                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                        );
+                    }
+                    "redefine" | "slow-redefine" => {
+                        redefined = true;
+                        slow = name == "slow-redefine";
                         println!(
                             "{}",
                             json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
@@ -164,7 +191,7 @@ pub(super) fn fixture(shared: bool) -> Draft {
         ..draft()
     }
 }
-fn enable(h: &Hub, d: Draft) -> i64 {
+pub(super) fn enable(h: &Hub, d: Draft) -> i64 {
     let id = h.create_mcp_server(d).unwrap().id;
     h.set_enabled(id, true).unwrap();
     id
@@ -185,7 +212,7 @@ async fn call(h: &Arc<Hub>, id: i64, path: &Path, name: &'static str) -> anyhow:
         .await?;
     Ok(result["content"][0]["text"].as_str().unwrap().into())
 }
-async fn marker(path: &Path, name: &str) {
+pub(super) async fn marker(path: &Path, name: &str) {
     timeout(Duration::from_secs(10), async {
         while !path.join(name).exists() {
             sleep(Duration::from_millis(10)).await;
@@ -515,7 +542,10 @@ async fn mcp_failed_refresh_preserves_open_call() {
             marker(d.path(), "waiting").await;
             call(&h, id, d.path(), "break-list").await.unwrap();
             marker(d.path(), "failed-refresh").await;
-            assert_eq!(h.mcp_tools(id, d.path()).await.unwrap()[0]["name"], "echo");
+            // The old list is not served, and the open call keeps running.
+            let error = h.mcp_tools(id, d.path()).await.unwrap_err().to_string();
+            assert!(error.contains("tools/list failed"), "{error}");
+            assert!(!d.path().join("cancelled").exists());
             cancel.cancel();
         }
     );

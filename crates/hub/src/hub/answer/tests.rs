@@ -699,6 +699,20 @@ fn the_context_says_who_is_running_and_what_waits() {
     let asked = f.ask_blocked(teammate, "build it");
     f.admit(teammate);
     card(teammate, "cargo build");
+    let caller = f
+        .hub
+        .launch_test_agent(&f.room.code, Provider::Antigravity, &["Code"])
+        .unwrap();
+    f.ask_blocked(caller, "call it");
+    f.admit(caller);
+    f.hub
+        .conn()
+        .execute(
+            "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, command)
+             SELECT room_id, id, app, 'McpTool', ?2 FROM members WHERE id = ?1",
+            params![caller, "blender: echo\n{\"code\": \"private-arguments\"}"],
+        )
+        .unwrap();
     let other = f
         .hub
         .create_room("", "Other", f._dir.path().to_str(), "review")
@@ -721,6 +735,11 @@ fn the_context_says_who_is_running_and_what_waits() {
         "{prompt}"
     );
     assert!(prompt.contains("another room"), "{prompt}");
+    assert!(
+        prompt.contains("waiting for the user to approve McpTool: blender: echo"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("private-arguments"), "{prompt}");
     assert!(
         prompt.contains("waiting for the user to approve a request"),
         "{prompt}"

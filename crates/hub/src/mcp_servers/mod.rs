@@ -1,13 +1,11 @@
 //! Local MCP storage and stdio clients. Run credential operations on blocking threads.
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "Policy enforcement and agent calls arrive in #20–21"
-    )
+    expect(dead_code, reason = "Agent tools call the gate in #21")
 )]
 pub(crate) mod client;
 mod fingerprint;
+pub(crate) mod gate;
 pub(crate) use fingerprint::fingerprint;
 mod secrets;
 mod signature;

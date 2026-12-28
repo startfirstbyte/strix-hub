@@ -1,87 +1,23 @@
-use super::{Owner, Status};
+mod tools;
+
+use super::{Owner, Status, ToolCall};
 use anyhow::{Result, anyhow, bail};
 use rmcp::{
-    ClientHandler, Peer, RoleClient, ServiceExt,
-    model::{CallToolRequest, CallToolRequestParams, ServerResult},
-    service::NotificationContext,
+    ServiceExt,
+    model::{CallToolRequest, ServerResult},
 };
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     process::{ChildStdin, ChildStdout},
-    sync::Notify,
     task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
-struct Changes(Arc<Notify>);
-impl ClientHandler for Changes {
-    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
-        self.0.notify_one();
-    }
-}
-
-fn redact(value: &mut Value, secrets: &[String]) {
-    match value {
-        Value::String(text) => {
-            for secret in secrets {
-                if text.contains(secret) {
-                    *text = text.replace(secret, "[redacted]");
-                }
-            }
-        }
-        Value::Array(values) => {
-            for v in values {
-                redact(v, secrets);
-            }
-        }
-        Value::Object(fields) => {
-            for field in fields.values_mut() {
-                redact(field, secrets);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
+use tools::{Changes, Handler, ToolList, redact};
 
 impl Owner {
-    async fn list(
-        hub: &std::sync::Weak<crate::Hub>,
-        id: i64,
-        revision: i64,
-        peer: &Peer<RoleClient>,
-        secrets: &[String],
-    ) -> Result<Value> {
-        let tools = peer
-            .list_all_tools()
-            .await
-            .map_err(|_| anyhow!("MCP tools/list failed"))?;
-        let mut values = tools
-            .into_iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()?;
-        for value in &mut values {
-            // Only a tool definition's top-level name identifies the tool.
-            if let Some(fields) = value.as_object_mut() {
-                for (key, field) in fields {
-                    if key != "name" {
-                        redact(field, secrets);
-                    }
-                }
-            }
-        }
-        let hub = hub.upgrade().ok_or_else(|| anyhow!("Hub stopped"))?;
-        let values = hub
-            .run_blocking(move |hub| {
-                hub.save_tool_list(id, revision, &values)?;
-                Ok(values)
-            })
-            .await
-            .map_err(|_| anyhow!("Cannot save MCP tool list for this revision"))?;
-        Ok(Value::Array(values))
-    }
-
     pub(super) async fn session(
         &mut self,
         id: i64,
@@ -89,14 +25,22 @@ impl Owner {
         stdio: (ChildStdout, ChildStdin),
         secrets: Arc<Vec<String>>,
     ) -> Result<()> {
-        let changed = Arc::new(Notify::new());
-        let (service, mut tools) = tokio::time::timeout_at(self.deadline, async {
-            let service = Changes(changed.clone())
+        let changes = Arc::new(Changes::default());
+        let (service, tools) = tokio::time::timeout_at(self.deadline, async {
+            let service = Handler(changes.clone())
                 .serve(stdio)
                 .await
                 .map_err(|_| anyhow!("MCP initialization failed"))?;
-            let tools = Self::list(&self.hub, id, revision, service.peer(), &secrets).await?;
-            Ok::<_, anyhow::Error>((service, tools))
+            let tools = ToolList::read_first(
+                self.hub.clone(),
+                (id, revision),
+                service.peer().clone(),
+                secrets,
+                self.limits.startup,
+                changes.clone(),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((service, Arc::new(tools)))
         })
         .await
         .map_err(|_| anyhow!("MCP startup timed out"))??;
@@ -111,7 +55,6 @@ impl Owner {
         {
             bail!("MCP connection closed");
         }
-        let peer = service.peer().clone();
         let closed = service.waiting();
         tokio::pin!(closed);
         let mut calls = JoinSet::new();
@@ -131,62 +74,81 @@ impl Owner {
                 request = self.inbox.recv() => {
                     let Some(request) = request else { return Ok(()) };
                     idle.as_mut().reset(tokio::time::Instant::now() + self.limits.idle);
-                    if let Some(tool) = request.tool {
-                        let peer = peer.clone();
-                        let secrets = secrets.clone();
-                        let limit = self.limits.call;
-                        calls.spawn(async move {
-                            let result = call(id, peer, tool, request.cancel, limit, &secrets).await;
-                            if result.is_err() {
-                                tracing::warn!(server=id, "MCP call failed");
-                            }
-                            // On disconnect drop the reply so the caller waits for teardown.
-                            if result.as_ref().is_err_and(|e| e.is::<rmcp::ServiceError>()) {
-                                return Err(());
-                            }
-                            // The caller may already have cancelled.
-                            drop(request.reply.send(super::Response::Finished(result)));
-                            Ok(())
-                        });
-                    } else {
-                        drop(request.reply.send(super::Response::Finished(Ok(tools.clone()))));
-                    }
+                    calls.spawn(answer(tools.clone(), request, self.limits.call));
                 }
                 _ = &mut idle, if calls.is_empty() => return Ok(()),
                 Some(result) = refresh.join_next(), if !refresh.is_empty() => {
-                    if let Ok(Ok(Ok(updated))) = result {
-                        tools = updated;
-                    } else {
-                        tracing::warn!(server=id, "MCP tool refresh failed, retaining previous list");
+                    if !matches!(result, Ok(Ok(_))) {
+                        tracing::warn!(server=id, "MCP tool refresh failed, the list is unverified");
                     }
                 }
-                _ = changed.notified(), if refresh.is_empty() => {
-                    let (hub, peer, secrets) = (self.hub.clone(), peer.clone(), secrets.clone());
-                    let limit = self.limits.startup;
-                    refresh.spawn(async move {
-                        timeout(limit, Self::list(&hub, id, revision, &peer, &secrets)).await
-                    });
+                _ = changes.notified(), if refresh.is_empty() => {
+                    let tools = tools.clone();
+                    refresh.spawn(async move { tools.verified().await });
                 }
             }
         }
     }
 }
 
+/// Answer one request. An `Err` means the connection is lost.
+async fn answer(tools: Arc<ToolList>, request: super::Request, limit: Duration) -> Result<(), ()> {
+    let super::Request {
+        tool,
+        cancel,
+        reply,
+        ..
+    } = request;
+    let result = match tool {
+        Some(tool) => {
+            let result = call(&tools, tool, cancel, limit).await;
+            if result.is_err() {
+                tracing::warn!(server = tools.id(), "MCP call failed");
+            }
+            result
+        }
+        None => unless_cancelled(&cancel, tools.verified()).await,
+    };
+    // On disconnect drop the reply so the caller waits for teardown.
+    if result.as_ref().is_err_and(|e| e.is::<rmcp::ServiceError>()) {
+        return Err(());
+    }
+    // The caller may already have cancelled.
+    drop(reply.send(super::Response::Finished(result)));
+    Ok(())
+}
+
+async fn unless_cancelled<T>(
+    cancel: &CancellationToken,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("MCP call cancelled"),
+        done = work => done,
+    }
+}
+
+/// Send `tools/call` once. A call with an approved definition is sent only if this process lists
+/// that definition now.
 async fn call(
-    id: i64,
-    peer: Peer<RoleClient>,
-    tool: CallToolRequestParams,
+    tools: &ToolList,
+    tool: ToolCall,
     cancel: CancellationToken,
     limit: Duration,
-    secrets: &[String],
 ) -> Result<Value> {
+    let ToolCall { params, approved } = tool;
+    if let Some(approved) = approved {
+        unless_cancelled(&cancel, tools.require(&params.name, &approved)).await?;
+    }
+    let (id, peer, secrets) = (tools.id(), tools.peer(), tools.secrets());
     let deadline = sleep(limit);
     tokio::pin!(deadline);
     let mut request = tokio::select! {
         biased;
         _ = cancel.cancelled() => bail!("MCP call cancelled"),
         _ = &mut deadline => bail!("MCP call timed out"),
-        sent = peer.send_cancellable_request(CallToolRequest::new(tool).into(), Default::default()) => sent?,
+        sent = peer.send_cancellable_request(CallToolRequest::new(params).into(), Default::default()) => sent?,
     };
     let message = tokio::select! {
         biased;

@@ -1,4 +1,4 @@
-//! Internal only. No transport may dispatch here before the policy check in #20.
+//! Internal only. Agents reach tools through the policy gate in `gate.rs`, never through this.
 mod process;
 mod protocol;
 
@@ -25,6 +25,8 @@ struct Limits {
     startup: Duration,
     call: Duration,
     idle: Duration,
+    /// How long an approval card waits for the user.
+    card: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for Limits {
             startup: Duration::from_secs(60),
             call: Duration::from_secs(240),
             idle: Duration::from_secs(600),
+            card: crate::permissions::PERMISSION_PROMPT_WAIT,
         }
     }
 }
@@ -82,31 +85,95 @@ struct Process {
     task: JoinHandle<()>,
 }
 
+/// What a request requires of the process it starts or reuses.
+#[derive(Default)]
+struct Launching {
+    /// Send only to a process of this server revision.
+    revision: Option<i64>,
+    /// Marks the process that a Test starts, so the Test stops only that one.
+    probe: Option<Arc<()>>,
+}
+
+/// One `tools/call`, with the definition it may be sent under.
+struct ToolCall {
+    params: CallToolRequestParams,
+    /// Fingerprint of the approved definition. Only tests send a call without one.
+    approved: Option<String>,
+}
+
 enum Response {
-    Unsent(Option<CallToolRequestParams>),
+    Unsent(Option<ToolCall>),
     Finished(Result<Value>),
 }
 
 struct Request {
     probe: Option<Arc<()>>,
-    tool: Option<CallToolRequestParams>,
+    tool: Option<ToolCall>,
     cancel: CancellationToken,
     reply: oneshot::Sender<Response>,
 }
 
 impl Hub {
     pub(crate) async fn mcp_tools(self: &Arc<Self>, id: i64, folder: &Path) -> Result<Value> {
-        self.mcp_request(id, folder, None, CancellationToken::new(), None)
-            .await
+        self.mcp_request(
+            id,
+            folder,
+            None,
+            CancellationToken::new(),
+            Launching::default(),
+        )
+        .await
     }
+    /// Call a tool without an approval. Only tests may: agents go through the gate.
+    #[cfg(test)]
     pub(crate) async fn mcp_call(
         self: &Arc<Self>,
         id: i64,
         folder: &Path,
-        tool: CallToolRequestParams,
+        params: CallToolRequestParams,
         cancel: CancellationToken,
     ) -> Result<Value> {
-        self.mcp_request(id, folder, Some(tool), cancel, None).await
+        let call = ToolCall {
+            params,
+            approved: None,
+        };
+        self.mcp_request(id, folder, Some(call), cancel, Launching::default())
+            .await
+    }
+    /// Like `mcp_tools`, but start nothing unless the server is still at `revision`.
+    pub(crate) async fn mcp_tools_revision(
+        self: &Arc<Self>,
+        id: i64,
+        revision: i64,
+        folder: &Path,
+    ) -> Result<Value> {
+        let launching = Launching {
+            revision: Some(revision),
+            probe: None,
+        };
+        self.mcp_request(id, folder, None, CancellationToken::new(), launching)
+            .await
+    }
+    /// Call a tool only if the server is still at `revision` and the process that sends lists
+    /// the definition with the fingerprint `approved`.
+    pub(crate) async fn mcp_call_approved(
+        self: &Arc<Self>,
+        (id, revision): (i64, i64),
+        approved: &str,
+        folder: &Path,
+        params: CallToolRequestParams,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        let launching = Launching {
+            revision: Some(revision),
+            probe: None,
+        };
+        let call = ToolCall {
+            params,
+            approved: Some(approved.to_owned()),
+        };
+        self.mcp_request(id, folder, Some(call), cancel, launching)
+            .await
     }
     pub(crate) async fn test_mcp_server(self: &Arc<Self>, id: i64, folder: &Path) -> Result<()> {
         let probe = Arc::new(());
@@ -116,7 +183,10 @@ impl Hub {
                 folder,
                 None,
                 CancellationToken::new(),
-                Some(probe.clone()),
+                Launching {
+                    revision: None,
+                    probe: Some(probe.clone()),
+                },
             )
             .await;
         self.mcp_clients.finish_probe(id, &probe).await;
@@ -127,9 +197,9 @@ impl Hub {
         self: &Arc<Self>,
         id: i64,
         folder: &Path,
-        tool: Option<CallToolRequestParams>,
+        tool: Option<ToolCall>,
         cancel: CancellationToken,
-        probe: Option<Arc<()>>,
+        launching: Launching,
     ) -> Result<Value> {
         ensure!(folder.is_absolute(), "MCP requires a project folder");
         let cancel = cancel.child_token();
@@ -147,7 +217,7 @@ impl Hub {
             let (reply, result) = oneshot::channel();
             let request = Request {
                 tool: pending,
-                probe: probe.clone(),
+                probe: launching.probe.clone(),
                 cancel: cancel.clone(),
                 reply,
             };
@@ -155,7 +225,7 @@ impl Hub {
                 biased;
                 _ = cancel.cancelled() => bail!("MCP call cancelled"),
                 _ = pool.stop.cancelled() => bail!("MCP server stopped"),
-                state = pool.dispatch(self, id, folder, request) => state?,
+                state = pool.dispatch(self, id, folder, launching.revision, request) => state?,
             };
             // A queued request may still be waiting for initialization. Once sent,
             // the call task also observes this token and sends notifications/cancelled.
@@ -193,6 +263,7 @@ impl ServerPool {
         hub: &Arc<Hub>,
         id: i64,
         folder: &Path,
+        expected: Option<i64>,
         request: Request,
     ) -> Result<watch::Receiver<Status>> {
         let limits = hub.mcp_clients.limits;
@@ -224,6 +295,10 @@ impl ServerPool {
             )
             .await
             .map_err(|_| anyhow!("MCP credential lookup timed out"))??;
+            ensure!(
+                expected.is_none_or(|revision| revision == launch.server.revision),
+                "MCP server changed. The tool did not run."
+            );
             let processes = self.processes.lock().await;
             ensure!(!self.stop.is_cancelled(), "MCP server stopped");
             // Loads finish out of order. Revisions only rise, so reload instead of letting an
@@ -337,6 +412,10 @@ impl Manager {
         }
     }
 
+    pub(super) fn card_wait(&self) -> Duration {
+        self.limits.card
+    }
+
     async fn live_pool(&self, id: i64) -> Result<Arc<ServerPool>> {
         loop {
             let pool = {
@@ -409,7 +488,11 @@ impl Manager {
             startup: Duration::from_millis(startup),
             call: Duration::from_millis(call),
             idle: Duration::from_millis(idle),
+            card: self.limits.card,
         };
+    }
+    pub(super) fn test_card_wait(&mut self, millis: u64) {
+        self.limits.card = Duration::from_millis(millis);
     }
     /// Hold the next lookup for `folder` after it has loaded its definition.
     pub(super) fn pause_next_lookup(

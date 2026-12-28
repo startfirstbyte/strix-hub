@@ -121,7 +121,7 @@ Quitting Strix stops every server process. If the Hub process is killed on macOS
 | C13 | Approving a provider card is refused when it is marked dangerous (a shell-text check) or the member is read-only for writing. | [`decide_provider_action`](../../crates/hub/src/permissions/decision.rs), [`live.rs`](../../crates/hub/src/permissions/live.rs) | yes |
 | C14 | A decision copies the card's command into a room event. An approved card from Codex is marked `sending` until the provider path confirms it. | [`decision.rs`](../../crates/hub/src/permissions/decision.rs) | yes |
 | C15 | The writer lock covers one room, and other rooms only when they share a Git working tree. | [`writer_lock_holder`](../../crates/hub/src/agents/scheduler.rs) | yes |
-| C16 | A skill script run is bound to its turn's cancel and exit tokens. | [`in_script_turn`](../../crates/hub/src/skills/run.rs) | yes |
+| C16 | A skill script run is bound to its turn's cancel and exit tokens. | [`while_turn_lasts`](../../crates/hub/src/skills/run.rs) | yes |
 | C17 | The card's command box has no height limit. | [`chat.css`](../../src/styles/chat.css) | yes |
 
 ### Measured Call Limits

@@ -30,7 +30,7 @@ pub(crate) use tests::DenialCapture;
 pub(crate) use full_access::FullAccessGrant;
 pub(crate) use prompt_waits::PromptWaits;
 
-pub(crate) use policy::WritePolicy;
+pub(crate) use policy::{WritePolicy, member_folder};
 pub(crate) use requests::{
     PENDING_REQUEST_FILTER, awaits_decision, expire_room_permissions, expire_task_permissions,
     has_pending_for_task, pending_count,
@@ -40,6 +40,9 @@ pub(crate) use decision::was_approved_always;
 pub(crate) use rules::{is_dangerous, revoke_risky_prefix_rules, well_formed_rule};
 
 const LOG_TARGET: &str = module_path!();
+/// Tool name of the approval card and of blocked-action logs of an MCP server's tool. The card's
+/// first line names the server and tool; the arguments follow and stay off the room's messages.
+pub(crate) const MCP_TOOL: &str = "McpTool";
 /// Requests for authorization that haven't been processed for so long have expired.
 pub(crate) const REQUEST_TTL_SECS: i64 = 24 * 3600;
 /// Interface just about the closest requirement of a room.

@@ -118,7 +118,7 @@ impl Hub {
         name: &str,
     ) -> Result<String> {
         let name = name.to_owned();
-        self.in_script_turn(key, SKILL_SCRIPT_TOOL, |member| {
+        self.while_turn_lasts(key, SKILL_SCRIPT_TOOL, |member| {
             self.review_and_run_script(member, skill_id, name)
         })
         .await
@@ -126,14 +126,14 @@ impl Hub {
 
     /// Do `work` for the agent that holds `key` while its turn lasts. Stopping the turn drops the
     /// work. `tool` names the action in logs.
-    pub(super) async fn in_script_turn<F>(
+    pub(crate) async fn while_turn_lasts<T, F>(
         self: &std::sync::Arc<Self>,
         key: &str,
         tool: &'static str,
         work: impl FnOnce(Member) -> F,
-    ) -> Result<String>
+    ) -> Result<T>
     where
-        F: Future<Output = Result<String>>,
+        F: Future<Output = Result<T>>,
     {
         let key = key.to_owned();
         let (member, cancelled, exited) = self

@@ -176,7 +176,7 @@ impl Hub {
         path: &str,
     ) -> Result<String> {
         let path = path.trim().to_owned();
-        self.in_script_turn(key, SKILL_SCRIPT_ADD_TOOL, |member| {
+        self.while_turn_lasts(key, SKILL_SCRIPT_ADD_TOOL, |member| {
             self.review_and_add_script(member, skill_id, path)
         })
         .await
