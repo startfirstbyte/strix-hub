@@ -1,32 +1,15 @@
-import { useEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useSyncExternalStore, type ClipboardEvent } from "react";
 import { hub, type Attachment, type ProjectFile } from "../../../lib/api";
+import {
+  attachmentDraft,
+  emitAttachmentDraftEvent,
+  onAttachmentDraftEvent,
+  roomDraft,
+  subscribeAttachmentDrafts,
+} from "./attachmentDrafts";
 import { useFileDrop } from "./useFileDrop";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-/** Each running upload holds its whole file in memory as base64, several times over on the way to the Hub. */
-const UPLOAD_CONCURRENCY = 2;
-
-/** Run queued tasks, at most `limit` at once, in the order they were queued. Tasks must not reject. */
-function createQueue(limit: number) {
-  const waiting: (() => Promise<void>)[] = [];
-  let running = 0;
-  function start() {
-    while (running < limit) {
-      const task = waiting.shift();
-      if (!task) return;
-      running += 1;
-      void task().finally(() => {
-        running -= 1;
-        start();
-      });
-    }
-  }
-  return (task: () => Promise<void>) => {
-    waiting.push(task);
-    start();
-  };
-}
-
 export interface PendingFileDetails {
   localId: string;
   source: { file: File } | { path: string; confirmed: boolean };
@@ -122,6 +105,41 @@ export function describeFile(file: File, index: number, fromPaste: boolean): Pen
   };
 }
 
+// Module-wide, so a file linked after returning to a room does not reuse the ID of a chip still waiting there.
+let lastLinkId = 0;
+
+/** Delete the uploaded copy of a removed chip; if that fails, the file stays in `.strix/files/`. */
+function discardUpload(code: string, id: number) {
+  hub.deleteFile(code, id)
+    .then(() => emitAttachmentDraftEvent(code, { kind: "uploadDiscarded" }))
+    .catch(() => {});
+}
+
+/** Runs on after the chat unmounts, so it reads and writes only the room's draft. */
+async function uploadItem(code: string, room: ReturnType<typeof roomDraft>, item: UploadingFile) {
+  // Removed, or its room deleted, while it waited its turn: never read or send it.
+  if (!room.find(item.localId)) return;
+  try {
+    const uploaded = "file" in item.source
+      ? await hub.uploadFile(code, item.name, item.mime, await fileToBase64(item.source.file))
+      : await hub.linkFile(code, item.source.path, item.source.confirmed);
+    if (room.dropped) return;
+    // The chip was removed while loading: delete the saved copy.
+    if (!room.find(item.localId)) return discardUpload(code, uploaded.id);
+    room.replace({ ...item, status: "ready", attachment: uploaded });
+  } catch (e) {
+    room.replace({ ...item, status: "error", error: String(e) });
+  }
+}
+
+/** A linked file sends only its path, so only files with bytes wait in the queue. */
+function startUpload(code: string, item: UploadingFile) {
+  // Resolved now, not when a queued upload starts, which would recreate a room dropped in the meantime.
+  const room = roomDraft(code);
+  if ("file" in item.source) room.queueUpload(() => uploadItem(code, room, item));
+  else void uploadItem(code, room, item);
+}
+
 export function useAttachments({
   code,
   hasFolder,
@@ -133,78 +151,11 @@ export function useAttachments({
   onUploadDiscarded: () => void;
   onError: (message: string | null) => void;
 }) {
-  const [pending, setPending] = useState<PendingFile[]>([]);
-  const pendingRef = useRef<PendingFile[]>([]);
-  // Uploaded but not yet sent, keyed by localId. A ref, so cleanup sees an upload before React re-renders.
-  const uploadedIds = useRef(new Map<string, number>());
-  // Chips removed while still uploading; each entry is dropped when that upload settles.
-  const removedIds = useRef(new Set<string>());
-  const mounted = useRef(true);
-  const linkedPaths = useRef(new Map<string, string>());
-  const nextLinkId = useRef(0);
-  const [queueUpload] = useState(() => createQueue(UPLOAD_CONCURRENCY));
+  const { pending, sending } = useSyncExternalStore(subscribeAttachmentDrafts, () => attachmentDraft(code));
 
-  useEffect(() => {
-    pendingRef.current = pending;
-  }, [pending]);
-
-  /** Delete the uploaded copy of a removed chip; if that fails, the file stays in `.strix/files/`. */
-  function discardUpload(id: number) {
-    hub.deleteFile(code, id).then(onUploadDiscarded).catch(() => {});
-  }
-
-  function discardAll() {
-    uploadedIds.current.forEach(discardUpload);
-    uploadedIds.current.clear();
-  }
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      // StrictMode and Fast Refresh run the effect right after the cleanup: only clean when it's actually removed.
-      queueMicrotask(() => {
-        if (mounted.current) return;
-        pendingRef.current.forEach((p) => {
-          if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
-        });
-        discardAll();
-      });
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount cleanup only; the chat is remounted per room, so `code` is fixed.
-  }, []);
-
-  async function uploadItem(item: UploadingFile) {
-    // Removed, or the chat closed, while it waited its turn: never read or send it.
-    if (removedIds.current.delete(item.localId) || !mounted.current) return;
-    try {
-      const uploaded = "file" in item.source
-        ? await hub.uploadFile(code, item.name, item.mime, await fileToBase64(item.source.file))
-        : await hub.linkFile(code, item.source.path, item.source.confirmed);
-      // The chip was abandoned, or the chat closed, while loading: always delete the saved copy.
-      const removed = removedIds.current.delete(item.localId);
-      if (removed || !mounted.current) {
-        discardUpload(uploaded.id);
-        return;
-      }
-      uploadedIds.current.set(item.localId, uploaded.id);
-      setPending((list) =>
-        list.map((file) => (file.localId === item.localId ? { ...item, status: "ready", attachment: uploaded } : file)),
-      );
-    } catch (e) {
-      removedIds.current.delete(item.localId);
-      if (!mounted.current) return;
-      setPending((list) =>
-        list.map((file) => (file.localId === item.localId ? { ...item, status: "error", error: String(e) } : file)),
-      );
-    }
-  }
-
-  /** A linked file sends only its path, so only files with bytes wait in the queue. */
-  function startUpload(item: UploadingFile) {
-    if ("file" in item.source) queueUpload(() => uploadItem(item));
-    else void uploadItem(item);
-  }
+  useEffect(() => onAttachmentDraftEvent(code, (event) => {
+    if (event.kind === "uploadDiscarded") onUploadDiscarded();
+  }));
 
   function addFiles(files: File[], fromPaste = false) {
     if (!files.length) return;
@@ -219,73 +170,51 @@ export function useAttachments({
         ? { ...details, status: "error", error: "Exceeds 25 MB limit" }
         : { ...details, status: "uploading" };
     });
-    setPending((old) => [...old, ...next]);
+    roomDraft(code).add(next);
     for (const item of next) {
-      if (item.status === "uploading") startUpload(item);
+      if (item.status === "uploading") startUpload(code, item);
     }
   }
 
   function addLinked(files: ProjectFile[], confirmed: boolean) {
+    const room = roomDraft(code);
+    const linked = new Set(room.snapshot.pending.flatMap((file) => ("path" in file.source ? [file.source.path] : [])));
     const next: UploadingFile[] = [];
     for (const file of files) {
-      if (linkedPaths.current.has(file.path)) continue;
-      const localId = `linked-${++nextLinkId.current}`;
-      linkedPaths.current.set(file.path, localId);
+      if (linked.has(file.path)) continue;
+      linked.add(file.path);
       next.push({
-        localId, source: { path: file.path, confirmed }, name: file.name, bytes: file.bytes ?? 0,
+        localId: `linked-${++lastLinkId}`, source: { path: file.path, confirmed }, name: file.name, bytes: file.bytes ?? 0,
         mime: "application/octet-stream", previewUrl: null, status: "uploading",
       });
     }
-    setPending((old) => [...old, ...next]);
-    for (const item of next) startUpload(item);
+    room.add(next);
+    for (const item of next) startUpload(code, item);
   }
 
+  /** Removing a chip is the only reason an uploaded copy is deleted. */
   function removePending(localId: string) {
-    const victim = pending.find((file) => file.localId === localId);
-    if (victim && "path" in victim.source) linkedPaths.current.delete(victim.source.path);
-    const id = uploadedIds.current.get(localId);
-    if (id !== undefined) discardUpload(id);
-    else if (victim?.status === "uploading") removedIds.current.add(localId);
-    // The Hub can reuse a deleted attachment ID for a later upload.
-    uploadedIds.current.delete(localId);
-    if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
-    setPending((files) => files.filter((file) => file.localId !== localId));
+    const room = roomDraft(code);
+    const victim = room.find(localId);
+    if (!victim) return;
+    room.remove(new Set([localId]));
+    // A file still uploading is deleted when its upload settles.
+    if (victim.status === "ready") discardUpload(code, victim.attachment.id);
   }
 
   function retryPending(localId: string) {
-    const item = pending.find((p) => p.localId === localId);
+    const room = roomDraft(code);
+    const item = room.find(localId);
     if (item?.status !== "error" || item.bytes > MAX_ATTACHMENT_BYTES) return;
     const { error: _previousError, ...details } = item;
     const retry: UploadingFile = { ...details, status: "uploading" };
-    setPending((files) => files.map((file) => (file.localId === localId ? retry : file)));
-    startUpload(retry);
+    room.replace(retry);
+    startUpload(code, retry);
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const files = filesFromPaste(e);
     if (files.length) addFiles(files, true);
-  }
-
-  /** Files being sent are no longer "unsent": leaving the room during the send must not delete them. */
-  function markSending(sentLocalIds: Set<string>) {
-    sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
-  }
-
-  function clearSent(readyFiles: ReadyFile[], sentLocalIds: Set<string>) {
-    if (sentLocalIds.size === 0) return;
-    readyFiles.forEach((file) => {
-      if ("path" in file.source) linkedPaths.current.delete(file.source.path);
-      if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
-    });
-    setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
-  }
-
-  /** After a failed send, track the files again if the composer is still open; otherwise delete them. */
-  function restoreUnsent(readyFiles: ReadyFile[], isActive: boolean) {
-    readyFiles.forEach((file) => {
-      if (isActive) uploadedIds.current.set(file.localId, file.attachment.id);
-      else discardUpload(file.attachment.id);
-    });
   }
 
   const { dragging, dragProps } = useFileDrop(addFiles);
@@ -295,6 +224,7 @@ export function useAttachments({
 
   return {
     pending,
+    sending,
     readyFiles,
     hasUploading,
     dragging,
@@ -304,8 +234,5 @@ export function useAttachments({
     removePending,
     retryPending,
     handlePaste,
-    markSending,
-    clearSent,
-    restoreUnsent,
   };
 }

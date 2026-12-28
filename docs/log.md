@@ -7,6 +7,7 @@
 ## 2026-12-27
 
 - A task that asks the user now [shows the whole question above the message box](design/decisions.md#rooms-roles-and-permissions), with the offered choices and a field for another answer.
+- Strix now [keeps work in progress](design/decisions.md#phòng-vai-quyền): unsent files per room, the New room setup, the last room, the sidebar and each room's side panels.
 
 ## 2026-12-26
 

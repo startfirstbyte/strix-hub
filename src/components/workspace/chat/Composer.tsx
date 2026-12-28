@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { hub, type Member, type ProjectFile } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { clearSentDraft, loadDraft, saveDraft } from "../chatDrafts";
 import PermissionModeMenu, { type PermissionModeMenuProps } from "../PermissionModeMenu";
 import AttachmentStrip from "./AttachmentStrip";
+import { beginSend, onAttachmentDraftEvent } from "./attachmentDrafts";
 import MentionSuggestions from "./MentionSuggestions";
 import ProjectPicker, { SensitiveFileDialog } from "./ProjectPicker";
 import type { useAttachments } from "./useAttachments";
@@ -50,13 +51,11 @@ export default function Composer({
   onSent: (hasAttachments: boolean) => void;
 }) {
   const [text, setText] = useState(() => loadDraft(code));
-  const [sending, setSending] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{ files: ProjectFile[]; mention?: ProjectFile }>();
   const attachMenu = useRef<HTMLDetailsElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const mounted = useRef(true);
   const dockRef = useRef<HTMLDivElement>(null);
   useComposerDock(dockRef, inputRef, text);
 
@@ -76,15 +75,19 @@ export default function Composer({
     onEdit: edit,
   });
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const { pending, sending, readyFiles, hasUploading, addFiles, removePending, retryPending, handlePaste } = attachments;
 
-  const { pending, readyFiles, hasUploading, addFiles, removePending, retryPending, handlePaste, markSending, clearSent, restoreUnsent } =
-    attachments;
+  // A send can settle after its composer is gone, so the mounted one reacts to it. A layout effect
+  // subscribes in the same commit that read the draft, leaving no gap to miss the result.
+  useLayoutEffect(() => onAttachmentDraftEvent(code, (event) => {
+    if (event.kind === "sendFailed") onError(event.error);
+    if (event.kind !== "sent") return;
+    if (event.draftCleared) {
+      setText("");
+      mentions.resetMentions();
+    }
+    onSent(event.hasAttachments);
+  }));
 
   function focusMessage() {
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -113,29 +116,17 @@ export default function Composer({
 
   async function send() {
     const t = text.trim();
-    if ((!t && readyFiles.length === 0) || sending || hasUploading || permissionMode?.isSaving()) return;
-    setSending(true);
+    if ((!t && readyFiles.length === 0) || hasUploading || permissionMode?.isSaving()) return;
+    // Refused while the room is already sending, even if an earlier composer started that send.
+    const sendState = beginSend(code);
+    if (!sendState) return;
     onError(null);
-    const room = code;
-    const clearDraft = clearSentDraft(room);
-    const sentIds = readyFiles.map((file) => file.attachment.id);
-    const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
-    markSending(sentLocalIds);
+    const clearDraft = clearSentDraft(code);
     try {
-      await hub.say(room, t, sentIds);
-      const cleared = clearDraft();
-      if (!mounted.current) return;
-      if (cleared) {
-        setText("");
-        mentions.resetMentions();
-      }
-      clearSent(readyFiles, sentLocalIds);
-      onSent(sentIds.length > 0);
+      await hub.say(code, t, readyFiles.map((file) => file.attachment.id));
+      sendState.succeed(readyFiles, clearDraft());
     } catch (e) {
-      restoreUnsent(readyFiles, mounted.current);
-      if (mounted.current) onError(String(e));
-    } finally {
-      if (mounted.current) setSending(false);
+      sendState.fail(String(e));
     }
   }
 

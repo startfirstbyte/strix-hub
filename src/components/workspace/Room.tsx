@@ -37,7 +37,7 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
   const infoButton = useRef<HTMLButtonElement>(null);
   // A new object per click, so a second click on the same mention selects it again.
   const [revealBoard, setRevealBoard] = useState<CanvasRef | null>(null);
-  const side = useSidePanels(chatPane, () => setRevealBoard(null));
+  const side = useSidePanels(code, chatPane, () => setRevealBoard(null));
   const { open: openPanel } = side;
   const openCanvas = useCallback((ref: CanvasRef) => {
     setRevealBoard({ ...ref });

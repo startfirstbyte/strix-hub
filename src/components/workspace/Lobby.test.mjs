@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
@@ -12,7 +12,7 @@ const globals = {
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
 };
 const previous = new Map();
-let server, Lobby, hub, createRoot;
+let server, Lobby, hub, createRoot, drafts;
 
 before(async () => {
   for (const [name, value] of Object.entries(globals)) {
@@ -26,6 +26,7 @@ before(async () => {
   });
   ({ default: Lobby } = await server.ssrLoadModule("/src/components/workspace/Lobby.tsx"));
   ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  drafts = await server.ssrLoadModule("/src/components/workspace/lobby/newRoomDraft.ts");
   ({ createRoot } = await import("react-dom/client"));
   notifyManager.setScheduler(queueMicrotask);
 });
@@ -38,6 +39,9 @@ after(async () => {
     else delete globalThis[name];
   }
 });
+
+// The New room setup outlives a mounted Lobby, so each test starts from an empty one.
+beforeEach(() => drafts.resetNewRoomDraft());
 
 const claudeCli = { provider: "claude", path: "/bin/claude", logged_in: true, models: [] };
 const codexCli = { provider: "codex", path: "/bin/codex", logged_in: true, models: [] };
@@ -59,7 +63,7 @@ const newClient = (t) => {
   return client;
 };
 
-async function mountLobby(t, client, onCreated = () => {}, onOpenConnections = () => {}) {
+async function mountLobby(t, client, onCreated = () => {}, onOpenConnections = () => {}, request) {
   const root = createRoot(document.getElementById("root"));
   let mounted = true;
   const unmount = async () => {
@@ -68,7 +72,7 @@ async function mountLobby(t, client, onCreated = () => {}, onOpenConnections = (
   };
   t.after(unmount);
   await act(async () => root.render(createElement(QueryClientProvider, { client },
-    createElement(Lobby, { onCreated, onOpenConnections }),
+    createElement(Lobby, { onCreated, onOpenConnections, request }),
   )));
   return unmount;
 }
@@ -360,13 +364,18 @@ async function failFirstSend(t, overrides = {}, clis = [claudeCli]) {
       return respond();
     });
   }
-  await mountLobby(t, client, (room) => opened.push(room.code));
+  const unmount = await mountLobby(t, client, (room) => opened.push(room.code));
   await chooseMode("Full access");
   await pasteImage();
   await click(openButton());
   assert.deepEqual(opened, [], "the failed upload keeps the Lobby open");
   calls.length = 0;
-  return { calls, opened };
+  /** Leave the Lobby and come back to it. */
+  const reopen = async () => {
+    await unmount();
+    await mountLobby(t, client, (room) => opened.push(room.code));
+  };
+  return { calls, opened, reopen };
 }
 
 async function chooseFolder(path) {
@@ -674,4 +683,187 @@ test("a folder another room is editing gets a hint, and the switch stays off", a
   assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
   await click(worktreeSwitch());
   assert.doesNotMatch(text(), /An agent is editing this folder/);
+});
+
+const chipNames = () => Array.from(document.querySelectorAll(".attach-name"), (node) => node.textContent);
+const selectedFolder = () => document.querySelector(".folder-chip").title;
+
+test("leaving the screen keeps the folder, files, team and worktree, but not Full access", async (t) => {
+  const client = newClient(t);
+  mockTwoAgents(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+  const revoked = t.mock.method(URL, "revokeObjectURL", () => {});
+
+  const unmount = await mountLobby(t, client);
+  await chooseFolder("/work/api");
+  await click(worktreeSwitch());
+  await click(agentsChip());
+  await click(agentRow("Codex"));
+  await chooseMode("Full access");
+  await pasteImage();
+  await unmount();
+  await mountLobby(t, client);
+
+  assert.equal(selectedFolder(), "/work/api");
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "true");
+  assert.equal(agentsChip().getAttribute("aria-label"), "Agents: Claude (Master), Codex");
+  assert.deepEqual(chipNames(), ["a.png"]);
+  assert.equal(revoked.mock.callCount(), 0, "the preview of a kept file stays usable");
+  assert.equal(modeTrigger().getAttribute("aria-label"), "Permission mode: Auto");
+
+  await click(document.querySelector('[aria-label="Remove a.png"]'));
+  assert.equal(revoked.mock.callCount(), 1);
+});
+
+test("a project shortcut overrides the folder kept from the last visit", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+
+  const unmount = await mountLobby(t, client);
+  await chooseFolder("/work/api");
+  await click(worktreeSwitch());
+  await unmount();
+  await mountLobby(t, client, undefined, undefined, { folder: "/work/docs" });
+
+  assert.equal(selectedFolder(), "/work/docs");
+  assert.equal(worktreeSwitch().getAttribute("aria-checked"), "false");
+});
+
+test("an opened room leaves the next New room empty", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockTwoAgents(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "done" }));
+  t.mock.method(hub, "uploadFile", async () => ({ id: 1 }));
+  t.mock.method(hub, "say", async () => ({}));
+  const revoked = t.mock.method(URL, "revokeObjectURL", () => {});
+
+  const unmount = await mountLobby(t, client);
+  await chooseFolder("/work/api");
+  await click(agentsChip());
+  await click(agentRow("Codex"));
+  await pasteImage();
+  await click(openButton());
+  assert.equal(revoked.mock.callCount(), 1);
+  await unmount();
+  await mountLobby(t, client);
+
+  assert.deepEqual(chipNames(), []);
+  assert.equal(selectedFolder(), "/work/shop");
+  assert.equal(agentsChip().getAttribute("aria-label"), "Agents: Claude (Master)");
+});
+
+/** Start opening a room with one image and leave the Lobby while the room is still being created. */
+async function leaveWhileOpening(t) {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  const creating = Promise.withResolvers();
+  const created = t.mock.method(hub, "createLabelsRoom", () => creating.promise);
+  const uploaded = Promise.withResolvers();
+  t.mock.method(hub, "uploadFile", () => uploaded.promise);
+  const opened = [];
+  const onCreated = (room) => opened.push(room.code);
+
+  const unmount = await mountLobby(t, client, onCreated);
+  await pasteImage();
+  await click(openButton());
+  await unmount();
+  await mountLobby(t, client, onCreated);
+  return { created, creating, uploaded, opened };
+}
+
+test("returning while a room is opening shows it busy and creates one room", async (t) => {
+  const { created, creating, uploaded, opened } = await leaveWhileOpening(t);
+  t.mock.method(hub, "say", async () => ({}));
+
+  assert.equal(openButton().textContent, "Opening…");
+  assert.equal(openButton().disabled, true);
+  await click(openButton());
+  await pasteImage();
+  assert.deepEqual(chipNames(), ["a.png"]);
+
+  await act(async () => creating.resolve({ code: "slow" }));
+  await act(async () => uploaded.resolve({ id: 3 }));
+  assert.equal(created.mock.callCount(), 1);
+  assert.deepEqual(opened, ["slow"]);
+  assert.deepEqual(chipNames(), []);
+});
+
+test("a failure that arrives after leaving the screen is shown on return", async (t) => {
+  const { creating, uploaded } = await leaveWhileOpening(t);
+
+  await act(async () => creating.resolve({ code: "late" }));
+  await act(async () => uploaded.reject(new Error("disk full")));
+
+  assert.match(alertText(), /"a\.png" could not be uploaded/);
+  assert.equal(openButton().textContent, "Open room");
+  assert.ok(document.querySelector('[aria-label="Retry a.png"]'));
+});
+
+test("a room the user opened meanwhile is not deleted by a retry in another folder", async (t) => {
+  const { calls, opened, reopen } = await failFirstSend(t);
+
+  drafts.forgetPendingRoom("room1");
+  await reopen();
+  await chooseFolder("/work/api");
+  await click(openButton());
+
+  assert.deepEqual(calls, ["createLabelsRoom /work/api", "uploadFile room2", "say room2"]);
+  assert.deepEqual(opened, ["room2"]);
+});
+
+test("a room opened before its creation returned is not deleted either", async (t) => {
+  const { created, creating, uploaded } = await leaveWhileOpening(t);
+  const deleted = t.mock.method(hub, "deleteRoom", async () => ({}));
+
+  drafts.forgetPendingRoom("seen");
+  await act(async () => creating.resolve({ code: "seen" }));
+  await act(async () => uploaded.reject(new Error("disk full")));
+  await chooseFolder("/work/api");
+  await click(openButton());
+
+  assert.equal(deleted.mock.callCount(), 0);
+  assert.equal(created.mock.callCount(), 2);
+});
+
+test("deleting the project of the unopened room forgets that room", async (t) => {
+  const { calls } = await failFirstSend(t, { createLabelsRoom: async () => ({ code: "gone", project_id: 4 }) });
+
+  drafts.forgetPendingProjectRoom(4);
+  await click(openButton());
+
+  assert.equal(calls[0], "createLabelsRoom /work/shop");
+});
+
+test("after leaving the screen a failed Full access grant offers only Auto", async (t) => {
+  const { reopen } = await failFirstSend(t, { setPermissionMode: async () => { throw new Error("timed out"); } });
+
+  await reopen();
+
+  assert.match(alertText(), /Full access could not be turned on/);
+  assert.equal(button("Try again"), undefined);
+  assert.ok(button("Open in Auto"));
+});
+
+test("opening a room with Full access in another folder reports no permission reset", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "full" }));
+  t.mock.method(hub, "setPermissionMode", async () => ({ permission_mode: "full_access" }));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  await chooseFolder("/work/api");
+  await chooseMode("Full access");
+  await click(openButton());
+
+  assert.deepEqual(opened, ["full"]);
+  assert.doesNotMatch(text(), /Permission is back to Auto/);
 });
