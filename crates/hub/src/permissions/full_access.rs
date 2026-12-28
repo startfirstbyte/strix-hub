@@ -96,6 +96,33 @@ impl Hub {
         Ok(())
     }
 
+    /// Whether the member's running turn still holds the room's Full access grant.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Agent tools call the gate in #21")
+    )]
+    pub(crate) fn holds_full_access(&self, room_id: i64, member_id: i64) -> bool {
+        crate::lock_or_recover(&self.full_access_grants, "full_access_grants")
+            .get(&room_id)
+            .and_then(|grant| grant.turns.get(&member_id))
+            .is_some_and(|turn| !turn.is_cancelled())
+    }
+
+    /// What `begin_full_access_turn` records, without building a turn job.
+    #[cfg(test)]
+    pub(crate) fn hold_test_full_access(
+        &self,
+        room_id: i64,
+        member_id: i64,
+        cancel: CancellationToken,
+    ) {
+        crate::lock_or_recover(&self.full_access_grants, "full_access_grants")
+            .get_mut(&room_id)
+            .expect("Full access was not granted")
+            .turns
+            .insert(member_id, cancel);
+    }
+
     pub(crate) fn revoke_room_full_access(&self, room_id: i64) {
         crate::lock_or_recover(&self.full_access_grants, "full_access_grants").remove(&room_id);
     }

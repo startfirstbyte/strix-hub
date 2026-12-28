@@ -97,6 +97,21 @@ fn require_trusted(server: &Server, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// The server as the user approved it. Fails when its settings were edited outside Strix.
+pub(super) fn verified(conn: &Connection, id: i64, key: &str) -> Result<Server> {
+    let server = load(conn, id)?;
+    require_trusted(&server, key)?;
+    Ok(server)
+}
+
+pub(super) fn server_id(conn: &Connection, name: &str) -> Result<i64> {
+    conn.query_row("SELECT id FROM mcp_servers WHERE name=?", [name], |row| {
+        row.get(0)
+    })
+    .optional()?
+    .context("Unknown MCP server")
+}
+
 /// The policy a tool keeps once its definition has `fingerprint`. A changed definition loses
 /// Allow and the read-only mark. Block stays, and so does a choice made for this definition.
 fn policy_for_definition(current: Option<&ToolPolicy>, fingerprint: &str) -> ToolPolicy {
@@ -191,6 +206,11 @@ impl Hub {
             .map_err(|_| anyhow::anyhow!("Invalid MCP credentials"))?;
         ensure!(env.keys().eq(&server.env_names), "Missing MCP credentials");
         Ok(env)
+    }
+
+    /// The key that verifies stored servers. Reading it can prompt the user.
+    pub(super) fn mcp_signing_key(&self) -> Result<String> {
+        self.secrets()?.key(false)
     }
 
     pub(crate) fn launch_definition(&self, id: i64) -> Result<Launch> {

@@ -1,4 +1,5 @@
 mod client;
+mod gate;
 mod management;
 use super::{secrets::SecretStore, *};
 use crate::Hub;

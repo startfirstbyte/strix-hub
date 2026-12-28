@@ -6,7 +6,7 @@ use super::rules::{
 };
 #[cfg(test)]
 use super::tests;
-use super::{DenialSource, log_denial};
+use super::{DenialSource, MCP_TOOL, log_denial};
 use super::{
     EVENT_COMMAND_CHARS, PERMISSION_SETTLE_SECS, PromptOutcome, REQUEST_TTL_SECS, notify_decision,
     one_line, rules_text,
@@ -178,8 +178,9 @@ fn decide_provider_action(
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
     }
-    // Keep the edit body on the permission card and out of room messages.
-    let action = if is_edit_tool(&request.tool_name) {
+    // Keep the edit body and the MCP arguments on the permission card and out of room messages.
+    let mcp = request.tool_name == MCP_TOOL;
+    let action = if mcp || is_edit_tool(&request.tool_name) {
         request.command.lines().next().unwrap_or_default()
     } else {
         &request.command
@@ -199,7 +200,10 @@ fn decide_provider_action(
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
         }
-        if let WritePolicy::StrixOnly { reason } = hub.write_policy(conn, request.member_id)? {
+        // A turn that cannot write may call a tool marked read-only; the gate checks the mark.
+        if !mcp
+            && let WritePolicy::StrixOnly { reason } = hub.write_policy(conn, request.member_id)?
+        {
             bail!("{reason}");
         }
         let (status, event) = if decision == Decision::Always {
@@ -215,10 +219,12 @@ fn decide_provider_action(
         };
         (status, PromptOutcome::Allow, event)
     };
+    // Codex confirms that it received a decision. The Hub runs an MCP call itself.
     conn.execute(
         "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),
-            delivery=CASE WHEN provider='codex' AND ?2='approved_once' THEN 'sending' END WHERE id=?1",
-        params![id, status.as_str(), note],
+            delivery=CASE WHEN provider='codex' AND ?2='approved_once' AND NOT ?4 THEN 'sending' END
+         WHERE id=?1",
+        params![id, status.as_str(), note, mcp],
     )?;
     Ok(InTurnAnswer {
         outcome,

@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
+import { MCP_TOOL, SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
 
-/** Cards with their own title instead of "needs permission to run". */
-const SCRIPT_TITLES: Record<string, string | undefined> = {
+/** Cards of actions the Hub runs itself: their own title, and no rule to save. */
+const HUB_TITLES: Record<string, string | undefined> = {
+  [MCP_TOOL]: "Call MCP tool",
   [SKILL_SCRIPT_TOOL]: "Run skill script",
   [SKILL_SCRIPT_ADD_TOOL]: "Save skill script",
 };
@@ -59,6 +60,9 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
     }
     if (p.tool_name === SKILL_SCRIPT_ADD_TOOL) {
       return "Read the whole script above before you save it. Saving stores this exact text in the skill and doesn't run it. Strix asks again before an agent runs it.";
+    }
+    if (p.tool_name === MCP_TOOL) {
+      return "The first line names the server and tool; the rest is everything the call sends. Approval covers this one call.";
     }
     if (p.provider_approval) return "Approval applies to this action during the current turn.";
     if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
@@ -141,12 +145,12 @@ export default function PermissionCard(props: {
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
-  // The Hub never saves a rule for a skill script card; `script_trust` says whether a run can be always allowed.
+  // The Hub never saves a rule for its own cards; `script_trust` says whether a script run can be always allowed.
   const scriptRun = p.tool_name === SKILL_SCRIPT_TOOL;
   const scriptAdd = p.tool_name === SKILL_SCRIPT_ADD_TOOL;
-  const scriptTitle = SCRIPT_TITLES[p.tool_name];
+  const hubTitle = HUB_TITLES[p.tool_name];
   // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
-  const noRule = scriptRun || scriptAdd || (!p.rules.length && !p.rule.trim());
+  const noRule = !!hubTitle || (!p.rules.length && !p.rule.trim());
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
@@ -162,7 +166,7 @@ export default function PermissionCard(props: {
   async function go(decision: PermissionDecision) {
     setBusy(true);
     try {
-      await props.onDecide(p.id, decision, decision === "deny" || scriptRun || scriptAdd ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
+      await props.onDecide(p.id, decision, decision === "deny" || hubTitle ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
     } finally {
       setBusy(false);
     }
@@ -170,8 +174,8 @@ export default function PermissionCard(props: {
 
   return (
     <div className="strip" data-permission-id={p.id} tabIndex={-1} style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
-      {scriptTitle ? (
-        <div><b>{scriptTitle}</b> · requested by <b>{p.from}</b></div>
+      {hubTitle ? (
+        <div><b>{hubTitle}</b> · requested by <b>{p.from}</b></div>
       ) : (
         <div><b>{p.from}</b> needs permission to run:</div>
       )}

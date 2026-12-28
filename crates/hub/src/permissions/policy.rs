@@ -58,7 +58,7 @@ pub(crate) enum WritePolicy {
 }
 
 /// Member's work directory.
-pub(super) fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<String>> {
+pub(crate) fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<String>> {
     Ok(
         conn.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| {
             r.get(0)

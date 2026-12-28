@@ -68,6 +68,21 @@ test("a skill script run shows its full text and offers no rule or Always allow"
   assert.doesNotMatch(withRule, /class="field mono"/);
 });
 
+test("an MCP call shows its arguments and offers only Allow once and Deny", () => {
+  const html = card({
+    tool_name: "McpTool", command: "blender: execute_code\n{\n  \"code\": \"rm -rf build\"\n}", rule: "", rules: [],
+    reason: "Call an MCP tool. The server runs outside the agent sandbox with your desktop access.",
+    provider_approval: true, in_turn: true,
+  });
+  assert.match(html, /<b>Call MCP tool<\/b>/);
+  assert.match(html, /blender: execute_code/);
+  assert.match(html, /rm -rf build/);
+  assert.match(html, /outside the agent sandbox/);
+  assert.match(html, />Allow once</);
+  assert.match(html, />Deny</);
+  assert.doesNotMatch(html, /Always allow|Risky command|class="field mono"/);
+});
+
 test("shows one editable field for each rule with its notes", () => {
   const single = card({});
   assert.match(single, /class="field mono"[^>]*aria-label="Rule"/);

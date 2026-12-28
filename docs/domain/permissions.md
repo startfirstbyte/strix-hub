@@ -19,13 +19,23 @@ The write policy determines which members may write files. A permission request 
 
 The desktop Hub uses macOS Keychain, Windows Credential Manager or Linux Secret Service for environment values and the signing key. SQLite stores environment names and a random reference. Server settings and tool policies must pass signature verification before launch. A mismatch requires explicit confirmation. A locked or unavailable credential store prevents launch and saving. Standalone `strix serve` has no credential store. Signatures cannot detect restoration of a previously signed snapshot or protect against a process with access to the signing key.
 
-The [local client](../../crates/hub/src/mcp_servers/client.rs) accepts enabled, verified servers only. Only the desktop Test action can dispatch to it through HTTP. Agent tools cannot dispatch yet. A server runs with desktop user access outside the agent sandbox. Shared servers can see work from several projects.
+The [local client](../../crates/hub/src/mcp_servers/client.rs) accepts enabled, verified servers only. The desktop Test action dispatches to it through HTTP and never calls a tool. Agent calls go through the [policy gate](#mcp-tool-calls); agent tools do not dispatch to the gate yet. A server runs with desktop user access outside the agent sandbox. Shared servers can see work from several projects.
 
 The user bearer token permits listing servers, including invalid rows, policies, cached tools and per-folder status. Responses expose environment names only and omit credential references and raw stderr. Changes and Test also require the desktop owner's X-Strix-Owner header. The desktop bridge adds it to POST and DELETE. Standalone Strix has no owner key and rejects these operations. The agent token only opens /mcp.
 
 The desktop sends the displayed tool fingerprint from `tool_fingerprints` as `fingerprint` when saving a policy. A changed definition requires reloading the list and reviewing the tool again, even if the server revision is unchanged.
 
 The child inherits the Hub environment with `STRIX_*` removed. Command lookup uses absolute Hub PATH entries followed by user bin directories and standard Unix installation paths. Saved environment values override inherited values, including the expanded child PATH. The client masks exact matches of saved environment values at least 8 UTF-8 bytes long in tool lists, results, error messages and the last 16 KiB of stderr. Shorter values, JSON keys and tool names stay visible. Even ordinary settings such as `localhost` can be masked. It returns the JSON-RPC error code and redacted message, omits peer error data and suppresses rmcp payload logging. A server can still disclose transformed values.
+
+## MCP Tool Calls
+
+The [gate](../../crates/hub/src/mcp_servers/gate.rs) is the one way an agent's call reaches an MCP server. The CLIs run Strix tools without asking, so the Hub applies the user's policy itself. A tool without a saved policy is **Ask** and not read-only.
+
+A call is refused before any server process starts when the server is disabled or unverified, the tool is **Block**, the room has no project folder, or the turn cannot write and the tool is not marked read-only. The Hub then starts the server in the member's folder and compares the live definition with the stored fingerprint. A changed definition returns **Allow** to **Ask** and clears the read-only mark, so a turn that cannot write is refused there. **Block** stays. A tool the server does not list is an error without a card.
+
+An **Ask** tool shows a card (`tool_name` `McpTool`) in every room permission mode, Full access included. The first line names the server and tool, and the complete arguments follow with sorted keys. Arguments that do not fit in `MAX_INPUT_JSON_BYTES` are refused, not shortened. The card offers **Allow once** and **Deny**, saves no rule and is never marked risky, because the shell text check does not apply to tool arguments. A second identical call by the same member is refused while its card waits. Deciding it does not need the desktop owner key, like other permission cards. Room events and other agents' prompts name only the server and tool.
+
+After approval the Hub reads the definition again. Immediately before sending, under the database lock, it checks that the turn is still running, the server has the same revision and is enabled, write access has not changed, a Full access grant the turn held is still held, and the policy and fingerprint still permit the call. It sends `tools/call` at most once. Ending, stopping or restarting the turn expires the card and cancels a running call, and a later turn cannot use the approval. A change after this point does not recall a call that was sent; disabling, editing or removing the server stops its process. Checking a definition starts the server, even when the user then denies the card.
 
 ## Write Access
 

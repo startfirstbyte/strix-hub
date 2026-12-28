@@ -219,7 +219,11 @@ impl Hub {
                 let what = tool.title.unwrap_or(tool.detail);
                 line.push_str(&format!("; using {}: {}", tool.tool, detail(&what)));
             }
-            if let Some((tool, command)) = approval {
+            if let Some((tool, mut command)) = approval {
+                // The arguments of an MCP call stay on its card.
+                if tool == crate::permissions::MCP_TOOL {
+                    command.truncate(command.find('\n').unwrap_or(command.len()));
+                }
                 line.push_str(&format!(
                     "; waiting for the user to approve {tool}: {}",
                     detail(&command)

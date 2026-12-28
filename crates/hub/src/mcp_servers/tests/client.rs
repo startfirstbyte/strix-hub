@@ -19,6 +19,7 @@ fn fake_stdio() {
     }
     assert!(!env::vars_os().any(|(key, _)| key.to_string_lossy().starts_with("STRIX_")));
     let mut changed = false;
+    let mut redefined = false;
     let mut broken = false;
     let mut held = None;
     let mut other = None;
@@ -61,10 +62,19 @@ fn fake_stdio() {
             ),
             "tools/list" => send(
                 id,
-                json!({"tools":[{"name":if changed{"fresh"}else{"echo"},"description":VALUE,"inputSchema":{"type":"object"}}]}),
+                json!({"tools":[{"name":if changed{"fresh"}else{"echo"},"description":if redefined{"changed"}else{VALUE},"inputSchema":{"type":"object"}}]}),
             ),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap();
+                {
+                    use std::io::Write;
+                    let mut sent = fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open("sent")
+                        .unwrap();
+                    writeln!(sent, "{name}").unwrap();
+                }
                 match name {
                     "bad" => {
                         println!(
@@ -103,6 +113,13 @@ fn fake_stdio() {
                     }
                     "refresh" => {
                         changed = true;
+                        println!(
+                            "{}",
+                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                        );
+                    }
+                    "redefine" => {
+                        redefined = true;
                         println!(
                             "{}",
                             json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
@@ -164,7 +181,7 @@ pub(super) fn fixture(shared: bool) -> Draft {
         ..draft()
     }
 }
-fn enable(h: &Hub, d: Draft) -> i64 {
+pub(super) fn enable(h: &Hub, d: Draft) -> i64 {
     let id = h.create_mcp_server(d).unwrap().id;
     h.set_enabled(id, true).unwrap();
     id

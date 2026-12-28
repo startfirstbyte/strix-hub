@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { timeOf, type Attachment, type Message, type MessageSkill, type PermissionRequest, type PlanView } from "../../../lib/api";
+import { MCP_TOOL, timeOf, type Attachment, type Message, type MessageSkill, type PermissionRequest, type PlanView } from "../../../lib/api";
 import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
@@ -30,10 +30,12 @@ const DELIVERY_LABEL = {
 
 function PermissionEvent({ p }: { p: PermissionRequest }) {
   const rules = rulesText(p);
+  // The line of an MCP call names the server and tool; its arguments stay in the tooltip.
+  const line = p.tool_name === MCP_TOOL ? p.command.split("\n", 1)[0] : p.command;
   return (
     <div className="event" title={rules ? `${p.command}\n\nRules: ${rules}` : p.command}>
       {p.delivery && <span>{DELIVERY_LABEL[p.delivery]} · </span>}
-      {PERM_VERB[p.status]} {p.from}: <span className="mono">{shortCommand(p.command)}</span>
+      {PERM_VERB[p.status]} {p.from}: <span className="mono">{shortCommand(line)}</span>
     </div>
   );
 }
