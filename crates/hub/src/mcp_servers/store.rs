@@ -199,7 +199,10 @@ impl Hub {
         let server = load(&self.conn(), id)?;
         require_trusted(&server, &key)?;
         let env = self.stored_env(&server)?;
-        ensure!(load(&self.conn(), id)? == server, CHANGED);
+        let mut current = load(&self.conn(), id)?;
+        // Another project can refresh the unsigned cache during credential lookup.
+        current.tools.clone_from(&server.tools);
+        ensure!(current == server, CHANGED);
         Ok(Launch { server, env })
     }
 

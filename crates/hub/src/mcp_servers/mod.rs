@@ -1,8 +1,9 @@
-//! Local MCP storage. Call on a blocking thread because the OS may prompt for access.
+//! Local MCP storage and stdio clients. Run credential operations on blocking threads.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "Consumers arrive in #18 and #19")
+    expect(dead_code, reason = "Management and policy consumers arrive in #19–21")
 )]
+pub(crate) mod client;
 mod secrets;
 mod signature;
 mod store;

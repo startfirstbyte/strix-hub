@@ -199,7 +199,7 @@ One credential store entry holds a server's environment values. Windows limits t
 
 At startup the Hub deletes every recorded entry, so a failure between the two stores leaves either the old state or the new one.
 
-The Hub guarantees only what it writes. The child gets the Hub's environment without `STRIX_*`, plus its own values. The Hub replaces exact secret values in stderr, errors, and results before keeping or returning them. A server controls its output and can return a secret in another form.
+The Hub guarantees only what it writes. The child gets the Hub's environment without `STRIX_*`, plus its own values. The Hub replaces exact matches of configured environment values at least 8 UTF-8 bytes long in stderr, error messages, tool lists and results. Shorter values, JSON keys and tool names stay visible. Long settings such as `localhost` can also be hidden. A server controls its output and can return a secret in another form.
 
 ### Call Flow
 
@@ -299,7 +299,7 @@ Events crossed out:
 | I1 | No tool is called unless its policy is Allow, or the user allowed that one call. | K1, K2, K5, K6 |
 | I2 | A read turn calls only tools the user marked read-only. | K3, K4 |
 | I3 | No agent token can add, change, or test a server, or change a policy. | `mcp_routes_require_owner_key` |
-| I4 | The Hub writes no secret value to the database, logs, API responses, cards, or room events, and redacts exact values that a server returns. | `mcp_secrets_never_leave_store`, K32 |
+| I4 | The Hub keeps configured secrets out of the database, logs, API responses, cards and room events. For server output it redacts exact environment values of at least 8 bytes, except in JSON keys and tool names. | `mcp_secrets_never_leave_store`, K32 |
 | I5 | The Hub starts only servers whose `mac` matches. | K22 |
 | I6 | One approval causes at most one call, in the turn that asked. | K5, K12, K27 |
 | I7 | A normal quit leaves no server process started by the Hub. | K15 |

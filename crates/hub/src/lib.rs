@@ -144,15 +144,38 @@ pub async fn serve_with_owner(
     let background = ct.child_token();
     let agents = start_background(&hub, &data_dir, port, &agent_token, &background)?;
     tracing::info!("Strix is listening on http://{addr}");
-    let router = app_with_agent_token(hub, &token, &agent_token, ct.clone());
-    let served = axum::serve(listener, router)
-        .with_graceful_shutdown(async move { ct.cancelled_owned().await })
-        .await;
+    let router = app_with_agent_token(hub.clone(), &token, &agent_token, ct.clone());
+    let signal = ct.clone();
+    let http = async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(signal.cancelled_owned())
+            .await
+    };
+    let served = drain_with_clients(&hub, ct, http).await;
     background.cancel();
     if let Err(error) = agents.await {
         tracing::warn!(%error, "The agent loop did not end cleanly");
     }
     Ok(served?)
+}
+
+// HTTP requests can themselves be waiting on MCP. Stop both concurrently.
+async fn drain_with_clients<T>(
+    hub: &Hub,
+    ct: CancellationToken,
+    http: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(http);
+    tokio::select! {
+        result = &mut http => {
+            hub.mcp_clients.stop_all().await;
+            result
+        }
+        _ = ct.cancelled() => {
+            let (result, ()) = tokio::join!(http, hub.mcp_clients.stop_all());
+            result
+        }
+    }
 }
 
 fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {

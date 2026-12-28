@@ -1,3 +1,4 @@
+mod client;
 use super::{secrets::SecretStore, *};
 use crate::Hub;
 use anyhow::{Result, ensure};
@@ -14,6 +15,7 @@ struct Fake {
     windows: AtomicBool,
     fail_set: AtomicBool,
     fail_delete: AtomicBool,
+    on_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     on_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl SecretStore for Fake {
@@ -24,6 +26,12 @@ impl SecretStore for Fake {
         Ok(())
     }
     fn get(&self, name: &str) -> Result<Option<String>> {
+        if name.starts_with("mcp-server-") {
+            let hook = self.on_read.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         ensure!(!self.locked.load(SeqCst), VALUE);
         Ok(self.entries.lock().unwrap().get(name).cloned())
     }
@@ -642,4 +650,24 @@ fn mcp_unchanged_save_and_rename_keep_credentials_revision_and_tools() {
             hub.launch_definition(original.id).unwrap();
         }
     }
+}
+
+#[test]
+fn mcp_launch_ignores_only_cache_refresh() {
+    let (hub, fake) = setup();
+    let hub = Arc::new(hub);
+    let server = hub.create_mcp_server(draft()).unwrap();
+    let id = server.id;
+    let other = hub.clone();
+    *fake.on_read.lock().unwrap() = Some(Box::new(move || {
+        other
+            .save_tool_list(id, server.revision, &[serde_json::json!({"name":"fresh"})])
+            .unwrap();
+    }));
+    hub.launch_definition(id).unwrap();
+    let other = hub.clone();
+    *fake.on_read.lock().unwrap() = Some(Box::new(move || {
+        other.set_enabled(id, true).unwrap();
+    }));
+    assert!(hub.launch_definition(id).is_err());
 }
