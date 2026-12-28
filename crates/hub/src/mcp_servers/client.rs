@@ -74,6 +74,7 @@ struct ServerPool {
 }
 
 struct Process {
+    probe: Option<Arc<()>>,
     revision: i64,
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<Status>,
@@ -87,6 +88,7 @@ enum Response {
 }
 
 struct Request {
+    probe: Option<Arc<()>>,
     tool: Option<CallToolRequestParams>,
     cancel: CancellationToken,
     reply: oneshot::Sender<Response>,
@@ -94,7 +96,7 @@ struct Request {
 
 impl Hub {
     pub(crate) async fn mcp_tools(self: &Arc<Self>, id: i64, folder: &Path) -> Result<Value> {
-        self.mcp_request(id, folder, None, CancellationToken::new())
+        self.mcp_request(id, folder, None, CancellationToken::new(), None)
             .await
     }
     pub(crate) async fn mcp_call(
@@ -104,14 +106,30 @@ impl Hub {
         tool: CallToolRequestParams,
         cancel: CancellationToken,
     ) -> Result<Value> {
-        self.mcp_request(id, folder, Some(tool), cancel).await
+        self.mcp_request(id, folder, Some(tool), cancel, None).await
     }
+    pub(crate) async fn test_mcp_server(self: &Arc<Self>, id: i64, folder: &Path) -> Result<()> {
+        let probe = Arc::new(());
+        let result = self
+            .mcp_request(
+                id,
+                folder,
+                None,
+                CancellationToken::new(),
+                Some(probe.clone()),
+            )
+            .await;
+        self.mcp_clients.finish_probe(id, &probe).await;
+        result.map(|_| ())
+    }
+
     async fn mcp_request(
         self: &Arc<Self>,
         id: i64,
         folder: &Path,
         tool: Option<CallToolRequestParams>,
         cancel: CancellationToken,
+        probe: Option<Arc<()>>,
     ) -> Result<Value> {
         ensure!(folder.is_absolute(), "MCP requires a project folder");
         let cancel = cancel.child_token();
@@ -129,6 +147,7 @@ impl Hub {
             let (reply, result) = oneshot::channel();
             let request = Request {
                 tool: pending,
+                probe: probe.clone(),
                 cancel: cancel.clone(),
                 reply,
             };
@@ -265,6 +284,7 @@ impl Process {
         let (requests, inbox) = mpsc::channel(64);
         // Queue the first request before the owner can report startup failure.
 
+        let probe = first.probe.clone();
         if requests.try_send(first).is_err() {
             bail!("New MCP queue unavailable");
         }
@@ -280,6 +300,7 @@ impl Process {
         };
         let task = tokio::spawn(owner.run(launch, cwd));
         Ok(Self {
+            probe,
             revision,
             requests,
             status,
@@ -298,6 +319,24 @@ struct Owner {
 }
 
 impl Manager {
+    // Only the request that started a process owns its cleanup, even if the
+    // folder has since reconnected or a different pool replaced this one.
+    async fn finish_probe(&self, id: i64, probe: &Arc<()>) {
+        let pool = self.servers.lock().await.get(&id).cloned();
+        let Some(pool) = pool else { return };
+        let mut processes = pool.processes.lock().await;
+        for process in processes.values_mut().filter(|p| {
+            p.probe
+                .as_ref()
+                .is_some_and(|owner| Arc::ptr_eq(owner, probe))
+        }) {
+            process.stop.cancel();
+            if !process.task.is_finished() {
+                process.join().await;
+            }
+        }
+    }
+
     async fn live_pool(&self, id: i64) -> Result<Arc<ServerPool>> {
         loop {
             let pool = {

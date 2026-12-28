@@ -18,6 +18,10 @@ pub(crate) struct ProjectInfo {
 }
 
 impl Hub {
+    pub(crate) fn project_folder(&self, id: i64) -> Result<String> {
+        Ok(project_in(&self.conn(), id)?.folder)
+    }
+
     /// Rename the project or point it at the folder it moved to. A move is refused while an agent
     /// of the project runs or waits for a turn, because that turn already holds the old folder.
     pub(crate) fn update_project(&self, id: i64, change: &ProjectChange) -> Result<ProjectInfo> {

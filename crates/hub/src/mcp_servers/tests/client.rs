@@ -149,7 +149,7 @@ fn fake_stdio() {
     }
 }
 
-fn fixture(shared: bool) -> Draft {
+pub(super) fn fixture(shared: bool) -> Draft {
     Draft {
         command: env::current_exe().unwrap().to_str().unwrap().into(),
         args: [

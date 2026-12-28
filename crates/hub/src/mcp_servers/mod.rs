@@ -1,9 +1,14 @@
 //! Local MCP storage and stdio clients. Run credential operations on blocking threads.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "Management and policy consumers arrive in #19–21")
+    expect(
+        dead_code,
+        reason = "Policy enforcement and agent calls arrive in #20–21"
+    )
 )]
 pub(crate) mod client;
+mod fingerprint;
+pub(crate) use fingerprint::fingerprint;
 mod secrets;
 mod signature;
 mod store;
@@ -47,6 +52,7 @@ pub(crate) struct Server {
     mac: Vec<u8>,
 }
 
+#[derive(Deserialize)]
 pub(crate) struct Draft {
     pub name: String,
     pub command: String,
@@ -55,7 +61,8 @@ pub(crate) struct Draft {
     pub env: BTreeMap<String, Option<String>>,
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Trust {
     Trusted,
     NeedsConfirmation,

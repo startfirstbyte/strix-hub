@@ -59,13 +59,21 @@ fn call_raw(
     let auth = format!("Bearer {}", h.token);
     let res = match (method, body) {
         ("GET", _) => AGENT.get(&url).header("Authorization", &auth).call(),
-        ("DELETE", _) => AGENT.delete(&url).header("Authorization", &auth).call(),
+        ("DELETE", _) => AGENT
+            .delete(&url)
+            .header("Authorization", &auth)
+            .header("X-Strix-Owner", &h.owner_key)
+            .call(),
         (_, Some(b)) => AGENT
             .post(&url)
             .header("Authorization", &auth)
             .header("X-Strix-Owner", &h.owner_key)
             .send_json(b),
-        (_, None) => AGENT.post(&url).header("Authorization", &auth).send_empty(),
+        (_, None) => AGENT
+            .post(&url)
+            .header("Authorization", &auth)
+            .header("X-Strix-Owner", &h.owner_key)
+            .send_empty(),
     }
     .map_err(CommandError::HubUnreachable)?;
     let status = res.status().as_u16();

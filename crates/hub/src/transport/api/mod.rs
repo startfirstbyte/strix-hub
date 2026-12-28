@@ -4,6 +4,7 @@
 mod agents;
 mod canvas;
 mod files;
+mod mcp_servers;
 mod members;
 mod permissions;
 mod projects;
@@ -40,6 +41,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router {
 
 fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Router {
     Router::new()
+        .merge(mcp_servers::routes(hub.clone()))
         .route("/rooms", get(rooms::list_rooms).post(rooms::create_room))
         .route("/rooms/{code}", get(rooms::room).delete(rooms::delete_room))
         .route("/rooms/{code}/name", post(rooms::rename_room))

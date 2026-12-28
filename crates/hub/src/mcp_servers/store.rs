@@ -351,6 +351,43 @@ impl Hub {
         Ok(saved)
     }
 
+    // Read the cache in the same transaction as the policy write. A refresh can
+    // replace the tool list without changing the server revision.
+    pub(crate) fn set_cached_policy(
+        &self,
+        id: i64,
+        revision: i64,
+        tool: &str,
+        policy: Policy,
+        read_only: bool,
+    ) -> Result<Server> {
+        let saved = self.change_server(id, Some(revision), |tx, current| {
+            let definition = current
+                .tools
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .and_then(|tools| tools.iter().find(|t| t["name"] == tool))
+                .context("Unknown MCP tool. Test the server again.")?;
+            write_policy(
+                tx,
+                id,
+                tool,
+                &ToolPolicy {
+                    policy,
+                    read_only,
+                    fingerprint: super::fingerprint(definition)?,
+                },
+            )
+        })?;
+        tracing::info!(
+            server = id,
+            ?policy,
+            read_only,
+            "Set cached MCP tool policy"
+        );
+        Ok(saved)
+    }
+
     /// Save the user's choice for a tool of the server at `revision`.
     pub(crate) fn set_tool_policy(
         &self,
