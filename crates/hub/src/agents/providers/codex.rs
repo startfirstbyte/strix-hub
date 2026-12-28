@@ -5,7 +5,7 @@ use crate::agents::{
 };
 use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -56,9 +56,14 @@ fn restricted_profile(job: &AgentJob) -> bool {
     job.has_restricted_label_access() || job.permission_mode == Some(RoomPermissionMode::Auto)
 }
 
-/// Writers keep their configured MCP servers, as "Approve for me" does. Read-only members
-/// get Strix only, because an MCP server runs outside the sandbox.
-fn validate_restricted_profile(requirements: &Value, response: &Value, writer: bool) -> Result<()> {
+/// Returns the external MCP servers this turn must switch off. Writers keep their configured
+/// servers, as "Approve for me" does. Read-only members get Strix only, because an MCP server
+/// runs outside the sandbox.
+fn validate_restricted_profile(
+    requirements: &Value,
+    response: &Value,
+    writer: bool,
+) -> Result<Vec<String>> {
     ensure!(
         requirements.get("requirements").is_some_and(Value::is_null),
         "Codex has managed requirements"
@@ -70,14 +75,35 @@ fn validate_restricted_profile(requirements: &Value, response: &Value, writer: b
         servers.get("strix").is_some_and(Value::is_object),
         "Could not verify the Strix MCP server in the Codex configuration"
     );
-    ensure!(
-        writer
-            || servers
+    if writer {
+        return Ok(Vec::new());
+    }
+    Ok(servers
+        .iter()
+        .filter(|(name, server)| *name != "strix" && server["enabled"] != false)
+        .map(|(name, _)| name.clone())
+        .collect())
+}
+
+/// Codex ignores an override it cannot match to a server, so read back what the thread runs.
+async fn ensure_external_servers_off(rpc: &mut Rpc, thread: &str) -> Result<()> {
+    let mut params = json!({"threadId": thread});
+    loop {
+        let page = rpc.request("mcpServerStatus/list", params.clone()).await?;
+        let servers = page["data"]
+            .as_array()
+            .context("Codex did not report its MCP servers")?;
+        ensure!(
+            servers
                 .iter()
-                .all(|(name, server)| name == "strix" || server["enabled"] == false),
-        "External Codex MCP servers must be disabled"
-    );
-    Ok(())
+                .all(|server| server["name"] == "strix" || server["runtimeStatus"] == "disabled"),
+            "Codex did not switch off the external MCP servers for this read-only turn"
+        );
+        if page["nextCursor"].is_null() {
+            return Ok(());
+        }
+        params["cursor"] = page["nextCursor"].clone();
+    }
 }
 
 struct ReviewThread {
@@ -135,15 +161,25 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
             json!({"cwd":job.folder,"includeLayers":true}),
         )
         .await?;
-    validate_restricted_profile(&requirements, &config, job.can_write)
-        .context("Could not verify the restricted Codex profile")?;
-    let (method, params, approval, writable) = review_thread_params(job);
+    // The room shows only the outermost message, so it has to carry the reason.
+    let external = validate_restricted_profile(&requirements, &config, job.can_write)
+        .map_err(|e| anyhow!("Could not verify the restricted Codex profile: {e}"))?;
+    let (method, mut params, approval, writable) = review_thread_params(job);
+    if !external.is_empty() {
+        let off = external
+            .iter()
+            .map(|name| (format!("mcp_servers.{name}.enabled"), Value::Bool(false)));
+        params["config"] = Value::Object(off.collect());
+    }
     let started = rpc.request(method, params).await?;
     validate_review_policy(&started, approval, writable, reviewer(job))?;
     let id = started["thread"]["id"]
         .as_str()
         .context("Codex did not return a thread ID")?
         .to_owned();
+    if !external.is_empty() {
+        ensure_external_servers_off(rpc, &id).await?;
+    }
     Ok(ReviewThread {
         id,
         approval,

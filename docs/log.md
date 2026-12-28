@@ -2,6 +2,7 @@
 
 ## 2026-12-28
 
+- A read-only Codex turn in a project with its own MCP server no longer fails: Strix [switches that server off for the turn](domain/permissions.md).
 - On Linux, changing screens or rooms [no longer animates](design/view-transition.md#linux), because the animation could hang the GPU and freeze the window.
 
 ## 2026-12-27
