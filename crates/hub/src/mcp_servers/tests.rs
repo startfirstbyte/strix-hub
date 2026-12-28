@@ -1,5 +1,5 @@
-mod client;
-mod gate;
+pub(crate) mod client;
+pub(crate) mod gate;
 mod management;
 use super::{secrets::SecretStore, *};
 use crate::Hub;
@@ -54,6 +54,11 @@ impl SecretStore for Fake {
         self.entries.lock().unwrap().remove(name);
         Ok(())
     }
+}
+
+/// A Hub with an in-memory credential store, for tests outside this module.
+pub(crate) fn test_hub() -> Hub {
+    setup().0
 }
 
 fn setup() -> (Hub, Arc<Fake>) {

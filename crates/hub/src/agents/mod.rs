@@ -171,6 +171,8 @@ pub struct AgentJob {
     pub(crate) effort: Option<String>,
     pub session: Option<String>,
     pub(crate) handoff_due: bool,
+    /// Whether the user has an MCP server enabled, so the prompt names the tools that reach it.
+    pub(crate) mcp_tools: bool,
     pub(crate) folder: PathBuf,
     /// The project folder of a room that works in a worktree. The room's writer lock does not
     /// cover it, so a turn must not edit it.

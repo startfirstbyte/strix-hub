@@ -1,8 +1,4 @@
 //! Local MCP storage and stdio clients. Run credential operations on blocking threads.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Agent tools call the gate in #21")
-)]
 pub(crate) mod client;
 mod fingerprint;
 pub(crate) mod gate;
@@ -11,11 +7,48 @@ mod secrets;
 mod signature;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use secrets::Secrets;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
+
+/// How long a server may take to start, initialize and list its tools.
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one `tools/call` may run.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// A JSON-RPC error. Its message is the server's text, so agents get it labeled as external data.
+#[derive(Debug)]
+pub(crate) struct ServerText(pub(crate) String);
+
+impl std::fmt::Display for ServerText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ServerText {}
+
+/// A server process that ended with an error. The message can end with its stderr, which is for
+/// the user: a shared server's stderr can hold another room's calls.
+#[derive(Debug)]
+pub(crate) struct ProcessFailed(pub(crate) String);
+
+impl ProcessFailed {
+    /// What happened, without the stderr.
+    pub(crate) fn kind(&self) -> &str {
+        self.0.split_once(": ").map_or(&self.0, |(kind, _)| kind)
+    }
+}
+
+impl std::fmt::Display for ProcessFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProcessFailed {}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]

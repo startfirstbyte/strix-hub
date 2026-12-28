@@ -4,7 +4,7 @@
 //! A call is admitted, checked against the live definition, approved on a card when the policy
 //! is Ask, and checked once more at the commit point. `tools/call` is sent only after that.
 
-use super::{ListedServer, Policy, Server, ToolPolicy, Trust, fingerprint, store};
+use super::{ListedServer, Policy, ProcessFailed, Server, ToolPolicy, Trust, fingerprint, store};
 use crate::Hub;
 use crate::hub::Member;
 use crate::permissions::{DenialSource, MCP_TOOL, PromptOutcome, WritePolicy, member_folder};
@@ -66,12 +66,22 @@ impl Hub {
             self.gate_call(member, server, tool, arguments)
         })
         .await
+        .map_err(|error| match error.downcast::<ProcessFailed>() {
+            Ok(failed) => anyhow!(failed.kind().to_owned()),
+            Err(error) => error,
+        })
     }
 
     /// The tools the agent may use, per enabled server in name order. Blocked tools are left out,
-    /// and a turn that cannot write sees only tools the user marked read-only.
-    pub(crate) async fn mcp_gated_tools(self: &Arc<Self>, key: &str) -> Result<Vec<ServerTools>> {
-        self.while_turn_lasts(key, MCP_TOOL, |member| self.list_gated_tools(member))
+    /// and a turn that cannot write sees only tools the user marked read-only. With `only`, no
+    /// other server is started.
+    pub(crate) async fn mcp_gated_tools(
+        self: &Arc<Self>,
+        key: &str,
+        only: Option<&str>,
+    ) -> Result<Vec<ServerTools>> {
+        let only = only.map(str::to_owned);
+        self.while_turn_lasts(key, MCP_TOOL, |member| self.list_gated_tools(member, only))
             .await
     }
 
@@ -284,7 +294,11 @@ impl Hub {
         Ok(())
     }
 
-    async fn list_gated_tools(self: &Arc<Self>, member: Member) -> Result<Vec<ServerTools>> {
+    async fn list_gated_tools(
+        self: &Arc<Self>,
+        member: Member,
+        only: Option<String>,
+    ) -> Result<Vec<ServerTools>> {
         let (caller, servers) = self
             .run_blocking(move |h| {
                 let caller = h.mcp_caller(&h.conn(), member)?;
@@ -299,7 +313,8 @@ impl Hub {
             };
             // A read turn has nothing to see on a server without a marked tool, so leave it off.
             let hidden = !caller.writes && !server.policies.values().any(|rule| rule.read_only);
-            if !server.enabled || hidden {
+            let unwanted = only.as_ref().is_some_and(|name| *name != server.name);
+            if !server.enabled || hidden || unwanted {
                 continue;
             }
             if let Some(blocked) = untrusted(state) {
@@ -318,12 +333,8 @@ impl Hub {
                 ServerTools {
                     server: server.name,
                     // The rest of the message can hold the server's stderr.
-                    tools: tools.map_err(|error| {
-                        let text = error.to_string();
-                        text.split_once(": ")
-                            .map_or(text.as_str(), |(kind, _)| kind)
-                            .to_owned()
-                    }),
+                    tools: tools
+                        .map_err(|error| ProcessFailed(error.to_string()).kind().to_owned()),
                 }
             });
         }

@@ -1,6 +1,7 @@
 mod tools;
 
 use super::{Owner, Status, ToolCall};
+use crate::mcp_servers::ServerText;
 use anyhow::{Result, anyhow, bail};
 use rmcp::{
     ServiceExt,
@@ -166,7 +167,8 @@ async fn call(
                 Ok(Err(rmcp::ServiceError::McpError(error))) => {
                     let mut message = Value::String(error.message.into_owned());
                     redact(&mut message, secrets);
-                    bail!("MCP error {}: {}", error.code.0, message.as_str().unwrap_or_default());
+                    let message = message.as_str().unwrap_or_default();
+                    return Err(ServerText(format!("MCP error {}: {message}", error.code.0)).into());
                 }
                 Ok(_) => bail!("MCP tool call failed"),
             }

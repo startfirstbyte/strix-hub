@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hub::{Hub, find_member};
+use crate::permissions::MCP_CALL_TOOL;
 use crate::text::estimate_tokens;
 
 use super::Provider;
@@ -24,6 +25,8 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_DETAIL_CHARS: usize = 120;
 const MAX_TOOL_TITLE_CHARS: usize = 100;
 const MAX_TOOL_CHARS: usize = 80;
+/// What one image in a tool result adds to an Antigravity session.
+const IMAGE_TOKENS: i64 = 1_600;
 
 /// The numerator carries the short description portion of a tool call, in order of priority.
 const DETAIL_KEYS: [&str; 14] = [
@@ -168,6 +171,28 @@ fn tool_name(name: &str) -> String {
     one_line(
         name.strip_prefix("mcp__strix__").unwrap_or(name),
         MAX_TOOL_CHARS,
+    )
+}
+
+/// The name shown for a `hub_mcp_call`: the external server and tool it runs. Its input is never
+/// shown, because `hub/answer.rs` copies activity into other agents' prompts.
+fn external_call(input: &Value) -> String {
+    let input = decoded(input);
+    let (server, tool) = (unquote(&input["server"]), unquote(&input["tool"]));
+    if server.is_empty() || tool.is_empty() {
+        return "hub_mcp_call".into();
+    }
+    one_line(&format!("mcp__{server}__{tool}"), MAX_TOOL_CHARS)
+}
+
+/// The name and detail of a Codex MCP tool item.
+fn codex_mcp_call(item: &Value) -> (String, String) {
+    if item["server"] == "strix" && item["tool"] == "hub_mcp_call" {
+        return (external_call(&item["arguments"]), String::new());
+    }
+    (
+        tool_name(item["tool"].as_str().unwrap_or("MCP")),
+        detail(&item["arguments"]),
     )
 }
 
@@ -344,10 +369,7 @@ impl TurnActivity {
                 }
                 let (tool, description) = match kind {
                     "command_execution" | "commandExecution" => ("Shell".to_string(), detail(item)),
-                    "mcp_tool_call" | "mcpToolCall" => (
-                        tool_name(item["tool"].as_str().unwrap_or("MCP")),
-                        detail(&item["arguments"]),
-                    ),
+                    "mcp_tool_call" | "mcpToolCall" => codex_mcp_call(item),
                     "file_change" | "fileChange" => (
                         "Edit".to_string(),
                         item["changes"]
@@ -376,11 +398,15 @@ impl TurnActivity {
                     let (Some(id), Some(name)) = (c["id"].as_str(), c["name"].as_str()) else {
                         continue;
                     };
-                    let tool = tool_name(name);
+                    let (tool, detail) = if name == MCP_CALL_TOOL {
+                        (external_call(&c["input"]), String::new())
+                    } else {
+                        (tool_name(name), detail(&c["input"]))
+                    };
                     if !is_plan_tool(&tool) {
                         let tool = with_subagent_model(tool, v, &c["input"]);
                         let title = shell_title(name, &c["input"]);
-                        self.start(id, tool, detail(&c["input"]), title);
+                        self.start(id, tool, detail, title);
                     }
                 }
             }
@@ -417,6 +443,11 @@ impl TurnActivity {
                 name = format!("mcp__{server}__{tool}");
                 params = decoded(&params["Arguments"]);
             }
+        }
+        if name == MCP_CALL_TOOL {
+            external_tool = true;
+            name = external_call(&params);
+            params = Value::Null;
         }
         let tool = tool_name(&name);
         if tool == "update_steps" {
@@ -502,6 +533,15 @@ impl Hub {
 
     /// Account for MCP text returned to a running Antigravity turn.
     pub(crate) fn note_served(&self, member_key: &str, text: &str) {
+        self.add_served(member_key, estimate_tokens(text) as i64);
+    }
+
+    /// Account for images returned to a running Antigravity turn.
+    pub(crate) fn note_served_images(&self, member_key: &str, images: usize) {
+        self.add_served(member_key, (images as i64).saturating_mul(IMAGE_TOKENS));
+    }
+
+    fn add_served(&self, member_key: &str, tokens: i64) {
         let Ok(Some(member)) = find_member(&self.conn(), member_key) else {
             return;
         };
@@ -509,9 +549,7 @@ impl Hub {
             return;
         }
         if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member.id) {
-            turn.served_tokens = turn
-                .served_tokens
-                .saturating_add(estimate_tokens(text) as i64);
+            turn.served_tokens = turn.served_tokens.saturating_add(tokens);
         }
     }
 
@@ -583,6 +621,78 @@ mod tests {
     fn agy_tool(index: i64, state: &str, name: &str, params: Value) -> Value {
         json!({"event":"step_update","step_update":{"conversation_id":"c","step_index":index,"state":state,
             "step_type":"tool","tool_name":name,"tool_info":{"name":name,"parameters":params}}})
+    }
+
+    /// Arguments that would show as detail if the call were read like any other tool.
+    fn mcp_call_input() -> Value {
+        json!({"member_key":"mk_x","server":"blender","tool":"echo",
+            "arguments":{"command":"private-command","query":"private-query"}})
+    }
+
+    fn assert_names_the_external_tool(turn: &TurnActivity) {
+        let current = turn.view().current.unwrap();
+        assert_eq!(
+            (
+                current.tool.as_str(),
+                current.detail.as_str(),
+                current.title
+            ),
+            ("mcp__blender__echo", "", None)
+        );
+    }
+
+    #[test]
+    fn claude_mcp_call_shows_the_external_server_and_tool() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use("1", "mcp__strix__hub_mcp_call", mcp_call_input()));
+        assert_names_the_external_tool(&a);
+        a.apply(&tool_result("1"));
+        assert_eq!(a.view().recent[0].tool, "mcp__blender__echo");
+        assert_eq!(a.view().recent[0].detail, "");
+        assert_eq!(a.snapshot().total_tools, 1);
+    }
+
+    #[test]
+    fn codex_mcp_call_shows_the_external_server_and_tool() {
+        let shapes = [
+            ("type", "item.started", "mcp_tool_call"),
+            ("method", "item/started", "mcpToolCall"),
+        ];
+        for (field, event, kind) in shapes {
+            let item = json!({"id":"1","type":kind,"server":"strix","tool":"hub_mcp_call",
+                "arguments":mcp_call_input()});
+            let mut message = json!({ field: event });
+            if field == "type" {
+                message["item"] = item;
+            } else {
+                message["params"] = json!({"item": item});
+            }
+            let mut a = TurnActivity::new();
+            a.apply(&message);
+            assert_names_the_external_tool(&a);
+        }
+    }
+
+    #[test]
+    fn agy_mcp_call_is_an_external_tool_step() {
+        let mut a = TurnActivity::new();
+        let params = json!({"ServerName":"strix","ToolName":"hub_mcp_call",
+            "Arguments":mcp_call_input().to_string()});
+        a.apply(&agy_tool(1, "ACTIVE", "call_mcp_tool", params.clone()));
+        assert_names_the_external_tool(&a);
+        a.apply(&agy_tool(1, "DONE", "call_mcp_tool", params));
+        assert_eq!(a.view().recent[0].tool, "mcp__blender__echo");
+        assert_eq!(a.view().recent[0].detail, "");
+        assert_eq!(a.agy_tool_steps.len(), 1);
+
+        // Other Strix tools still do not count.
+        a.apply(&agy_tool(
+            2,
+            "DONE",
+            "call_mcp_tool",
+            json!({"ServerName":"strix","ToolName":"hub_read","Arguments":{}}),
+        ));
+        assert_eq!(a.agy_tool_steps.len(), 1);
     }
 
     #[test]

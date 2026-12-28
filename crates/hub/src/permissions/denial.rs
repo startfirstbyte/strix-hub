@@ -8,10 +8,6 @@ pub(crate) enum DenialSource {
     Expired,
     WritePolicy,
     /// The user's policy for an MCP tool.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Agent tools call the gate in #21")
-    )]
     Policy,
     NotReviewable,
     TurnEnded,

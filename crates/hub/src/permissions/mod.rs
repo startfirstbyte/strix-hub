@@ -11,6 +11,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 mod decision;
 mod denial;
@@ -43,6 +44,8 @@ const LOG_TARGET: &str = module_path!();
 /// Tool name of the approval card and of blocked-action logs of an MCP server's tool. The card's
 /// first line names the server and tool; the arguments follow and stay off the room's messages.
 pub(crate) const MCP_TOOL: &str = "McpTool";
+/// `hub_mcp_call` as Claude Code names it in events and permission requests.
+pub(crate) const MCP_CALL_TOOL: &str = "mcp__strix__hub_mcp_call";
 /// Requests for authorization that haven't been processed for so long have expired.
 pub(crate) const REQUEST_TTL_SECS: i64 = 24 * 3600;
 /// Interface just about the closest requirement of a room.
@@ -53,18 +56,32 @@ pub(crate) const PERMISSION_SETTLE_SECS: i64 = 5;
 /// Claude Code asks the right in the middle of the turn: hold the maximum number of queries and return the refusal (card still open).
 pub(crate) const PERMISSION_PROMPT_WAIT: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
-/// The longest a Strix MCP call can take: the approval wait, a skill script run, and a margin.
-/// Provider MCP timeouts must be at least this, or the provider gives up and the agent retries
-/// while the card or the script is still running.
-pub(crate) const MCP_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(
-    PERMISSION_PROMPT_WAIT.as_secs() + crate::skills::SCRIPT_TIMEOUT.as_secs() + 60,
-);
+/// The longest a Strix MCP call can take: the approval wait, the slower of a skill script run and
+/// an external MCP server's start plus call, and a margin. Provider MCP timeouts must be at least
+/// this, or the provider gives up and the agent retries while the action is still running.
+pub(crate) const MCP_CALL_BUDGET: std::time::Duration = {
+    let script = crate::skills::SCRIPT_TIMEOUT.as_secs();
+    let server =
+        crate::mcp_servers::STARTUP_TIMEOUT.as_secs() + crate::mcp_servers::CALL_TIMEOUT.as_secs();
+    let action = if script > server { script } else { server };
+    std::time::Duration::from_secs(PERMISSION_PROMPT_WAIT.as_secs() + action + 60)
+};
 /// The display commands longer than this are cut.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Maximize the number of bytes.
 pub(crate) const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
+
+/// The input a permission record keeps. Claude Code's own deny and ask rules can block
+/// `hub_mcp_call`, and a record reaches room events and other agents' prompts, so only the server
+/// and tool stay. The arguments are shown on the `McpTool` card of the policy gate alone.
+pub(crate) fn recorded_input<'a>(tool: &str, input: &'a Value) -> Cow<'a, Value> {
+    if tool.trim() != MCP_CALL_TOOL {
+        return Cow::Borrowed(input);
+    }
+    Cow::Owned(serde_json::json!({"server": input["server"], "tool": input["tool"]}))
+}
 
 /// Room setting applied at the start of each Strix-managed turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -411,7 +411,8 @@ impl Hub {
         Ok(saved)
     }
 
-    /// Save the user's choice for a tool of the server at `revision`.
+    /// Save a choice without the cached tool list. Only tests may: the API checks the list.
+    #[cfg(test)]
     pub(crate) fn set_tool_policy(
         &self,
         id: i64,
