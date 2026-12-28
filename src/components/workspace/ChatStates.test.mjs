@@ -25,13 +25,18 @@ Object.defineProperties(window.HTMLElement.prototype, {
     set(value) { Object.defineProperty(this, "clientHeight", { configurable: true, writable: true, value }); },
   },
 });
+const stored = new Map();
 const globals = {
   window, document, IS_REACT_ACT_ENVIRONMENT: true,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
-  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  localStorage: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => { stored.set(key, value); },
+    removeItem: (key) => { stored.delete(key); },
+  },
 };
 const previous = new Map();
-let server, Chat, OpenCanvasContext, hub, createRoot;
+let server, Chat, OpenCanvasContext, hub, createRoot, pruneAttachmentDrafts;
 
 before(async () => {
   for (const [name, value] of Object.entries(globals)) {
@@ -46,6 +51,7 @@ before(async () => {
   ({ default: Chat } = await server.ssrLoadModule("/src/components/workspace/Chat.tsx"));
   ({ OpenCanvasContext } = await server.ssrLoadModule("/src/components/workspace/markdown/CanvasLink.tsx"));
   ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  ({ pruneAttachmentDrafts } = await server.ssrLoadModule("/src/components/workspace/chat/attachmentDrafts.ts"));
   ({ createRoot } = await import("react-dom/client"));
   notifyManager.setScheduler(queueMicrotask);
 });
@@ -65,6 +71,9 @@ async function renderChat(t, overrides = {}, opener = null) {
   t.after(async () => {
     await act(async () => root.unmount());
     client.clear();
+    // Unsent files and typed text outlive the chat, so reset them for the next test.
+    pruneAttachmentDrafts([]);
+    stored.clear();
   });
   const props = {
     code: "demo", members: [], files: [], permissions: [],
@@ -303,7 +312,7 @@ test("deletes the saved copy when a file is removed during or after its upload",
 });
 
 /** Chat with stubbed file reads and uploads that stay pending until the test resolves them. */
-async function renderWithUploads(t) {
+async function renderWithUploads(t, overrides = {}) {
   t.mock.method(hub, "messages", async () => []);
   const original = globalThis.FileReader;
   t.after(() => { globalThis.FileReader = original; });
@@ -322,16 +331,46 @@ async function renderWithUploads(t) {
     return upload.promise;
   });
   const deleted = t.mock.method(hub, "deleteFile", async () => {});
-  const { render } = await renderChat(t);
-  const input = document.querySelector('input[type="file"]');
+  const events = [];
+  const { render } = await renderChat(t, { onChatEvent: (event) => events.push(event), ...overrides });
   const attach = (...names) => act(async () => {
-    const files = names.map((name) => new File(["hi"], name, { type: "text/plain" }));
+    // Queried each time: returning to the room mounts a new input.
+    const input = document.querySelector('input[type="file"]');
+    const files = names.map((name) => new File(["hi"], name, { type: name.endsWith(".png") ? "image/png" : "text/plain" }));
     Object.defineProperty(input, "files", { configurable: true, value: files });
     input.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
   const finish = (index) => act(async () => uploads[index].resolve({ id: index + 1 }));
+  const remove = (name) => act(async () => document.querySelector(`[aria-label="Remove ${name}"]`).click());
   const sent = () => uploads.map((upload) => upload.name);
-  return { attach, finish, sent, reads, deleted, render };
+  // The room changes by remounting the chat under the other room's key.
+  const leave = () => render({ code: "other", key: "other" });
+  const comeBack = () => render({ code: "demo", key: "demo" });
+  const deletedIds = () => deleted.mock.calls.map((call) => call.arguments[1]);
+  return { attach, finish, remove, sent, reads, uploads, deleted, deletedIds, events, render, leave, comeBack };
+}
+
+const chips = () => Array.from(document.querySelectorAll(".attach-chip"), (chip) =>
+  `${chip.querySelector(".attach-name").textContent}: ${chip.querySelector(".attach-sub").textContent}`);
+const messageBox = () => document.querySelector("#msg");
+const sendButton = () => document.querySelector(".composer-send");
+const submitForm = (form) => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+const submit = () => act(async () => { submitForm(document.querySelector("form.chat-composer")); });
+async function typeMessage(value) {
+  const box = messageBox();
+  // React tracks the value itself, so set it through the prototype setter.
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value").set.call(box, value);
+  await act(async () => box.dispatchEvent(new window.Event("input", { bubbles: true })));
+}
+/** Stubs `hub.say` with sends that stay pending until the test settles them. */
+function holdSends(t) {
+  const sends = [];
+  const say = t.mock.method(hub, "say", () => {
+    const send = Promise.withResolvers();
+    sends.push(send);
+    return send.promise;
+  });
+  return { say, sends };
 }
 
 test("reads and uploads at most two files at once", async (t) => {
@@ -354,16 +393,223 @@ test("reads and uploads at most two files at once", async (t) => {
   assert.equal(deleted.mock.callCount(), 0);
 });
 
-test("files still waiting are not uploaded after the chat closes", async (t) => {
-  const { attach, finish, sent, render } = await renderWithUploads(t);
+test("files still waiting keep uploading after leaving the room", async (t) => {
+  const { attach, finish, sent, deleted, leave, comeBack } = await renderWithUploads(t);
 
   await attach("a.txt", "b.txt", "c.txt");
-  // The room changes: the chat of the old room unmounts.
-  await render({ code: "other", key: "other" });
+  await leave();
+  assert.deepEqual(chips(), [], "another room does not show these files");
   await finish(0);
   await finish(1);
+  assert.deepEqual(sent(), ["a.txt", "b.txt", "c.txt"]);
+  await finish(2);
+  await comeBack();
 
-  assert.deepEqual(sent(), ["a.txt", "b.txt"]);
+  assert.deepEqual(chips(), ["a.txt: 2 B", "b.txt: 2 B", "c.txt: 2 B"]);
+  assert.equal(sendButton().disabled, false);
+  assert.equal(deleted.mock.callCount(), 0);
+});
+
+test("leaving and returning keeps ready, uploading and failed files and their previews", async (t) => {
+  const revoked = t.mock.method(URL, "revokeObjectURL");
+  const { attach, finish, uploads, deleted, leave, comeBack, remove } = await renderWithUploads(t);
+
+  await attach("shot.png", "late.txt", "bad.txt");
+  await finish(0);
+  const preview = document.querySelector(".attach-thumb").getAttribute("src");
+  await leave();
+  await comeBack();
+  assert.deepEqual(chips(), ["shot.png: 2 B", "late.txt: Uploading…", "bad.txt: Uploading…"]);
+  assert.equal(document.querySelector(".attach-thumb").getAttribute("src"), preview);
+
+  await leave();
+  await finish(1);
+  await act(async () => uploads[2].reject(new Error("disk full")));
+  await comeBack();
+  assert.deepEqual(chips(), ["shot.png: 2 B", "late.txt: 2 B", "bad.txt: Error: disk full"]);
+  assert.equal(revoked.mock.callCount(), 0);
+  assert.equal(deleted.mock.callCount(), 0);
+
+  await remove("shot.png");
+  assert.deepEqual(revoked.mock.calls.map((call) => call.arguments[0]), [preview]);
+});
+
+test("a file removed during its upload is deleted even after leaving the room", async (t) => {
+  const { attach, finish, remove, deletedIds, events, leave, comeBack } = await renderWithUploads(t);
+
+  await attach("gone.txt", "also.txt");
+  await remove("gone.txt");
+  await leave();
+  await finish(0);
+  assert.deepEqual(deletedIds(), [1]);
+  assert.deepEqual(events, [], "no chat of that room is open");
+
+  await comeBack();
+  await remove("also.txt");
+  await leave();
+  await comeBack();
+  await finish(1);
+  assert.deepEqual(deletedIds(), [1, 2]);
+  assert.deepEqual(events, [{ kind: "uploadDiscarded" }]);
+  assert.deepEqual(chips(), []);
+});
+
+test("a send that succeeds after leaving the room clears the sent files and text", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  const { say, sends } = holdSends(t);
+  const { attach, finish, deleted, leave, comeBack } = await renderWithUploads(t);
+  await attach("a.txt");
+  await finish(0);
+  await submit();
+
+  await leave();
+  await act(async () => sends[0].resolve());
+  await comeBack();
+
+  assert.deepEqual(chips(), []);
+  assert.equal(messageBox().value, "");
+  assert.deepEqual(say.mock.calls[0].arguments, ["demo", "hello", [1]]);
+  assert.equal(deleted.mock.callCount(), 0);
+});
+
+test("returning mid-send cannot send twice, and success clears the chat on screen", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  const revoked = t.mock.method(URL, "revokeObjectURL");
+  const { say, sends } = holdSends(t);
+  const { attach, finish, events, leave, comeBack } = await renderWithUploads(t);
+  await attach("shot.png");
+  await finish(0);
+  await submit();
+
+  await leave();
+  await comeBack();
+  assert.equal(messageBox().value, "hello");
+  assert.equal(sendButton().disabled, true);
+  assert.equal(document.querySelector('[aria-label="Remove shot.png"]').disabled, true);
+  await submit();
+  assert.equal(say.mock.callCount(), 1);
+
+  await act(async () => sends[0].resolve());
+  assert.deepEqual(chips(), []);
+  assert.equal(messageBox().value, "");
+  assert.equal(revoked.mock.callCount(), 1);
+  assert.deepEqual(events, [{ kind: "messageSent", hasAttachments: true }]);
+});
+
+test("submitting twice before React re-renders sends once", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  t.mock.method(hub, "messages", async () => []);
+  const { say, sends } = holdSends(t);
+  await renderChat(t);
+
+  await act(async () => {
+    const form = document.querySelector("form.chat-composer");
+    submitForm(form);
+    submitForm(form);
+  });
+  assert.equal(say.mock.callCount(), 1);
+  await act(async () => sends[0].resolve());
+  assert.equal(messageBox().value, "");
+});
+
+test("text typed after returning mid-send stays when the send succeeds", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  const { sends } = holdSends(t);
+  const { leave, comeBack } = await renderWithUploads(t);
+  await submit();
+
+  await leave();
+  await comeBack();
+  await typeMessage("hello again");
+  await act(async () => sends[0].resolve());
+
+  assert.equal(messageBox().value, "hello again");
+  assert.equal(stored.get("strix.draft.demo"), "hello again");
+});
+
+test("a send that fails after leaving the room keeps the files and text", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  const { sends } = holdSends(t);
+  const { attach, finish, deleted, leave, comeBack } = await renderWithUploads(t);
+  await attach("a.txt");
+  await finish(0);
+  await submit();
+
+  await leave();
+  await act(async () => sends[0].reject(new Error("Hub is down")));
+  await comeBack();
+
+  assert.deepEqual(chips(), ["a.txt: 2 B"]);
+  assert.equal(messageBox().value, "hello");
+  assert.equal(sendButton().disabled, false);
+  assert.equal(deleted.mock.callCount(), 0);
+});
+
+test("a send that fails after returning shows the error in the chat on screen", async (t) => {
+  stored.set("strix.draft.demo", "hello");
+  const { sends } = holdSends(t);
+  const { leave, comeBack } = await renderWithUploads(t);
+  await submit();
+
+  await leave();
+  await comeBack();
+  await act(async () => sends[0].reject(new Error("Hub is down")));
+
+  assert.match(text(), /Error: Hub is down/);
+  assert.equal(messageBox().value, "hello");
+  assert.equal(sendButton().disabled, false);
+});
+
+test("a project file attached before leaving is not linked twice on return", async (t) => {
+  // The composer focuses the message box in a frame after linking.
+  const frame = globalThis.requestAnimationFrame;
+  t.after(() => { globalThis.requestAnimationFrame = frame; });
+  globalThis.requestAnimationFrame = () => 0;
+  // Linkedom lacks the native dialog API.
+  const createElement = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (name, ...args) => {
+    const element = createElement(name, ...args);
+    if (name === "dialog") element.showModal = () => element.setAttribute("open", "");
+    return element;
+  });
+  const entry = (name) => ({ path: name, name, dir: false, bytes: 2 });
+  t.mock.method(hub, "projectFiles", async () => ({ entries: [entry("a.md"), entry("b.md")], truncated: false }));
+  const link = t.mock.method(hub, "linkFile", async (_code, path) => ({ id: path === "a.md" ? 1 : 2, linked: true }));
+  const { leave, comeBack } = await renderWithUploads(t, { hasFolder: true });
+  const pick = async (...names) => {
+    await act(async () => button("From project folder").click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    for (const name of names) {
+      await act(async () => document.querySelector(`[data-project-row] [title="${name}"]`).closest("button").click());
+    }
+    await act(async () => button("Add files").click());
+  };
+
+  await pick("a.md");
+  await leave();
+  await comeBack();
+  await pick("a.md", "b.md");
+
+  assert.deepEqual(chips(), ["a.md: Project file · linked", "b.md: Project file · linked"]);
+  assert.deepEqual(link.mock.calls.map((call) => call.arguments[1]), ["a.md", "b.md"]);
+});
+
+test("dropping a deleted room forgets its files without deleting or restoring them", async (t) => {
+  const revoked = t.mock.method(URL, "revokeObjectURL");
+  const { attach, finish, sent, deleted, leave, comeBack } = await renderWithUploads(t);
+  await attach("shot.png", "late.txt", "next.txt", "queued.txt");
+  await finish(0);
+  await leave();
+
+  await act(async () => pruneAttachmentDrafts(["other"]));
+  await finish(1);
+  await finish(2);
+  await comeBack();
+
+  assert.deepEqual(chips(), []);
+  assert.deepEqual(sent(), ["shot.png", "late.txt", "next.txt"], "a queued file of a dropped room is not uploaded");
+  assert.equal(revoked.mock.callCount(), 1);
+  assert.equal(deleted.mock.callCount(), 0);
 });
 
 test("the clocks of a working agent and a running task read the same durations", async (t) => {

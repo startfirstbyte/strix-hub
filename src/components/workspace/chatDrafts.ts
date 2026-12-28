@@ -1,3 +1,5 @@
+import { SIDE_PANELS_PREFIX } from "../../lib/viewMemory.ts";
+
 const DRAFT_PREFIX = "strix.draft.";
 const draftKey = (code: string) => `${DRAFT_PREFIX}${code}`;
 const revisions = new Map<string, symbol>();
@@ -34,6 +36,7 @@ export function clearSentDraft(code: string) {
   };
 }
 
+/** Forget what was stored for rooms that are gone: their drafts and their open side panels. */
 export function pruneDrafts(openCodes: string[]) {
   const open = new Set(openCodes);
   for (const code of revisions.keys()) {
@@ -44,7 +47,8 @@ export function pruneDrafts(openCodes: string[]) {
     const stale: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key === "strix.models" || (key?.startsWith(DRAFT_PREFIX) && !open.has(key.slice(DRAFT_PREFIX.length)))) {
+      const prefix = [DRAFT_PREFIX, SIDE_PANELS_PREFIX].find((start) => key?.startsWith(start));
+      if (key === "strix.models" || (key && prefix && !open.has(key.slice(prefix.length)))) {
         stale.push(key);
       }
     }

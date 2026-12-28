@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts.ts";
+import { clearSentDraft, loadDraft, pruneDrafts, saveDraft } from "./chatDrafts.ts";
 
 function useStorage(restore) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -35,4 +35,17 @@ test("keeps a draft edited during a send, even when the text is identical", (con
   saveDraft("beta", "New draft");
   assert.equal(clear(), false);
   assert.equal(loadDraft("beta"), "New draft");
+});
+
+test("forgets the drafts and side panels of closed rooms only", (context) => {
+  const storage = useStorage(context.after.bind(context));
+  Object.defineProperty(globalThis.localStorage, "length", { get: () => storage.size });
+  globalThis.localStorage.key = (index) => [...storage.keys()][index] ?? null;
+  for (const code of ["open", "closed"]) {
+    storage.set(`strix.draft.${code}`, "text");
+    storage.set(`strix.sidePanels.${code}`, '["info"]');
+  }
+  storage.set("strix.lastRoom", "open");
+  pruneDrafts(["open"]);
+  assert.deepEqual([...storage.keys()], ["strix.draft.open", "strix.sidePanels.open", "strix.lastRoom"]);
 });

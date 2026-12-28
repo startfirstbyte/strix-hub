@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { closePanel, finishClosing, NO_SIDE_PANELS, openPanel, shownPanels } from "./sidePanels.ts";
+import { closePanel, finishClosing, NO_SIDE_PANELS, openPanel, parseOpenedPanels, shownPanels } from "./sidePanels.ts";
 
 const both = openPanel(openPanel(NO_SIDE_PANELS, "info"), "canvas");
 
@@ -22,4 +22,9 @@ test("closing the only panel in a narrow window does not bring back the one behi
   assert.deepEqual(closePanel(both, "canvas", false), { opened: [], closing: "canvas" });
   assert.equal(closePanel(both, "info", false), both, "a panel that does not show cannot close");
   assert.equal(closePanel(NO_SIDE_PANELS, "info", true), NO_SIDE_PANELS);
+});
+
+test("a stored value keeps only known panels, once each, in order", () => {
+  assert.deepEqual(parseOpenedPanels(["canvas", "info", "canvas", "files", 3]), ["canvas", "info"]);
+  assert.deepEqual(parseOpenedPanels({ opened: ["info"] }), []);
 });

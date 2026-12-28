@@ -14,6 +14,13 @@ export const NO_SIDE_PANELS: SidePanels = { opened: [], closing: null };
 /** Chat 320 + divider 7 + Room info 240 + divider 7 + Canvas 320, the narrowest panes in styles/chat.css and room-info.css. */
 export const BOTH_PANELS_MIN_WIDTH = 894;
 
+/** The panels a stored value opened, in order. Anything else in it is dropped. */
+export function parseOpenedPanels(value: unknown): SidePanel[] {
+  if (!Array.isArray(value)) return [];
+  const panels = value.filter((panel): panel is SidePanel => panel === "info" || panel === "canvas");
+  return [...new Set(panels)];
+}
+
 /** Without room for both panels, only the last opened one shows. */
 export function shownPanels({ opened }: SidePanels, bothFit: boolean): readonly SidePanel[] {
   return bothFit ? opened : opened.slice(-1);

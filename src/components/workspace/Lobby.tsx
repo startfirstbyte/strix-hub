@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hub, type Provider, type RoomInfo, type RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -11,13 +11,14 @@ import { useFileDrop } from "./chat/useFileDrop";
 import { loadNewRoomTask, saveNewRoomTask } from "./chatDrafts";
 import AgentPicker from "./lobby/AgentPicker";
 import FolderPicker, { recentFolders } from "./lobby/FolderPicker";
-import { openRoom, type OpenFailure, type PendingRoom } from "./lobby/openRoom";
+import {
+  completeNewRoom, finishOpening, newRoomDraft, pendingRoom, removeNewRoomFiles, subscribeNewRoomDraft,
+  updateNewRoomDraft, type LobbyFailure, type NewRoomDraft,
+} from "./lobby/newRoomDraft";
+import { openRoom } from "./lobby/openRoom";
 import { connected, resolveRoomProviders } from "./lobby/roomProviders";
 import WorktreeSwitch from "./lobby/WorktreeSwitch";
 import PermissionModeMenu from "./PermissionModeMenu";
-
-/** `notice` reports a problem that opening the room again would not solve, so it is only dismissed. */
-type LobbyFailure = OpenFailure | { kind: "notice"; title: string; detail: string };
 
 /** A file whose upload failed waits again before the next attempt. */
 function toWaiting(file: PendingFile): PendingFile {
@@ -52,47 +53,41 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   /** The navigation that opened the Lobby. A new object with a folder selects that folder again. */
   request?: { folder?: string; worktree?: boolean };
 }) {
-  const [folder, setFolder] = useState<string | null>(() => request?.folder ?? recentFolders()[0] ?? null);
-  const [appliedRequest, setAppliedRequest] = useState(request);
-  const [worktree, setWorktree] = useState(() => request?.worktree ?? false);
+  // The setup outlives this screen; see newRoomDraft.
+  const draft = useSyncExternalStore(subscribeNewRoomDraft, newRoomDraft);
+  const { worktree, choice, files, failure, opening: busy } = draft;
+  const [recentFolder] = useState(() => recentFolders()[0] ?? null);
+  const folder = draft.folder ?? recentFolder;
   const [task, setTask] = useState(loadNewRoomTask);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const [failure, setFailure] = useState<LobbyFailure | null>(null);
   // Full access is confirmed for one folder and named writers. Null means Auto.
   const [grant, setGrant] = useState<{ folder: string | null; writers: Provider[] } | null>(null);
   const [accessReset, setAccessReset] = useState(false);
-  // Null until the user changes the team.
-  const [choice, setChoice] = useState<{ providers: Provider[]; master: Provider | null } | null>(null);
-  // Files wait here: a room has to exist before a file can be uploaded to it.
-  const [files, setFiles] = useState<PendingFile[]>([]);
-  const filesRef = useRef(files);
-  useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
-  useEffect(() => () => filesRef.current.forEach((f) => {
-    if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-  }), []);
-  // A failed send keeps the room and the uploads, so a retry does not create a second room or upload twice.
-  const pendingRoom = useRef<PendingRoom | null>(null);
   const folderChip = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  function changeFolder(next: string) {
-    // The switch was turned on for the folder it was shown beside.
-    if (next !== folder) setWorktree(false);
-    setFolder(next);
-    setFailure((old) => (old?.kind === "folder" ? null : old));
+  function setFailure(next: LobbyFailure | null) {
+    updateNewRoomDraft({ failure: next });
   }
 
-  // Adjusted during render, so a second project shortcut selects its folder.
-  if (request !== appliedRequest) {
-    setAppliedRequest(request);
-    if (request?.folder) {
-      changeFolder(request.folder);
-      setWorktree(request.worktree ?? false);
-    }
+  function clearFailure(kind: LobbyFailure["kind"]) {
+    updateNewRoomDraft((old) => (old.failure?.kind === kind ? { failure: null } : {}));
   }
+
+  function selectFolder(old: NewRoomDraft, next: string, keptWorktree: boolean): Partial<NewRoomDraft> {
+    return { folder: next, worktree: keptWorktree, failure: old.failure?.kind === "folder" ? null : old.failure };
+  }
+
+  function changeFolder(next: string) {
+    // The switch was turned on for the folder it was shown beside.
+    updateNewRoomDraft((old) => selectFolder(old, next, next === (old.folder ?? recentFolder) && old.worktree));
+  }
+
+  // A project shortcut selects its folder, over the one the user chose before leaving.
+  const applyRequest = useEffectEvent((next: { folder?: string; worktree?: boolean } | undefined) => {
+    const target = next?.folder;
+    if (target) updateNewRoomDraft((old) => selectFolder(old, target, next.worktree ?? false));
+  });
+  useLayoutEffect(() => applyRequest(request), [request]);
 
   // The team is read fresh for each visit, so it follows the last room and what is connected now.
   const defaultsQuery = useQuery({
@@ -142,7 +137,7 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   const mode: RoomPermissionMode = grant ? "full_access" : "auto";
 
   function addFiles(list: File[], fromPaste = false) {
-    if (busyRef.current || !list.length) return;
+    if (newRoomDraft().opening || !list.length) return;
     const tooLarge = list.filter((file) => file.size > MAX_ATTACHMENT_BYTES);
     if (tooLarge.length > 0) {
       setFailure(tooLarge.length === 1
@@ -152,24 +147,17 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
     const added = list
       .filter((file) => file.size <= MAX_ATTACHMENT_BYTES)
       .map((file, index): PendingFile => ({ ...describeFile(file, index, fromPaste), status: "waiting" }));
-    setFiles((old) => [...old, ...added]);
+    updateNewRoomDraft((old) => ({ files: [...old.files, ...added] }));
   }
   const { dragging, dragProps } = useFileDrop(addFiles);
 
   function removeFile(localId: string) {
-    const url = files.find((file) => file.localId === localId)?.previewUrl;
-    if (url) URL.revokeObjectURL(url);
-    setFiles((old) => old.filter((file) => file.localId !== localId));
-    setFailure((old) => {
-      if (old?.kind !== "uploads") return old;
-      const failed = old.failed.filter((file) => file.localId !== localId);
-      return failed.length > 0 ? { kind: "uploads", failed } : null;
-    });
+    removeNewRoomFiles(new Set([localId]));
   }
 
   /** `leaveOut` holds the local IDs of files the user chose not to send. */
   async function open(overrides: { mode?: RoomPermissionMode; leaveOut?: string[] } = {}) {
-    if (busyRef.current || noneConnected) return;
+    if (newRoomDraft().opening || noneConnected) return;
     if (!cleanFolder) {
       setFailure({ kind: "folder" });
       folderChip.current?.focus();
@@ -180,13 +168,12 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
       setFailure({ kind: "agents" });
       return;
     }
-    busyRef.current = true;
-    setBusy(true);
-    setFailure(null);
+    updateNewRoomDraft({ opening: true, failure: null });
     if (overrides.mode === "auto") setGrant(null);
-    overrides.leaveOut?.forEach(removeFile);
-    const attempt = files.filter((file) => !overrides.leaveOut?.includes(file.localId)).map(toWaiting);
-    setFiles(attempt);
+    removeNewRoomFiles(new Set(overrides.leaveOut));
+    const attempt = newRoomDraft().files.map(toWaiting);
+    updateNewRoomDraft({ files: attempt });
+    // Results go to the draft, so they are kept when the user leaves the screen meanwhile.
     try {
       const result = await openRoom(pendingRoom, {
         folder: cleanFolder,
@@ -198,22 +185,26 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
       });
       if ("room" in result) {
         saveNewRoomTask("");
+        // Before the folder and team reset below, which must not read as a change to a confirmed grant.
+        setGrant(null);
+        completeNewRoom(attempt);
         onCreated(result.room);
         return;
       }
       const { failure: next } = result;
       setFailure(next);
       if (next.kind === "uploads") {
-        setFiles((old) => old.map((file) => {
-          const failed = next.failed.find((item) => item.localId === file.localId);
-          return failed ? { ...file, status: "error", error: failed.error } : file;
+        updateNewRoomDraft((old) => ({
+          files: old.files.map((file): PendingFile => {
+            const failed = next.failed.find((item) => item.localId === file.localId);
+            return failed ? { ...file, status: "error", error: failed.error } : file;
+          }),
         }));
       }
     } catch (e) {
       setFailure({ kind: "other", title: "The room could not be opened", detail: String(e) });
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      finishOpening();
     }
   }
 
@@ -261,7 +252,8 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
             title="Full access could not be turned on"
             actions={
               <>
-                {retryButton}
+                {/* The confirmation is not kept after leaving the screen, so only Auto is left then. */}
+                {grant && retryButton}
                 <button type="button" className="btn-sm" onClick={() => void open({ mode: "auto" })}>
                   Open in Auto
                 </button>
@@ -384,8 +376,8 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
                 invalid={failure?.kind === "agents"}
                 describedBy={failure?.kind === "agents" ? "agents-error" : undefined}
                 onChange={(next) => {
-                  setChoice(next);
-                  if (next.providers.length > 0) setFailure((old) => (old?.kind === "agents" ? null : old));
+                  updateNewRoomDraft({ choice: next });
+                  if (next.providers.length > 0) clearFailure("agents");
                 }}
                 onOpenConnections={onOpenConnections}
               />
@@ -405,7 +397,7 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
               />
             </div>
           </div>
-          <WorktreeSwitch found={worktreeQuery.data} on={useWorktree} busy={busy} onChange={setWorktree} />
+          <WorktreeSwitch found={worktreeQuery.data} on={useWorktree} busy={busy} onChange={(on) => updateNewRoomDraft({ worktree: on })} />
         </div>
         {failure && renderFailure(failure)}
         {accessReset && (

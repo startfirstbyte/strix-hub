@@ -15,7 +15,7 @@ const EDGES = { room: [0, 420], splitter: [420, 427], "side-panel": [427, 767], 
 
 const firstClass = (el) => el.className.split(" ")[0];
 
-async function renderRoom(t, startWidth) {
+async function renderRoom(t, startWidth, stored = new Map()) {
   const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
   document.oninput = null;
   const rootEl = document.getElementById("root");
@@ -56,7 +56,11 @@ async function renderRoom(t, startWidth) {
       disconnect() { observers.delete(this.callback); }
     },
     getComputedStyle: (el) => ({ minWidth: { "side-panel": "340px", canvas: "360px" }[firstClass(el)] ?? "0px" }),
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    localStorage: {
+      getItem: (key) => stored.get(key) ?? null,
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
   };
   // Hooks run in order, and the unmount needs the globals below.
   let unmount = async () => {};
@@ -209,4 +213,30 @@ test("a narrow window shows the last opened panel and keeps Canvas mounted behin
   await room.click("Close room info");
   await act(async () => room.slides[slides].onfinish());
   assert.deepEqual(room.panes(), ["room"], "closing gives the chat the whole window");
+});
+
+test("the open panels are saved for the room and come back without sliding", async (t) => {
+  const stored = new Map();
+  await t.test("opening them", async (first) => {
+    const room = await renderRoom(first, WIDE, stored);
+    await room.click("Open canvas");
+    await room.click("Open room info");
+    assert.equal(stored.get("strix.sidePanels.demo"), '["canvas","info"]');
+  });
+  await t.test("opening the room again", async (second) => {
+    const room = await renderRoom(second, WIDE, stored);
+    assert.deepEqual(room.panes(), ["room", "splitter", "side-panel", "splitter", "canvas"]);
+    assert.equal(room.slides.length, 0);
+
+    await room.click("Close canvas");
+    assert.equal(stored.get("strix.sidePanels.demo"), '["info"]');
+    await act(async () => room.slides[0].onfinish());
+    await room.click("Close room info");
+    assert.equal(stored.has("strix.sidePanels.demo"), false);
+  });
+});
+
+test("a stored value that names no panel is ignored", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map([["strix.sidePanels.demo", '{"canvasFull":true}']]));
+  assert.deepEqual(room.panes(), ["room"]);
 });
