@@ -1,4 +1,5 @@
 import type { McpServer, McpServerDraft } from "../../../lib/api";
+import { isValidEnvName, isValidServerName } from "./mcpServerModel.ts";
 
 type Entry = {
   source: string;
@@ -29,7 +30,7 @@ function entry(source: string, value: unknown): Entry {
   if (!record(env)) return skip("Expected an object for env.");
   const variables: [string, string][] = [];
   for (const [key, secret] of Object.entries(env)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /^strix_/i.test(key) || typeof secret !== "string") {
+    if (!isValidEnvName(key) || typeof secret !== "string") {
       return skip("Invalid environment name or non-string value. STRIX_ names are reserved.");
     }
     variables.push([key, secret]);
@@ -61,7 +62,7 @@ export function planImport(entries: Entry[], choices: Choice[], servers: McpServ
     const target = existing?.trust === "trusted" ? existing : undefined;
     const replace = target && target.digest === replaceDigest ? target.id : undefined;
     let error = "";
-    if (!/^[a-z0-9_-]{1,32}$/.test(name) || name === "strix") {
+    if (!isValidServerName(name)) {
       error = "Rename using 1–32 lowercase letters, digits, _ or -. The name strix is reserved.";
     } else if (existing && replace === undefined) {
       error = "Name in use. Skip or rename this entry.";
@@ -70,7 +71,9 @@ export function planImport(entries: Entry[], choices: Choice[], servers: McpServ
     } else if (choices.some((other, i) => i !== index && other.selected && other.name === name && "draft" in entries[i])) {
       error = "Duplicate name in the selection.";
     }
-    const draft = selected && !error && "draft" in item ? { ...item.draft, name } : undefined;
+    const draft = selected && !error && "draft" in item
+      ? { ...item.draft, name, shared: target?.shared ?? false }
+      : undefined;
     return { item, choice: choices[index], error, target, replace, draft };
   });
 }

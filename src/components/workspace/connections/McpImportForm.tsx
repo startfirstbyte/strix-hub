@@ -40,7 +40,7 @@ function ImportRow({ row, change, outcome }: {
             { selected: true, name: choice.name, replaceDigest: target.digest })}>Replace</button>}
       </div>
       {replace !== undefined && <p className="small mcp-warning">
-        Replacing {choice.name} overwrites its environment and keeps its enabled state.
+        Replacing {choice.name} overwrites its environment and keeps its enabled and sharing settings.
         Tool permissions reset only if the command, arguments or variable names change.
       </p>}
       {error && <span className="small mcp-text">{error}</span>}
@@ -61,7 +61,7 @@ export default function McpImportForm({ servers, refresh, close }: {
   const [choices, setChoices] = useState<Choice[]>([]);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string[]>([]);
-  const [failed, setFailed] = useState<string[]>([]);
+  const [failed, setFailed] = useState(new Map<string, string>());
   const action = useMcpAction();
   useEffect(() => input.current?.focus(), []);
   const rows = planImport(entries, choices, servers);
@@ -80,15 +80,16 @@ export default function McpImportForm({ servers, refresh, close }: {
 
   async function save() {
     const completed = new Set<Row>();
-    const failures: string[] = [];
+    const failures = new Map<string, string>();
     for (const row of rows) {
       if (!row.draft) continue;
       try {
         if (row.replace === undefined) await hub.createMcpServer(row.draft);
         else await hub.updateMcpServer(row.replace, row.draft);
         completed.add(row);
-      } catch {
-        failures.push(row.item.source);
+      } catch (reason) {
+        const message = reason instanceof Error ? reason.message : String(reason);
+        failures.set(row.item.source, `Import failed: ${message}`);
       }
     }
     await refresh();
@@ -98,7 +99,7 @@ export default function McpImportForm({ servers, refresh, close }: {
     setFailed(failures);
     setSaved((prior) => [...prior, ...Array.from(completed, (row) => row.choice.name)]);
     if (completed.size) setText("");
-    if (!failures.length) close();
+    if (!failures.size) close();
   }
 
   return (
@@ -112,7 +113,7 @@ export default function McpImportForm({ servers, refresh, close }: {
                 setText(event.target.value);
                 setEntries([]);
                 setError("");
-                setFailed([]);
+                setFailed(new Map());
               }} />
           </label>
           <button type="button" className="btn" onClick={preview}>Preview</button>
@@ -122,10 +123,10 @@ export default function McpImportForm({ servers, refresh, close }: {
         {!!rows.length && <>
           <p className="small mcp-warning">Local programs run with your access outside the provider sandbox.
             New servers start off. Their tools start at Ask without read-only access.
-            Strix ignores approval and enablement settings. Each server runs separately per project.</p>
+            Strix ignores approval and enablement settings. Each new server runs separately per project.</p>
           <ul className="mcp-list">
             {rows.map((row, index) => <ImportRow key={row.item.source} row={row}
-              outcome={failed.includes(row.item.source) ? "Import failed. Check the server settings and retry." : undefined}
+              outcome={failed.get(row.item.source)}
               change={(choice) => setChoices(choices.map((old, i) => i === index ? choice : old))} />)}
           </ul>
           <button type="button" className="pri" disabled={blocked || !rows.some((row) => row.draft)}

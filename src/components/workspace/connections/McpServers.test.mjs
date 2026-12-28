@@ -525,12 +525,12 @@ test("retry after partial failure never resubmits the successful server", async 
   const names = [];
   t.mock.method(hub, "createMcpServer", async ({ name }) => {
     names.push(name);
-    if (names.length === 2) throw new Error("secret");
+    if (names.length === 2) throw new Error("Credential store unavailable");
   });
-  await previewJson({ a: { command: "a" }, b: { command: "b" } });
+  await previewJson({ a: { command: "a" }, b: { command: "b", env: { TOKEN: "secret" } } });
   await click(control("Import selected"));
   assert.match(statuses(), /Imported: a/);
-  assert.match(alerts(), /Import failed/);
+  assert.match(alerts(), /Credential store unavailable/);
   assert.doesNotMatch(alerts(), /secret/);
   await click(control("Import selected"));
   assert.deepEqual(names, ["a", "b", "b"]);

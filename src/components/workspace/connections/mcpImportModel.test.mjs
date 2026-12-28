@@ -39,3 +39,14 @@ test("skip by default, rename invalid names, reject duplicates and require curre
   servers[0].digest = "b";
   assert.equal(plan()[0].draft, undefined);
 });
+
+test("only replacement inherits the existing server's shared setting", () => {
+  const servers = [{ name: "old", id: 2, trust: "trusted", digest: "a", shared: true }];
+  const entries = parse({ old: local, fresh: local });
+  const choices = [{ name: "old", selected: true, replaceDigest: "a" }, initialChoice("fresh", servers)];
+  const [replacement, created] = planImport(entries, choices, servers);
+  assert.equal(created.draft.shared, false);
+  assert.equal(replacement.draft.shared, true);
+  const [renamed] = planImport(entries, [{ name: "copy", selected: true }, choices[1]], servers);
+  assert.equal(renamed.draft.shared, false);
+});
