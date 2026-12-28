@@ -48,14 +48,27 @@ pub(crate) enum Status {
 pub(crate) struct Manager {
     #[cfg(test)]
     pub(super) disconnect_before_dispatch: bool,
+    #[cfg(test)]
+    lookup_gate: std::sync::Mutex<Option<LookupGate>>,
+    #[cfg(test)]
+    teardown_gate: std::sync::Mutex<Option<(i64, Arc<tokio::sync::Semaphore>)>>,
     servers: Mutex<HashMap<i64, Arc<ServerPool>>>,
     shutdown: CancellationToken,
     limits: Limits,
 }
 
+#[cfg(test)]
+struct LookupGate {
+    folder: PathBuf,
+    loaded: oneshot::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+// A pool leaves the registry only after its processes have ended.
 #[derive(Default)]
 struct ServerPool {
-    // Serialize launch checks for one server only. Calls run outside this lock.
+    // Serialize starting and retiring the processes of one server. Definitions load and calls run
+    // outside this lock.
     processes: Mutex<HashMap<PathBuf, Process>>,
     stop: CancellationToken,
 }
@@ -104,10 +117,10 @@ impl Hub {
         let cancel = cancel.child_token();
         let _guard = cancel.clone().drop_guard();
         let manager = &self.mcp_clients;
-        let pool = {
-            let mut servers = manager.servers.lock().await;
-            ensure!(!manager.shutdown.is_cancelled(), "MCP client shut down");
-            servers.entry(id).or_default().clone()
+        let pool = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("MCP call cancelled"),
+            pool = manager.live_pool(id) => pool?,
         };
         let mut pending = tool;
         // A replacement can also disconnect before reading its first request.
@@ -163,33 +176,46 @@ impl ServerPool {
         folder: &Path,
         request: Request,
     ) -> Result<watch::Receiver<Status>> {
-        let mut processes = self.processes.lock().await;
         let limits = hub.mcp_clients.limits;
-        let project = folder.to_owned();
-        let (launch, key, cwd) = timeout(
-            limits.startup,
-            hub.run_blocking(move |hub| {
-                let launch = hub.launch_definition(id)?;
-                ensure!(launch.server.enabled, "MCP server disabled");
-                let key = if launch.server.shared {
-                    dirs::home_dir()
-                        .ok_or_else(|| anyhow!("No home directory for shared MCP server"))?
-                } else {
-                    project
-                        .canonicalize()
-                        .map_err(|_| anyhow!("MCP project folder unavailable"))?
-                };
-                // Windows canonical paths can carry a verbatim prefix rejected by cmd.
-                let cwd = if launch.server.shared {
-                    key.clone()
-                } else {
-                    project
-                };
-                Ok((launch, key, cwd))
-            }),
-        )
-        .await
-        .map_err(|_| anyhow!("MCP credential lookup timed out"))??;
+        let (mut processes, launch, key, cwd) = loop {
+            let project = folder.to_owned();
+            let (launch, key, cwd) = timeout(
+                limits.startup,
+                hub.run_blocking(move |hub| {
+                    let launch = hub.launch_definition(id)?;
+                    #[cfg(test)]
+                    hub.mcp_clients.pause_lookup(&project);
+                    ensure!(launch.server.enabled, "MCP server disabled");
+                    let key = if launch.server.shared {
+                        dirs::home_dir()
+                            .ok_or_else(|| anyhow!("No home directory for shared MCP server"))?
+                    } else {
+                        project
+                            .canonicalize()
+                            .map_err(|_| anyhow!("MCP project folder unavailable"))?
+                    };
+                    // Windows canonical paths can carry a verbatim prefix rejected by cmd.
+                    let cwd = if launch.server.shared {
+                        key.clone()
+                    } else {
+                        project
+                    };
+                    Ok((launch, key, cwd))
+                }),
+            )
+            .await
+            .map_err(|_| anyhow!("MCP credential lookup timed out"))??;
+            let processes = self.processes.lock().await;
+            ensure!(!self.stop.is_cancelled(), "MCP server stopped");
+            // Loads finish out of order. Revisions only rise, so reload instead of letting an
+            // older definition retire a newer process.
+            if processes
+                .values()
+                .all(|p| p.revision <= launch.server.revision)
+            {
+                break (processes, launch, key, cwd);
+            }
+        };
         let revision = launch.server.revision;
         for process in processes
             .values_mut()
@@ -272,6 +298,31 @@ struct Owner {
 }
 
 impl Manager {
+    async fn live_pool(&self, id: i64) -> Result<Arc<ServerPool>> {
+        loop {
+            let pool = {
+                let mut servers = self.servers.lock().await;
+                ensure!(!self.shutdown.is_cancelled(), "MCP client shut down");
+                servers.entry(id).or_default().clone()
+            };
+            if !pool.stop.is_cancelled() {
+                return Ok(pool);
+            }
+            // A dropped `stop` can leave its pool behind. Finish it before replacing it.
+            self.retire(id, &pool).await;
+        }
+    }
+    async fn retire(&self, id: i64, pool: &Arc<ServerPool>) {
+        pool.stop.cancel();
+        pool.join().await;
+        let mut servers = self.servers.lock().await;
+        if servers
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, pool))
+        {
+            servers.remove(&id);
+        }
+    }
     pub(crate) async fn status(&self, id: i64) -> Vec<(PathBuf, Status)> {
         let Some(pool) = self.servers.lock().await.get(&id).cloned() else {
             return Vec::new();
@@ -284,23 +335,22 @@ impl Manager {
             .collect()
     }
     pub(crate) async fn stop(&self, id: i64) {
-        let mut servers = self.servers.lock().await;
-        if let Some(pool) = servers.get(&id) {
-            pool.stop.cancel();
-            pool.join().await;
+        let pool = self.servers.lock().await.get(&id).cloned();
+        if let Some(pool) = pool {
+            self.retire(id, &pool).await;
         }
-        servers.remove(&id);
     }
     pub(crate) async fn stop_all(&self) {
+        // `live_pool` checks this under the registry lock, so no pool is added after the snapshot.
         self.shutdown.cancel();
-        let mut servers = self.servers.lock().await;
-        for pool in servers.values() {
+        let pools: Vec<_> = self.servers.lock().await.values().cloned().collect();
+        for pool in &pools {
             pool.stop.cancel();
         }
-        for pool in servers.values() {
+        for pool in &pools {
             pool.join().await;
         }
-        servers.clear();
+        self.servers.lock().await.clear();
     }
 }
 impl ServerPool {
@@ -321,6 +371,45 @@ impl Manager {
             call: Duration::from_millis(call),
             idle: Duration::from_millis(idle),
         };
+    }
+    /// Hold the next lookup for `folder` after it has loaded its definition.
+    pub(super) fn pause_next_lookup(
+        &self,
+        folder: &Path,
+    ) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (loaded, wait_loaded) = oneshot::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
+        *self.lookup_gate.lock().unwrap() = Some(LookupGate {
+            folder: folder.to_owned(),
+            loaded,
+            release: wait_release,
+        });
+        (wait_loaded, release)
+    }
+    fn pause_lookup(&self, folder: &Path) {
+        let gate = self
+            .lookup_gate
+            .lock()
+            .unwrap()
+            .take_if(|gate| gate.folder == folder);
+        if let Some(gate) = gate {
+            let _ = gate.loaded.send(());
+            let _ = gate.release.recv();
+        }
+    }
+    /// Keep the supervisor of server `id` from finishing until a permit is added.
+    pub(super) fn hold_teardown(&self, id: i64) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.teardown_gate.lock().unwrap() = Some((id, gate.clone()));
+        gate
+    }
+    pub(super) async fn wait_for_teardown(&self, id: i64) {
+        let gate = self.teardown_gate.lock().unwrap().clone();
+        if let Some((held, gate)) = gate
+            && held == id
+        {
+            drop(gate.acquire().await);
+        }
     }
 }
 

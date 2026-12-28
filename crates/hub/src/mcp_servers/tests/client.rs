@@ -670,3 +670,87 @@ async fn mcp_unsent_retries_only_once() {
     let starts = fs::read_to_string(dir.path().join("starts")).unwrap();
     assert_eq!(starts.lines().count(), 2, "{starts}");
 }
+
+#[tokio::test]
+async fn mcp_dropped_stop_leaves_server_usable() {
+    let (h, id, d) = server(false);
+    let first = call(&h, id, d.path(), "echo").await.unwrap();
+    // One poll cancels the pool and starts joining it. Dropping the future abandons the stop.
+    tokio::select! {
+        biased;
+        _ = h.mcp_clients.stop(id) => panic!("stop finished in one poll"),
+        _ = std::future::ready(()) => {}
+    }
+    assert_ne!(first, call(&h, id, d.path(), "echo").await.unwrap());
+    h.mcp_clients.stop_all().await;
+}
+
+#[tokio::test]
+async fn mcp_slow_stop_blocks_no_other_server() {
+    let (h, slow, d) = server(false);
+    let other = enable(
+        &h,
+        Draft {
+            name: "other".into(),
+            ..fixture(false)
+        },
+    );
+    let gate = h.mcp_clients.hold_teardown(slow);
+    call(&h, slow, d.path(), "echo").await.unwrap();
+    let mut stop = std::pin::pin!(h.mcp_clients.stop(slow));
+    tokio::select! {
+        biased;
+        _ = &mut stop => panic!("stop did not wait for the teardown"),
+        _ = std::future::ready(()) => {}
+    }
+    timeout(Duration::from_secs(10), async {
+        assert!(h.mcp_clients.status(other).await.is_empty());
+        call(&h, other, d.path(), "echo").await.unwrap();
+    })
+    .await
+    .expect("another server waited for the stop");
+    gate.add_permits(1);
+    stop.await;
+    h.mcp_clients.stop_all().await;
+}
+
+#[tokio::test]
+async fn mcp_slow_lookup_blocks_no_other_request() {
+    let (h, id, slow) = server(false);
+    let fast = tempfile::tempdir().unwrap();
+    let (loaded, release) = h.mcp_clients.pause_next_lookup(slow.path());
+    let (held, others) = tokio::join!(call(&h, id, slow.path(), "echo"), async {
+        loaded.await.unwrap();
+        let others = timeout(Duration::from_secs(10), async {
+            h.mcp_clients.status(id).await;
+            call(&h, id, fast.path(), "echo").await
+        })
+        .await;
+        release.send(()).unwrap();
+        others
+    });
+    others
+        .expect("status or another project waited for the lookup")
+        .unwrap();
+    held.unwrap();
+    h.mcp_clients.stop_all().await;
+}
+
+#[tokio::test]
+async fn mcp_stale_definition_keeps_newer_process() {
+    let (h, id, slow) = server(false);
+    let fast = tempfile::tempdir().unwrap();
+    let (loaded, release) = h.mcp_clients.pause_next_lookup(slow.path());
+    let (held, newer) = tokio::join!(call(&h, id, slow.path(), "echo"), async {
+        loaded.await.unwrap();
+        h.set_enabled(id, false).unwrap();
+        h.set_enabled(id, true).unwrap();
+        let newer = timeout(Duration::from_secs(10), call(&h, id, fast.path(), "echo")).await;
+        release.send(()).unwrap();
+        newer
+    });
+    held.unwrap();
+    let newer = newer.unwrap().unwrap();
+    assert_eq!(newer, call(&h, id, fast.path(), "echo").await.unwrap());
+    h.mcp_clients.stop_all().await;
+}

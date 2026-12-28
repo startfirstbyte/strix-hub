@@ -84,6 +84,10 @@ impl Owner {
         tracing::info!(server, "Starting local MCP server");
 
         let result = self.serve(launch, cwd).await;
+        #[cfg(test)]
+        if let Some(hub) = self.hub.upgrade() {
+            hub.mcp_clients.wait_for_teardown(server).await;
+        }
         self.inbox.close();
         self.state.send_replace(match result {
             Ok(()) => {
