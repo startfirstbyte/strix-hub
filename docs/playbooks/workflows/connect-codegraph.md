@@ -43,6 +43,8 @@ Strix starts the server in the room's work folder. A room with its own [Git work
 
 ## 2. Add the Server
 
+If you already have a JSON configuration with an `mcpServers` object, select **Import JSON** in **Connections → MCP servers**. Paste the configuration, select **Preview**, check the CodeGraph settings against the table below and choose **Import selected**. Existing names are skipped unless you rename or replace them. For a new server continue with step 3.
+
 Open **Connections**, find **MCP servers**, and select **Add server**.
 
 | Field | Value |

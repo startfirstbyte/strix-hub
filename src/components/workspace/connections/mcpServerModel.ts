@@ -139,13 +139,21 @@ export interface McpFormErrors {
 const SERVER_NAME = /^[a-z0-9_-]{1,32}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+export function isValidServerName(name: string): boolean {
+  return SERVER_NAME.test(name) && name !== "strix";
+}
+
+export function isValidEnvName(name: string): boolean {
+  return ENV_NAME.test(name) && !name.toUpperCase().startsWith("STRIX_");
+}
+
 /** The request the form stands for, and what stops it from being sent. `server` is the one being edited. */
 export function draftFrom(
   form: McpFormValues,
   server?: McpValidServer,
 ): { draft: McpServerDraft; errors: McpFormErrors } {
   const errors: McpFormErrors = {};
-  if (!SERVER_NAME.test(form.name) || form.name === "strix") {
+  if (!isValidServerName(form.name)) {
     errors.name = "Use 1 to 32 characters from a-z, 0-9, _ and -. The name strix is taken.";
   }
   // A trimmed path can name another program, and a changed command resets the tool permissions, so an
@@ -158,7 +166,7 @@ export function draftFrom(
   for (const { name, value } of form.env) {
     if (!name && !value) continue;
     const saved = server?.env_names.includes(name) ?? false;
-    if (!ENV_NAME.test(name) || name.toUpperCase().startsWith("STRIX_")) {
+    if (!isValidEnvName(name)) {
       errors.env ??= "A variable name uses letters, digits and _, does not start with a digit or STRIX_.";
     } else if (names.has(name)) {
       errors.env ??= `${name} appears more than once.`;
