@@ -393,7 +393,9 @@ impl Manager {
             .unwrap()
             .take_if(|gate| gate.folder == folder);
         if let Some(gate) = gate {
+            // rules-check: allow rust-7-discarded-result a test that gave up drops its end
             let _ = gate.loaded.send(());
+            // rules-check: allow rust-7-discarded-result a test that gave up drops its end
             let _ = gate.release.recv();
         }
     }
