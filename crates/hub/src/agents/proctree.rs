@@ -224,7 +224,7 @@ fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
 
 /// Start a reviewed command. Unlike on Windows, `spawn` already gives every guarantee it needs.
 #[cfg(unix)]
-fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     spawn(cmd)
 }
 

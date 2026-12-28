@@ -19,6 +19,10 @@ The write policy determines which members may write files. A permission request 
 
 The desktop Hub uses macOS Keychain, Windows Credential Manager or Linux Secret Service for environment values and the signing key. SQLite stores environment names and a random reference. Server settings and tool policies must pass signature verification before launch. A mismatch requires explicit confirmation. A locked or unavailable credential store prevents launch and saving. Standalone `strix serve` has no credential store. Signatures cannot detect restoration of a previously signed snapshot or protect against a process with access to the signing key.
 
+The [local client](../../crates/hub/src/mcp_servers/client.rs) accepts enabled, verified servers only. No HTTP route or agent tool dispatches to it. A server runs with desktop user access outside the agent sandbox. Shared servers can see work from several projects.
+
+The child inherits the Hub environment with `STRIX_*` removed. Command lookup uses absolute Hub PATH entries followed by user bin directories and standard Unix installation paths. Saved environment values override inherited values, including the expanded child PATH. The client masks exact matches of saved environment values at least 8 UTF-8 bytes long in tool lists, results, error messages and the last 16 KiB of stderr. Shorter values, JSON keys and tool names stay visible. Even ordinary settings such as `localhost` can be masked. It returns the JSON-RPC error code and redacted message, omits peer error data and suppresses rmcp payload logging. A server can still disclose transformed values.
+
 ## Write Access
 
 The Hub captures turn access at admission. The executing task grants write access when its label has `writes_code = 1` or is built-in Testing or Design. For these turns, `write_policy` grants write access while the task is running and has no `waiting_on` value. A user chat turn with no executing task has write access for the turn. Member labels prioritize task assignment. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).

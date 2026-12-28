@@ -65,7 +65,12 @@ pub fn init_logging(data_dir: &Path, prefix: &str) -> Option<WorkerGuard> {
     };
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .with(fmt::layer())
+        // rmcp traces peer messages and request bodies, even at some non-debug levels.
+        .with(
+            fmt::layer().with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                !meta.target().starts_with("rmcp")
+            })),
+        )
         .with(file)
         .try_init()
         .ok()?;
@@ -119,6 +124,7 @@ mod tests {
         span.record("task", 3);
         span.in_scope(|| tracing::debug!("debug marker"));
         tracing::debug!(target: "http_client", "private payload");
+        tracing::warn!(target: "rmcp::service", "sensitive peer body");
         assert!(panic::catch_unwind(|| panic!("panic marker")).is_err());
     }
 
@@ -149,6 +155,8 @@ mod tests {
             assert!(log.contains(marker), "missing {marker} in {log}");
         }
         assert!(!log.contains("private payload"));
+        assert!(!stdout.contains("sensitive peer body"));
+        assert!(!log.contains("sensitive peer body"));
         let file_event = log
             .lines()
             .find(|line| line.contains("debug marker"))
