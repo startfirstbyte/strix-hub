@@ -2,6 +2,7 @@
 
 ## 2026-12-28
 
+- A Codex turn now waits for your answer to an approval card instead of giving up early with a small model, and [CodeGraph was checked](playbooks/workflows/connect-codegraph.md#what-has-been-verified) with real Claude Code and Codex turns on Linux.
 - In **Connections**, [import local MCP servers](domain/permissions.md#local-mcp-storage) from JSON and review each command before saving.
 - Add instructions to [connect CodeGraph in Connections](playbooks/workflows/connect-codegraph.md). By default CodeGraph leaves a background daemon running after Strix quits; the page shows how to turn it off and what that costs. Real provider turns have not been verified yet ([#24](https://github.com/startfirstbyte/strix-hub/issues/24)).
 - **Connections** now has [MCP servers](domain/permissions.md#local-mcp-storage): add, edit, enable, test and remove local servers, and choose Allow, Ask or Block and read-only for each tool.

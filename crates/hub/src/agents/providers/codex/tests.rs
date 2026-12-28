@@ -372,6 +372,35 @@ fn review_grants_are_recomputed_on_start_and_resume() {
 }
 
 #[test]
+fn every_turn_calls_strix_tools_outside_exec() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_hub, mut job, eng) = fixture(dir.path());
+    for can_write in [false, true] {
+        job.can_write = can_write;
+        for mode in [None, Some(RoomPermissionMode::Auto)] {
+            job.permission_mode = mode;
+            for session in [None, Some("thread-123".to_owned())] {
+                job.session = session;
+                for cmd in [
+                    build_command(&job, &eng).unwrap(),
+                    review_command(&job, &eng).unwrap(),
+                ] {
+                    let args: Vec<_> = cmd.as_std().get_args().collect();
+                    assert!(
+                        args.windows(2).any(|pair| pair
+                            == [
+                                "-c",
+                                r#"features.code_mode.direct_only_tool_namespaces=["mcp__strix"]"#
+                            ]),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn commands_resume_exact_thread_and_keep_token_out_of_arguments() {
     let dir = tempfile::tempdir().unwrap();
     let (_hub, mut job, eng) = fixture(dir.path());
