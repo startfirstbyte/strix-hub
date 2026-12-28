@@ -67,11 +67,12 @@ fn public(server: &Server) -> anyhow::Result<Value> {
     let mut fingerprints = serde_json::Map::new();
     if let Some(Value::Array(tools)) = &server.tools {
         for tool in tools {
-            if let Some(name) = tool["name"].as_str() {
-                fingerprints.insert(
-                    name.to_owned(),
-                    Value::String(crate::mcp_servers::fingerprint(tool)?),
-                );
+            // The first definition of a name wins, as in `set_cached_policy` and the gate.
+            if let Some(name) = tool["name"].as_str()
+                && !fingerprints.contains_key(name)
+            {
+                let fingerprint = crate::mcp_servers::fingerprint(tool)?;
+                fingerprints.insert(name.to_owned(), Value::String(fingerprint));
             }
         }
     }

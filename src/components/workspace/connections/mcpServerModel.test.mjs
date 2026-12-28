@@ -86,6 +86,12 @@ test("untouched arguments are sent as saved, so a line cannot split them and res
   assert.deepEqual(draftFrom({ ...formValues(current), argsText: "a" }, current).draft.args, ["a"]);
 });
 
+test("an untouched command is sent as saved, so editing the name keeps the program path", () => {
+  const current = server({ command: " /opt/my tool " });
+  assert.equal(draftFrom({ ...formValues(current), name: "renamed" }, current).draft.command, " /opt/my tool ");
+  assert.equal(draftFrom({ ...formValues(current), command: " npx " }, current).draft.command, "npx");
+});
+
 test("names and variables the Hub refuses are reported before sending", () => {
   const form = { ...formValues(), command: "c" };
   for (const name of ["", "strix", "Code", "a".repeat(33), "a b"]) {

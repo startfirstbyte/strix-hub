@@ -148,8 +148,10 @@ export function draftFrom(
   if (!SERVER_NAME.test(form.name) || form.name === "strix") {
     errors.name = "Use 1 to 32 characters from a-z, 0-9, _ and -. The name strix is taken.";
   }
-  const command = form.command.trim();
-  if (!command) errors.command = "Enter a command.";
+  // A trimmed path can name another program, and a changed command resets the tool permissions, so an
+  // untouched command is sent as saved.
+  const command = server && form.command === server.command ? server.command : form.command.trim();
+  if (!command.trim()) errors.command = "Enter a command.";
 
   const env: [string, string | null][] = [];
   const names = new Set<string>();
