@@ -64,16 +64,28 @@ fn call_raw(
             .header("Authorization", &auth)
             .header("X-Strix-Owner", &h.owner_key)
             .call(),
-        (_, Some(b)) => AGENT
-            .post(&url)
-            .header("Authorization", &auth)
-            .header("X-Strix-Owner", &h.owner_key)
-            .send_json(b),
-        (_, None) => AGENT
-            .post(&url)
-            .header("Authorization", &auth)
-            .header("X-Strix-Owner", &h.owner_key)
-            .send_empty(),
+        (method, body) => {
+            let mut post = AGENT
+                .post(&url)
+                .header("Authorization", &auth)
+                .header("X-Strix-Owner", &h.owner_key);
+            // Two attempts can each spend 60 seconds on credentials and 60 on startup.
+            if method == "POST"
+                && path
+                    .strip_prefix("/mcp-servers/")
+                    .and_then(|rest| rest.strip_suffix("/test"))
+                    .is_some_and(|id| id.parse::<i64>().is_ok())
+            {
+                post = post
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(250)))
+                    .build();
+            }
+            match body {
+                Some(b) => post.send_json(b),
+                None => post.send_empty(),
+            }
+        }
     }
     .map_err(CommandError::HubUnreachable)?;
     let status = res.status().as_u16();

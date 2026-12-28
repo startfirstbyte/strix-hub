@@ -214,6 +214,7 @@ impl From<anyhow::Error> for ApiError {
             cause.is::<RoomNotFound>()
                 || cause.is::<ProjectNotFound>()
                 || cause.is::<SkillNotFound>()
+                || cause.is::<crate::mcp_servers::McpServerNotFound>()
         }) {
             return Self::NotFound(error.to_string());
         }

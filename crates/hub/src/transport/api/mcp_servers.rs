@@ -35,6 +35,7 @@ async fn owner(State(h): State<Arc<Hub>>, req: Request, next: Next) -> Response 
         .and_then(|v| v.to_str().ok())
         .is_some_and(|k| h.is_owner_key(k))
     {
+        tracing::warn!("Rejected MCP management request without desktop authorization");
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"Only the Strix desktop app can change or test MCP servers."})),
@@ -44,14 +45,42 @@ async fn owner(State(h): State<Arc<Hub>>, req: Request, next: Next) -> Response 
     next.run(req).await
 }
 
+// Serde rejection text can quote credentials from a malformed request.
+struct McpJson<T>(T);
+impl<T: serde::de::DeserializeOwned> axum::extract::FromRequest<Arc<Hub>> for McpJson<T> {
+    type Rejection = super::ApiError;
+    async fn from_request(req: Request, state: &Arc<Hub>) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(body)| Self(body))
+            .map_err(|_| super::ApiError::BadRequest("Invalid MCP server request".into()))
+    }
+}
+
+// Keep the fixed client error and discard the server's stderr tail.
+fn failure_message(message: &str) -> &str {
+    message.split_once(": ").map_or(message, |(kind, _)| kind)
+}
+
 // The signed representation includes a credential reference. Keep it internal.
-fn public(server: &Server) -> Value {
-    json!({
+fn public(server: &Server) -> anyhow::Result<Value> {
+    let mut fingerprints = serde_json::Map::new();
+    if let Some(Value::Array(tools)) = &server.tools {
+        for tool in tools {
+            if let Some(name) = tool["name"].as_str() {
+                fingerprints.insert(
+                    name.to_owned(),
+                    Value::String(crate::mcp_servers::fingerprint(tool)?),
+                );
+            }
+        }
+    }
+    Ok(json!({
         "id": server.id, "name": server.name, "command": server.command,
         "args": server.args, "env_names": server.env_names, "shared": server.shared,
         "enabled": server.enabled, "revision": server.revision,
-        "policies": server.policies, "tools": server.tools
-    })
+        "policies": server.policies, "tools": server.tools, "tool_fingerprints":fingerprints
+    }))
 }
 
 async fn list(State(h): State<Arc<Hub>>) -> ApiResult {
@@ -66,7 +95,7 @@ async fn list(State(h): State<Arc<Hub>>) -> ApiResult {
                 state,
                 digest,
             } => {
-                let mut row = public(&server);
+                let mut row = public(&server)?;
                 row["trust"] = json!(state);
                 row["digest"] = json!(digest);
                 (server.id, row)
@@ -78,17 +107,7 @@ async fn list(State(h): State<Arc<Hub>>) -> ApiResult {
                 Status::Connected => ("connected", None),
                 Status::Starting => ("starting", None),
                 Status::Stopped => ("stopped", None),
-                // Never forward a server-controlled stderr tail.
-                Status::Failed(message) => (
-                    "failed",
-                    Some(
-                        message
-                            .split(": ")
-                            .next()
-                            .unwrap_or("MCP failure")
-                            .to_owned(),
-                    ),
-                ),
+                Status::Failed(message) => ("failed", Some(failure_message(&message).to_owned())),
             };
             statuses
                 .push(json!({"folder":folder.to_string_lossy(),"state":state,"last_error":error}));
@@ -99,8 +118,8 @@ async fn list(State(h): State<Arc<Hub>>) -> ApiResult {
     Ok(Json(Value::Array(rows)))
 }
 
-async fn create(State(h): State<Arc<Hub>>, Json(draft): Json<Draft>) -> ApiResult {
-    blocking_json(h, move |h| Ok(public(&h.create_mcp_server(draft)?))).await
+async fn create(State(h): State<Arc<Hub>>, McpJson(draft): McpJson<Draft>) -> ApiResult {
+    blocking_json(h, move |h| public(&h.create_mcp_server(draft)?)).await
 }
 
 // Finish process cleanup even if the desktop drops its HTTP request.
@@ -123,10 +142,10 @@ async fn change(
 async fn edit(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
-    Json(draft): Json<Draft>,
+    McpJson(draft): McpJson<Draft>,
 ) -> ApiResult {
     change(h, id, true, move |h| {
-        Ok(public(&h.update_mcp_server(id, draft)?))
+        public(&h.update_mcp_server(id, draft)?)
     })
     .await
 }
@@ -147,10 +166,10 @@ struct Enabled {
 async fn enabled(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
-    Json(body): Json<Enabled>,
+    McpJson(body): McpJson<Enabled>,
 ) -> ApiResult {
     change(h, id, !body.enabled, move |h| {
-        Ok(public(&h.set_enabled(id, body.enabled)?))
+        public(&h.set_enabled(id, body.enabled)?)
     })
     .await
 }
@@ -163,15 +182,16 @@ struct Confirmation {
 async fn confirm(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
-    Json(body): Json<Confirmation>,
+    McpJson(body): McpJson<Confirmation>,
 ) -> ApiResult {
-    blocking_json(h, move |h| Ok(public(&h.confirm(id, &body.digest)?))).await
+    blocking_json(h, move |h| public(&h.confirm(id, &body.digest)?)).await
 }
 
 #[derive(Deserialize)]
 struct Choice {
     revision: i64,
     tool: String,
+    fingerprint: String,
     policy: Policy,
     read_only: bool,
 }
@@ -179,16 +199,17 @@ struct Choice {
 async fn policy(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
-    Json(body): Json<Choice>,
+    McpJson(body): McpJson<Choice>,
 ) -> ApiResult {
     blocking_json(h, move |h| {
-        Ok(public(&h.set_cached_policy(
+        public(&h.set_cached_policy(
             id,
             body.revision,
             &body.tool,
             body.policy,
             body.read_only,
-        )?))
+            &body.fingerprint,
+        )?)
     })
     .await
 }
@@ -201,15 +222,23 @@ struct Project {
 async fn test_server(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
-    Json(body): Json<Project>,
+    McpJson(body): McpJson<Project>,
 ) -> ApiResult {
-    let folder = h
-        .run_blocking(move |h| h.project_folder(body.project))
-        .await?;
-    tokio::spawn(async move { h.test_mcp_server(id, std::path::Path::new(&folder)).await })
-        .await?
-        .map_err(|_| {
-            anyhow::anyhow!("MCP test failed. Check the server status and project folder.")
-        })?;
+    tokio::spawn(async move {
+        let folder = h
+            .run_blocking(move |h| h.project_folder(body.project))
+            .await?;
+        h.test_mcp_server(id, std::path::Path::new(&folder)).await
+    })
+    .await?
+    .map_err(|error| {
+        tracing::warn!(server = id, "MCP server test failed");
+        if error.is::<crate::hub::ProjectNotFound>()
+            || error.is::<crate::mcp_servers::McpServerNotFound>()
+        {
+            return error;
+        }
+        anyhow::anyhow!("{}", failure_message(&error.to_string()))
+    })?;
     Ok(Json(json!({"id":id})))
 }

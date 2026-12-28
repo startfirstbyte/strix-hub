@@ -23,6 +23,8 @@ The [local client](../../crates/hub/src/mcp_servers/client.rs) accepts enabled, 
 
 The user bearer token permits listing servers, including invalid rows, policies, cached tools and per-folder status. Responses expose environment names only and omit credential references and raw stderr. Changes and Test also require the desktop owner's X-Strix-Owner header. The desktop bridge adds it to POST and DELETE. Standalone Strix has no owner key and rejects these operations. The agent token only opens /mcp.
 
+The desktop sends the displayed tool fingerprint from `tool_fingerprints` as `fingerprint` when saving a policy. A changed definition requires reloading the list and reviewing the tool again, even if the server revision is unchanged.
+
 The child inherits the Hub environment with `STRIX_*` removed. Command lookup uses absolute Hub PATH entries followed by user bin directories and standard Unix installation paths. Saved environment values override inherited values, including the expanded child PATH. The client masks exact matches of saved environment values at least 8 UTF-8 bytes long in tool lists, results, error messages and the last 16 KiB of stderr. Shorter values, JSON keys and tool names stay visible. Even ordinary settings such as `localhost` can be masked. It returns the JSON-RPC error code and redacted message, omits peer error data and suppresses rmcp payload logging. A server can still disclose transformed values.
 
 ## Write Access

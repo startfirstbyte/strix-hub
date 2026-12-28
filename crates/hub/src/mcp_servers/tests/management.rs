@@ -1,4 +1,5 @@
 use super::{Arc, Hub, VALUE, client::fixture, setup};
+use crate::mcp_servers::fingerprint;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -170,8 +171,7 @@ async fn test_only_stops_its_own_process_and_policy_requires_current_tool() {
                 && s["state"] == state
         }));
     }
-    let mut choice =
-        json!({"tool":"echo","revision":server["revision"],"policy":"allow","read_only":true});
+    let mut choice = json!({"tool":"echo","revision":server["revision"],"fingerprint":list[0]["tool_fingerprints"]["echo"],"policy":"allow","read_only":true});
     let saved = api.post("/1/policy", choice.clone());
     assert_eq!(
         saved["policies"]["echo"]["fingerprint"]
@@ -186,4 +186,99 @@ async fn test_only_stops_its_own_process_and_policy_requires_current_tool() {
     api.post("/1/enabled", json!({"enabled":false}));
     api.request("/1/policy", Some(choice), Some("owner"), 400);
     assert_eq!(api.list()[0]["status"], json!([]));
+}
+#[test]
+fn nested_key_order_does_not_change_approval() {
+    let a = json!({"name":"x","inputSchema":{"properties":{"x":1,"y":2}}});
+    let mut b = json!({"inputSchema":{"properties":{"y":2,"x":1}},"name":"x"});
+    assert_eq!(fingerprint(&a).unwrap(), fingerprint(&b).unwrap());
+    b["description"] = json!("changed");
+    assert_ne!(fingerprint(&a).unwrap(), fingerprint(&b).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn policy_requires_the_definition_seen_before_refresh() {
+    let api = Api::new(true).await;
+    let revision = api.post("", draft())["revision"].as_i64().unwrap();
+    let refresh = |description: &str| {
+        let tool = json!({"name":"echo","description":description,"inputSchema":{"type":"object"}});
+        api.hub
+            .save_tool_list(1, revision, std::slice::from_ref(&tool))
+            .unwrap();
+        let list = api.list();
+        assert_eq!(list[0]["tools"][0], tool);
+        list[0]["tool_fingerprints"]["echo"].clone()
+    };
+    let first = refresh("first");
+    let second = refresh("second");
+    assert_ne!(first, second);
+    let mut body = json!({"tool":"echo","revision":revision,"policy":"allow","read_only":true,"fingerprint":first});
+    let rejected = api.request("/1/policy", Some(body.clone()), Some("owner"), 400);
+    assert_eq!(
+        rejected["error"],
+        "MCP server changed. Reload and try again."
+    );
+    assert_eq!(api.list()[0]["policies"], json!({}));
+    body["fingerprint"] = second.clone();
+    let saved = api.post("/1/policy", body);
+    assert_eq!(saved["policies"]["echo"]["fingerprint"], second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_distinguishes_disabled_and_missing_command() {
+    let api = Api::new(true).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = api
+        .hub
+        .create_room("", "probe", folder.path().to_str(), "review")
+        .unwrap()
+        .project_id
+        .unwrap();
+    let mut server = draft();
+    server["command"] = json!("strix-no-such-mcp-test-command");
+    api.post("", server);
+    let probe = || {
+        api.request(
+            "/1/test",
+            Some(json!({"project":project})),
+            Some("owner"),
+            400,
+        )
+    };
+    assert_eq!(probe()["error"], "MCP server disabled");
+    api.post("/1/enabled", json!({"enabled":true}));
+    let failed = probe();
+    assert_eq!(failed["error"], "MCP command not found on PATH");
+    assert_eq!(api.list()[0]["status"][0]["last_error"], failed["error"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_server_returns_not_found() {
+    let api = Api::new(true).await;
+    api.post("", draft());
+    for (path, body) in [
+        ("/999", None),
+        ("/999", Some(draft())),
+        ("/999/enabled", Some(json!({"enabled":true}))),
+        ("/999/confirm", Some(json!({"digest":"x"}))),
+        (
+            "/999/policy",
+            Some(
+                json!({"tool":"echo","revision":1,"fingerprint":"x","policy":"allow","read_only":false}),
+            ),
+        ),
+    ] {
+        let error = api.request(path, body, Some("owner"), 404);
+        assert_eq!(error["error"], "MCP server 999 not found");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_environment_never_echoes_values() {
+    let api = Api::new(true).await;
+    let mut body = draft();
+    body["env"]["TOKEN"] = json!(9876543210_u64);
+    let rejected = api.request("", Some(body), Some("owner"), 400);
+    assert_eq!(rejected, json!({"error":"Invalid MCP server request"}));
+    assert_eq!(api.list(), json!([]));
 }
