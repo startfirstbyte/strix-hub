@@ -8,16 +8,14 @@ import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 import App from "./App";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
-import { installGlobalErrorHandlers } from "./lib/uiErrors";
+import { installGlobalErrorHandlers, reportUiError } from "./lib/uiErrors";
 import { applyTheme, savedTheme } from "./lib/theme";
+import { installZoom } from "./lib/zoom";
 
 installGlobalErrorHandlers();
 // Before the first render, so a saved theme does not flash the Auto palette on startup.
 applyTheme(savedTheme());
-
-// The two fingers on the touchpad come in the form of a wheel + Ctrl. Block
-// everywhere so that the interface is not magnified; the canvas handles this event itself to zoom artboard.
-window.addEventListener("wheel", (e) => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
+installZoom(reportUiError);
 
 // Release the file outside the chat frame: by default webview opens that file instead of the interface, so it should be blocked.
 // The chat room has `preventDefault` on its own.
