@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
     model::{CallToolResult, ContentBlock},
     schemars,
@@ -23,6 +24,7 @@ mod tests;
 const MAX_RESULT_TOKENS: usize = 8_000;
 /// The largest decoded image that is passed on.
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const OVERSIZED_IMAGE: &str = "[Left out an image over 5 MB.]";
 /// The most characters of a tool's description in the overview.
 const MAX_SUMMARY_CHARS: usize = 120;
 const SHORTENED: &str = "[Shortened: the text was over 8,000 tokens.]";
@@ -238,13 +240,17 @@ fn image(content: &Value) -> Block {
     let (Some(data), Some(mime)) = (content["data"].as_str(), content["mimeType"].as_str()) else {
         return Block::Text("[Left out image content without data.]".into());
     };
-    let decoded_bytes = data.trim_end_matches('=').len().saturating_mul(3) / 4;
-    if decoded_bytes > MAX_IMAGE_BYTES {
-        return Block::Text("[Left out an image over 5 MB.]".into());
+    // Checked before decoding, so server data of any length is not copied.
+    if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Block::Text(OVERSIZED_IMAGE.into());
     }
-    Block::Image {
-        data: data.to_owned(),
-        mime: mime.to_owned(),
+    match STANDARD.decode(data) {
+        Err(_) => Block::Text("[Left out an image that is not valid base64.]".into()),
+        Ok(bytes) if bytes.len() > MAX_IMAGE_BYTES => Block::Text(OVERSIZED_IMAGE.into()),
+        Ok(_) => Block::Image {
+            data: data.to_owned(),
+            mime: mime.to_owned(),
+        },
     }
 }
 

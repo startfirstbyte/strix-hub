@@ -396,6 +396,25 @@ async fn mcp_image_is_passed_through() {
 }
 
 #[tokio::test]
+async fn mcp_bad_image_data_is_left_out() {
+    let agent = Agent::new().await;
+    for (tool, notice) in [
+        ("padding-image", "[Left out an image over 5 MB.]"),
+        (
+            "invalid-image",
+            "[Left out an image that is not valid base64.]",
+        ),
+    ] {
+        agent.allow(tool).await;
+        let reply = agent.call(tool).await;
+        assert_eq!(reply.blocks().len(), 2, "{tool}");
+        assert_eq!(reply.blocks()[1]["type"], "text", "{tool}");
+        assert_eq!(reply.blocks()[1]["text"], notice, "{tool}");
+    }
+    agent.close().await;
+}
+
+#[tokio::test]
 async fn mcp_cancelled_call_closes_the_card_and_sends_nothing() {
     let agent = Agent::new().await;
     let capture = DenialCapture::start();

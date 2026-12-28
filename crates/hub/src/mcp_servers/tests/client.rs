@@ -184,11 +184,13 @@ fn fake_stdio() {
 }
 
 /// The tools listed beside `echo` when the server's environment sets `EXTRA_TOOLS`.
-const EXTRA_TOOLS: [&str; 8] = [
+const EXTRA_TOOLS: [&str; 10] = [
     "bad",
     "tool-error",
     "image",
     "large-image",
+    "padding-image",
+    "invalid-image",
     "media",
     "structured",
     "long",
@@ -211,6 +213,8 @@ fn extra_result(name: &str) -> Value {
         "image" => json!({"content":[image("aW1hZ2U=".into())]}),
         // Decodes to 6 MB.
         "large-image" => json!({"content":[image("A".repeat(8 * 1024 * 1024))]}),
+        "padding-image" => json!({"content":[image("=".repeat(8 * 1024 * 1024))]}),
+        "invalid-image" => json!({"content":[image("not base64!".into())]}),
         "media" => json!({"content":[
             {"type":"audio","data":"YXVkaW8=","mimeType":"audio/wav"},
             {"type":"resource","resource":{"uri":"file:///a","text":"private-resource"}},

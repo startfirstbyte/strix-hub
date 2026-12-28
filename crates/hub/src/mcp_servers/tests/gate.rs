@@ -765,6 +765,61 @@ async fn mcp_tool_list_is_filtered() {
 }
 
 #[tokio::test]
+async fn mcp_tool_list_applies_changes_made_while_the_server_lists() {
+    type Change = fn(&Session);
+    // What the user changes, and how many servers the list still names.
+    let changes: [(&str, Change, usize); 3] = [
+        ("blocked", |s| s.rule(Policy::Block, false, "any"), 1),
+        ("read turn", |s| s.set_access(TurnAccess::Read), 0),
+        (
+            "disabled",
+            |s| {
+                s.hub.set_enabled(s.server, false).unwrap();
+            },
+            0,
+        ),
+    ];
+    for (name, change, servers) in changes {
+        let s = Session::new();
+        s.tell("slow-redefine").await;
+        marker(s.folder.path(), "listing").await;
+        let (hub, key) = (s.hub.clone(), s.key.clone());
+        let listing = tokio::spawn(async move { hub.mcp_gated_tools(&key, None).await });
+        // Lets the listing read the settings and start waiting for the slow answer.
+        sleep(Duration::from_millis(300)).await;
+        assert!(!listing.is_finished(), "{name}");
+        change(&s);
+        let listed = listing.await.unwrap().unwrap();
+        assert_eq!(listed.len(), servers, "{name}");
+        assert!(
+            listed
+                .iter()
+                .all(|entry| matches!(&entry.tools, Ok(tools) if tools.is_empty())),
+            "{name}: a tool was still listed"
+        );
+        s.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn mcp_tool_list_of_a_replaced_revision_is_not_offered() {
+    let s = Session::new();
+    s.tell("slow-redefine").await;
+    marker(s.folder.path(), "listing").await;
+    let (hub, key) = (s.hub.clone(), s.key.clone());
+    let listing = tokio::spawn(async move { hub.mcp_gated_tools(&key, None).await });
+    // Lets the listing read the settings and start waiting for the slow answer.
+    sleep(Duration::from_millis(300)).await;
+    assert!(!listing.is_finished());
+    s.hub.set_enabled(s.server, false).unwrap();
+    s.hub.set_enabled(s.server, true).unwrap();
+    let listed = listing.await.unwrap().unwrap();
+    let error = listed[0].tools.as_ref().unwrap_err();
+    assert!(error.contains("changed while it listed"), "{error}");
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn mcp_failed_refresh_stops_gated_calls() {
     let s = Session::new();
     let approved = s.live_fingerprint().await;
