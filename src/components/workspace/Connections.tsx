@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useId } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Icon } from "../../lib/icons";
 import { defaultLoginTransport } from "../../lib/login";
@@ -10,6 +10,7 @@ import ProviderRow from "./connections/ProviderRow";
 import { useProviderLogin } from "./connections/useProviderLogin";
 
 export default function Connections() {
+  const agentsTitleId = useId();
   const client = useQueryClient();
   const catalog = useQuery(providerCatalogOptions);
   const { data: clis = null, isFetching: checkingClis } = catalog;
@@ -49,23 +50,17 @@ export default function Connections() {
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
-      <p className="muted">Sign in to each agent app Strix starts for you, and add MCP servers for them to use.</p>
-      <div>
-        <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-          <h2 style={{ fontSize: 18 }}>Agents Strix can start</h2>
-          <button className="btn" onClick={() => checkClis(true)} disabled={checkingClis}>
-            {Icon.refresh(16)}
-            {checkingClis ? "Checking…" : "Check again"}
-          </button>
+      <section className="conn-section" aria-labelledby={agentsTitleId}>
+        <div className="conn-head">
+          <h2 id={agentsTitleId}>Agents</h2>
+          <div className="conn-head-actions">
+            <button className="btn-sm" onClick={() => checkClis(true)} disabled={checkingClis}>
+              {Icon.refresh(14)}
+              {checkingClis ? "Checking…" : "Check again"}
+            </button>
+          </div>
         </div>
-        <p className="small muted">
-          Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses
-          its CLI login and a sandbox: project writes require the Code label; Strix approval cards
-          cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity's MCP config and
-          allows its tools in Antigravity CLI settings (a .strix-bak copy is kept). MCP servers added below reach agents
-          through the strix server, with your Allow, Ask or Block choice for each tool.
-        </p>
-        <ul className="list">
+        <ul className="conn-box">
           {(clis ?? []).map((c) => {
             const isThis = activeProvider === c.provider;
             const rowRunning = isThis && running;
@@ -103,10 +98,10 @@ export default function Connections() {
               </Fragment>
             );
           })}
-          {clis === null && checkingClis && <li className="small muted">Checking…</li>}
+          {clis === null && checkingClis && <li className="small muted agent">Checking…</li>}
         </ul>
         {clisError && (
-          <p role="alert" className="small err" style={{ marginTop: 8 }}>
+          <p role="alert" className="small err">
             Could not check CLI status: {clisError}
           </p>
         )}
@@ -115,7 +110,17 @@ export default function Connections() {
             Could not listen for sign-in events: {eventsError}
           </p>
         )}
-      </div>
+        <details className="small muted agents-help">
+          <summary>How Strix runs these tools</summary>
+          <p>
+            Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses
+            its CLI login and a sandbox: project writes require the Code label; Strix approval cards
+            cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity's MCP config and
+            allows its tools in Antigravity CLI settings (a .strix-bak copy is kept). MCP servers added below reach
+            agents through the strix server, with your Allow, Ask or Block choice for each tool.
+          </p>
+        </details>
+      </section>
       <McpServers />
     </section>
   );

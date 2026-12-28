@@ -60,13 +60,54 @@ function connectionLabel(state: McpConnectionState): string {
   }
 }
 
-/** One line for the whole server. A failed process outranks a connected one, so it is not hidden. */
-function liveState(statuses: McpProcessStatus[]): string {
-  const state = (["failed", "connected", "starting"] as const).find((candidate) =>
+/** The one state that stands for all processes. A failed one outranks a connected one, so it is not hidden. */
+function liveConnection(statuses: McpProcessStatus[]) {
+  return (["failed", "connected", "starting"] as const).find((candidate) =>
     statuses.some((status) => status.state === candidate),
   );
+}
+
+function liveState(statuses: McpProcessStatus[]): string {
+  const state = liveConnection(statuses);
   // Test stops the process it started, so an idle server must not read as broken.
   return state ? connectionLabel(state) : "On. Starts when an agent uses it.";
+}
+
+function liveTone(statuses: McpProcessStatus[]): StatusTone {
+  const state = liveConnection(statuses);
+  switch (state) {
+    case "failed":
+      return "err";
+    case "connected":
+      return "ok";
+    case "starting":
+      return "warn";
+    case undefined:
+      return "idle";
+    default: {
+      const unknown: never = state;
+      return unknown;
+    }
+  }
+}
+
+/** Color of the status dot. The text beside it carries the same state. */
+export type StatusTone = "ok" | "warn" | "err" | "idle";
+
+export function serverTone(server: McpServer): StatusTone {
+  switch (server.trust) {
+    case "invalid":
+      return "err";
+    case "needs_confirmation":
+    case "credential_store_unavailable":
+      return "warn";
+    case "trusted":
+      return server.enabled ? liveTone(server.status) : "idle";
+    default: {
+      const unknown: never = server;
+      return unknown;
+    }
+  }
 }
 
 export function serverStateText(server: McpServer): string {
@@ -87,7 +128,9 @@ export function serverStateText(server: McpServer): string {
 }
 
 /** The processes worth a line of their own, with where each runs and why it failed. */
-export function processLines(server: McpServer): { folder: string; text: string; error: string | null }[] {
+export function processLines(
+  server: Pick<McpServer, "status">,
+): { folder: string; text: string; error: string | null }[] {
   return server.status
     .filter((status) => status.state !== "stopped")
     .map((status) => ({
@@ -96,6 +139,25 @@ export function processLines(server: McpServer): { folder: string; text: string;
       error: status.last_error,
     }));
 }
+
+/** The server when its tool rules are shown: confirmed settings, also while the credential store is locked. */
+export function withToolRules(server: McpServer): McpValidServer | null {
+  return server.trust === "trusted" || server.trust === "credential_store_unavailable" ? server : null;
+}
+
+/** What a collapsed server row says about its tools; `null` while they are unknown. */
+export function toolTotals(server: McpValidServer): { total: number; readOnly: number; changed: number } | null {
+  const tools = listedTools(server);
+  if (!tools) return null;
+  const rules = tools.map((tool) => toolRule(server, tool.name));
+  return {
+    total: tools.length,
+    readOnly: rules.filter((rule) => rule.readOnly).length,
+    changed: rules.filter((rule) => rule.changed).length,
+  };
+}
+
+export const toolCountText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
 
 /** The command on one line, quoting the parts whose boundaries spaces would hide. */
 export function commandLine(command: string, args: readonly string[]): string {

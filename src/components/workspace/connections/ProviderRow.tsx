@@ -1,6 +1,7 @@
 import type { CliInfo, Provider } from "../../../lib/api";
 import { PROVIDER_UI } from "../providerLogin";
 import CopyButton from "./CopyButton";
+import type { StatusTone } from "./mcpServerModel";
 
 type AuthState = "signed-in" | "expired" | "signed-out" | null;
 
@@ -26,11 +27,11 @@ function authLabel(c: CliInfo, auth: AuthState): string {
   }
 }
 
-function resolveStatusColor(rowRunning: boolean, hasPath: boolean, auth: AuthState): string {
-  if (rowRunning) return "var(--muted)";
-  if (!hasPath || auth === "signed-out" || auth === "expired") return "var(--err)";
-  if (auth === "signed-in") return "var(--accent)";
-  return "var(--muted)";
+function resolveStatusTone(rowRunning: boolean, hasPath: boolean, auth: AuthState): StatusTone {
+  if (rowRunning) return "idle";
+  if (!hasPath || auth === "signed-out" || auth === "expired") return "err";
+  if (auth === "signed-in") return "ok";
+  return "idle";
 }
 
 export default function ProviderRow({
@@ -62,56 +63,47 @@ export default function ProviderRow({
     : cli.path
       ? authLabel(cli, auth)
       : "CLI not found";
-  const statusColor = resolveStatusColor(rowRunning, Boolean(cli.path), auth);
-  const metadata = [cli.version, cli.path].filter(Boolean).join(" · ");
+  const tone = resolveStatusTone(rowRunning, Boolean(cli.path), auth);
   const unknown = !rowRunning && cli.path && auth === null;
+  const tooltip = [unknown ? "Strix couldn't read the sign-in status from this CLI." : null, cli.path]
+    .filter(Boolean)
+    .join("\n");
 
   return (
-    <li className="row">
-      <div className="grow" style={{ display: "grid", gap: 4 }}>
-        <b>{ui.name}</b>
-        <span
-          className="row small"
-          style={{ color: statusColor }}
-          title={unknown ? "Strix couldn't read the sign-in status from this CLI." : undefined}
-        >
-          <span
-            aria-hidden="true"
-            style={{ flex: "0 0 8px", height: 8, borderRadius: "50%", background: "currentColor" }}
-          />
-          {label}
+    <li className="agent">
+      <div className="agent-line" title={tooltip || undefined}>
+        <span className={`status-dot is-${tone}`} aria-hidden="true" />
+        <b className="agent-name">{ui.name}</b>
+        <span className={`small cut agent-state ${tone === "err" ? "err" : "muted"}`}>
+          {[label, cli.version].filter(Boolean).join(" · ")}
         </span>
-        {cli.path ? (
-          <span className="small muted" style={{ overflowWrap: "anywhere" }}>
-            {metadata}
-          </span>
-        ) : (
-          <span className="small muted row" style={{ overflowWrap: "anywhere", flexWrap: "wrap" }}>
-            <span>{ui.installHint}</span>
-            {ui.installCommand && (
-              <>
-                <code>{ui.installCommand}</code>
-                <CopyButton text={ui.installCommand} onError={onCopyError} />
-              </>
-            )}
-          </span>
-        )}
+        {cli.path &&
+          (rowRunning ? (
+            <button className="btn-sm" onClick={onCancelSignIn}>
+              Cancel
+            </button>
+          ) : (
+            <button
+              className="btn-sm"
+              aria-label={actionLabel === "Reconnect" ? `Reconnect ${ui.name}` : `Sign in to ${ui.name}`}
+              onClick={() => onStartSignIn(cli.provider)}
+              disabled={anyRunning || !eventsReady}
+            >
+              {actionLabel}
+            </button>
+          ))}
       </div>
-      {cli.path &&
-        (rowRunning ? (
-          <button className="btn" onClick={onCancelSignIn}>
-            Cancel
-          </button>
-        ) : (
-          <button
-            className="btn"
-            aria-label={actionLabel === "Reconnect" ? `Reconnect ${ui.name}` : `Sign in to ${ui.name}`}
-            onClick={() => onStartSignIn(cli.provider)}
-            disabled={anyRunning || !eventsReady}
-          >
-            {actionLabel}
-          </button>
-        ))}
+      {!cli.path && (
+        <div className="row small muted agent-install">
+          <span>{ui.installHint}</span>
+          {ui.installCommand && (
+            <>
+              <code>{ui.installCommand}</code>
+              <CopyButton text={ui.installCommand} onError={onCopyError} />
+            </>
+          )}
+        </div>
+      )}
     </li>
   );
 }
