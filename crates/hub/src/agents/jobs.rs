@@ -214,6 +214,12 @@ impl Hub {
         let can_write = pairs.iter().any(|(_, w)| *w != 0);
         let labels = pairs.into_iter().map(|(name, _)| name).collect();
         let is_master = row.master_member_id == Some(row.member_id);
+        // Only the table: listing the servers would read the OS credential store.
+        let mcp_tools = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE enabled = 1)",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(Some(AgentJob {
             member_id: row.member_id,
             room_id: row.room_id,
@@ -235,6 +241,7 @@ impl Hub {
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),
+            mcp_tools,
         }))
     }
 }

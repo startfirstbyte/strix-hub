@@ -4,7 +4,7 @@
 //! A call is admitted, checked against the live definition, approved on a card when the policy
 //! is Ask, and checked once more at the commit point. `tools/call` is sent only after that.
 
-use super::{ListedServer, Policy, Server, ToolPolicy, Trust, fingerprint, store};
+use super::{ListedServer, Policy, ProcessFailed, Server, ToolPolicy, Trust, fingerprint, store};
 use crate::Hub;
 use crate::hub::Member;
 use crate::permissions::{DenialSource, MCP_TOOL, PromptOutcome, WritePolicy, member_folder};
@@ -20,6 +20,7 @@ const CARD_REASON: &str =
     "Call an MCP tool. The server runs outside the agent sandbox with your desktop access.";
 const CHANGED: &str = "The MCP tool, its permission or this turn's access changed. The tool did not run. Request the call again if it is still needed.";
 const BLOCKED: &str = "The user blocked this MCP tool.";
+const RELISTED: &str = "The MCP server changed while it listed its tools. List them again.";
 const NEEDS_MARK: &str =
     "This turn cannot write, and the user has not marked this MCP tool as read-only.";
 
@@ -66,12 +67,22 @@ impl Hub {
             self.gate_call(member, server, tool, arguments)
         })
         .await
+        .map_err(|error| match error.downcast::<ProcessFailed>() {
+            Ok(failed) => anyhow!(failed.kind().to_owned()),
+            Err(error) => error,
+        })
     }
 
     /// The tools the agent may use, per enabled server in name order. Blocked tools are left out,
-    /// and a turn that cannot write sees only tools the user marked read-only.
-    pub(crate) async fn mcp_gated_tools(self: &Arc<Self>, key: &str) -> Result<Vec<ServerTools>> {
-        self.while_turn_lasts(key, MCP_TOOL, |member| self.list_gated_tools(member))
+    /// and a turn that cannot write sees only tools the user marked read-only. With `only`, no
+    /// other server is started.
+    pub(crate) async fn mcp_gated_tools(
+        self: &Arc<Self>,
+        key: &str,
+        only: Option<&str>,
+    ) -> Result<Vec<ServerTools>> {
+        let only = only.map(str::to_owned);
+        self.while_turn_lasts(key, MCP_TOOL, |member| self.list_gated_tools(member, only))
             .await
     }
 
@@ -284,12 +295,13 @@ impl Hub {
         Ok(())
     }
 
-    async fn list_gated_tools(self: &Arc<Self>, member: Member) -> Result<Vec<ServerTools>> {
+    async fn list_gated_tools(
+        self: &Arc<Self>,
+        member: Member,
+        only: Option<String>,
+    ) -> Result<Vec<ServerTools>> {
         let (caller, servers) = self
-            .run_blocking(move |h| {
-                let caller = h.mcp_caller(&h.conn(), member)?;
-                Ok((caller, h.list_mcp_servers()?))
-            })
+            .run_blocking(move |h| h.mcp_listing_settings(member))
             .await?;
         let mut listed = Vec::new();
         let mut pending = JoinSet::new();
@@ -297,47 +309,87 @@ impl Hub {
             let ListedServer::Valid { server, state, .. } = entry else {
                 continue;
             };
-            // A read turn has nothing to see on a server without a marked tool, so leave it off.
-            let hidden = !caller.writes && !server.policies.values().any(|rule| rule.read_only);
-            if !server.enabled || hidden {
+            let unwanted = only.as_ref().is_some_and(|name| *name != server.name);
+            if unwanted || offers_nothing(&server, caller.writes) {
                 continue;
             }
-            if let Some(blocked) = untrusted(state) {
+            if let Some(blocked) = untrusted(&state) {
                 listed.push(ServerTools {
                     server: server.name,
                     tools: Err(blocked.into()),
                 });
                 continue;
             }
-            let (hub, folder, writes) = (self.clone(), caller.folder.clone(), caller.writes);
+            let (hub, folder) = (self.clone(), caller.folder.clone());
             pending.spawn(async move {
-                let tools = match hub.mcp_tools(server.id, &folder).await {
-                    Ok(tools) => permitted_tools(&server, &tools, writes),
-                    Err(error) => Err(error),
-                };
-                ServerTools {
-                    server: server.name,
-                    // The rest of the message can hold the server's stderr.
-                    tools: tools.map_err(|error| {
-                        let text = error.to_string();
-                        text.split_once(": ")
-                            .map_or(text.as_str(), |(kind, _)| kind)
-                            .to_owned()
-                    }),
-                }
+                let tools = hub.mcp_tools(server.id, &folder).await;
+                (*server, tools)
             });
         }
+        let mut answered = Vec::new();
         // Dropping the set on a cancelled turn aborts the listings still running.
         while let Some(done) = pending.join_next().await {
-            listed.push(done.context("MCP tool listing stopped")?);
+            answered.push(done.context("MCP tool listing stopped")?);
         }
+        // The user can change a server, a rule or this turn's access while the servers answer.
+        let (caller, current) = self
+            .run_blocking(move |h| h.mcp_listing_settings(caller.member))
+            .await?;
+        listed.extend(
+            answered
+                .into_iter()
+                .filter_map(|(asked, tools)| offered(asked, tools, &current, caller.writes)),
+        );
         listed.sort_by(|a, b| a.server.cmp(&b.server));
         Ok(listed)
     }
+
+    /// The caller's access and the servers, as they are set now.
+    fn mcp_listing_settings(&self, member: Member) -> Result<(Caller, Vec<ListedServer>)> {
+        let caller = self.mcp_caller(&self.conn(), member)?;
+        Ok((caller, self.list_mcp_servers()?))
+    }
+}
+
+/// Whether a server is off, or has no tool this turn could see.
+fn offers_nothing(server: &Server, writes: bool) -> bool {
+    // A read turn has nothing to see on a server without a marked tool.
+    !server.enabled || !writes && !server.policies.values().any(|rule| rule.read_only)
+}
+
+/// What the listing of `asked` offers under the settings in `current`. `None` when the server
+/// was removed or has nothing to offer by now.
+fn offered(
+    asked: Server,
+    tools: Result<Value>,
+    current: &[ListedServer],
+    writes: bool,
+) -> Option<ServerTools> {
+    let (server, state) = current.iter().find_map(|entry| match entry {
+        ListedServer::Valid { server, state, .. } if server.id == asked.id => Some((server, state)),
+        ListedServer::Valid { .. } | ListedServer::Invalid { .. } => None,
+    })?;
+    if offers_nothing(server, writes) {
+        return None;
+    }
+    let tools = if let Some(blocked) = untrusted(state) {
+        Err(blocked.into())
+    } else if server.revision != asked.revision {
+        Err(RELISTED.into())
+    } else {
+        tools
+            .and_then(|tools| permitted_tools(server, &tools, writes))
+            // The rest of the message can hold the server's stderr.
+            .map_err(|error| ProcessFailed(error.to_string()).kind().to_owned())
+    };
+    Some(ServerTools {
+        server: asked.name,
+        tools,
+    })
 }
 
 /// Why a server in this state is not started.
-fn untrusted(state: Trust) -> Option<&'static str> {
+fn untrusted(state: &Trust) -> Option<&'static str> {
     match state {
         Trust::Trusted => None,
         Trust::NeedsConfirmation => Some("MCP server needs confirmation in Connections"),

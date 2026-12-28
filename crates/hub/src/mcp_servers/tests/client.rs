@@ -68,10 +68,13 @@ fn fake_stdio() {
                 }
                 // The file makes a process started later list another definition.
                 let redefined = redefined || Path::new("redefined").exists();
-                send(
-                    id,
-                    json!({"tools":[{"name":if changed{"fresh"}else{"echo"},"description":if redefined{"changed"}else{VALUE},"inputSchema":{"type":"object"}}]}),
-                )
+                let mut tools = vec![
+                    json!({"name":if changed{"fresh"}else{"echo"},"description":if redefined{"changed"}else{VALUE},"inputSchema":{"type":"object"}}),
+                ];
+                if env::var_os("EXTRA_TOOLS").is_some() {
+                    tools.extend(EXTRA_TOOLS.iter().map(|name| extra_tool(name)));
+                }
+                send(id, json!({"tools":tools}))
             }
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap();
@@ -154,6 +157,10 @@ fn fake_stdio() {
                         std::thread::sleep(Duration::from_millis(100));
                         std::process::exit(1)
                     }
+                    name if EXTRA_TOOLS.contains(&name) && name != "bad" => {
+                        send(id, extra_result(name));
+                        continue;
+                    }
                     _ => {}
                 }
                 send(
@@ -176,7 +183,51 @@ fn fake_stdio() {
     }
 }
 
-pub(super) fn fixture(shared: bool) -> Draft {
+/// The tools listed beside `echo` when the server's environment sets `EXTRA_TOOLS`.
+const EXTRA_TOOLS: [&str; 10] = [
+    "bad",
+    "tool-error",
+    "image",
+    "large-image",
+    "padding-image",
+    "invalid-image",
+    "media",
+    "structured",
+    "long",
+    "diagnostic",
+];
+
+fn extra_tool(name: &str) -> Value {
+    json!({
+        "name": name,
+        "description": format!("The {name} tool.\nIts second line."),
+        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+    })
+}
+
+fn extra_result(name: &str) -> Value {
+    let text = |text: &str| json!({"type":"text","text":text});
+    let image = |data: String| json!({"type":"image","data":data,"mimeType":"image/png"});
+    match name {
+        "tool-error" => json!({"content":[text("the tool failed")],"isError":true}),
+        "image" => json!({"content":[image("aW1hZ2U=".into())]}),
+        // Decodes to 6 MB.
+        "large-image" => json!({"content":[image("A".repeat(8 * 1024 * 1024))]}),
+        "padding-image" => json!({"content":[image("=".repeat(8 * 1024 * 1024))]}),
+        "invalid-image" => json!({"content":[image("not base64!".into())]}),
+        "media" => json!({"content":[
+            {"type":"audio","data":"YXVkaW8=","mimeType":"audio/wav"},
+            {"type":"resource","resource":{"uri":"file:///a","text":"private-resource"}},
+            {"type":"resource_link","uri":"file:///b","name":"b"},
+        ]}),
+        "structured" => json!({"content":[],"structuredContent":{"answer":42}}),
+        // Two blocks, each under the limit, in characters that take more than one byte.
+        "long" => json!({"content":[text(&"é".repeat(5_000)), text(&"é".repeat(5_000))]}),
+        _ => json!({"content":[]}),
+    }
+}
+
+pub(crate) fn fixture(shared: bool) -> Draft {
     Draft {
         command: env::current_exe().unwrap().to_str().unwrap().into(),
         args: [
@@ -191,7 +242,7 @@ pub(super) fn fixture(shared: bool) -> Draft {
         ..draft()
     }
 }
-pub(super) fn enable(h: &Hub, d: Draft) -> i64 {
+pub(crate) fn enable(h: &Hub, d: Draft) -> i64 {
     let id = h.create_mcp_server(d).unwrap().id;
     h.set_enabled(id, true).unwrap();
     id

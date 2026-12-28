@@ -686,6 +686,7 @@ mod tests {
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),
+            mcp_tools: false,
             protected_folder: None,
         };
         let missing = AgentEngine {

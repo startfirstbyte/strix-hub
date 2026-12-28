@@ -9,7 +9,7 @@ use super::requests::add_requests_in;
 use super::rules::{claude_edit_summary, command_of, is_dangerous, rule_covered, suggest_rules};
 use super::{
     Denial, MAX_INPUT_JSON_BYTES, MCP_TOOL, PERMISSION_PROMPT_WAIT, PromptOutcome,
-    RoomPermissionMode, provider_of,
+    RoomPermissionMode, provider_of, recorded_input,
 };
 use super::{DenialSource, denial::expire_requests, log_denial};
 use crate::agents::Provider;
@@ -340,7 +340,12 @@ impl Hub {
             );
         };
         match self
-            .ask_permission_in_turn(key, tool, input, PERMISSION_PROMPT_WAIT)
+            .ask_permission_in_turn(
+                key,
+                tool,
+                &recorded_input(tool, input),
+                PERMISSION_PROMPT_WAIT,
+            )
             .await
         {
             Ok(outcome) => outcome,

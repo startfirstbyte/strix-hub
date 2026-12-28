@@ -2,7 +2,7 @@
 mod process;
 mod protocol;
 
-use super::Launch;
+use super::{CALL_TIMEOUT, Launch, ProcessFailed, STARTUP_TIMEOUT};
 use crate::Hub;
 use anyhow::{Result, anyhow, bail, ensure};
 use rmcp::model::CallToolRequestParams;
@@ -31,8 +31,8 @@ struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            startup: Duration::from_secs(60),
-            call: Duration::from_secs(240),
+            startup: STARTUP_TIMEOUT,
+            call: CALL_TIMEOUT,
             idle: Duration::from_secs(600),
             card: crate::permissions::PERMISSION_PROMPT_WAIT,
         }
@@ -246,7 +246,7 @@ impl Hub {
                         .await
                         .map_err(|_| anyhow!("MCP process supervisor lost"))?;
                     return match final_state.clone() {
-                        Status::Failed(error) => Err(anyhow!(error)),
+                        Status::Failed(error) => Err(ProcessFailed(error).into()),
                         Status::Starting | Status::Connected | Status::Stopped => {
                             Err(anyhow!("MCP server stopped"))
                         }

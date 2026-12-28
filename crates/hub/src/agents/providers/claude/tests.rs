@@ -38,6 +38,7 @@ fn job_in(dir: &Path, session: Option<&str>) -> AgentJob {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     }
 }
@@ -521,6 +522,7 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     };
     // Private configuration: hold the token, add the member_key header; the overall configuration remains unchanged.
@@ -604,6 +606,7 @@ fn claude_allowed_tools_include_approved_rules() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     };
     // There are no rules: just the Strix tool.

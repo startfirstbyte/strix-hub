@@ -15,14 +15,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// A room with a project folder, one enabled fake server and a writer in a running turn.
-struct Session {
-    hub: Arc<Hub>,
-    server: i64,
-    member: i64,
-    key: String,
-    room: String,
+pub(crate) struct Session {
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) server: i64,
+    pub(crate) member: i64,
+    pub(crate) key: String,
+    pub(crate) room: String,
     room_id: i64,
-    folder: tempfile::TempDir,
+    pub(crate) folder: tempfile::TempDir,
 }
 
 impl Session {
@@ -31,9 +31,13 @@ impl Session {
     }
 
     fn with(prepare: impl FnOnce(&mut Hub)) -> Self {
+        Self::serving(fixture(false), prepare)
+    }
+
+    pub(crate) fn serving(server: Draft, prepare: impl FnOnce(&mut Hub)) -> Self {
         let (mut hub, _) = setup();
         prepare(&mut hub);
-        let server = enable(&hub, fixture(false));
+        let server = enable(&hub, server);
         let folder = tempfile::tempdir().unwrap();
         let room = hub
             .create_room("", "Work", folder.path().to_str(), "review")
@@ -74,7 +78,7 @@ impl Session {
         self.set_access(TurnAccess::Write);
     }
 
-    fn set_access(&self, access: TurnAccess) {
+    pub(crate) fn set_access(&self, access: TurnAccess) {
         let mut turns = self.hub.active_turns.lock().unwrap();
         let turn = turns.get_mut(&self.member).unwrap();
         turn.access = Some(access);
@@ -123,11 +127,11 @@ impl Session {
         self.call("echo", json!({"text": "hi"}))
     }
 
-    fn cards(&self) -> Vec<PermissionRequestView> {
+    pub(crate) fn cards(&self) -> Vec<PermissionRequestView> {
         self.hub.permission_requests(&self.room).unwrap()
     }
 
-    async fn card(&self) -> PermissionRequestView {
+    pub(crate) async fn card(&self) -> PermissionRequestView {
         timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(card) = self
@@ -144,14 +148,14 @@ impl Session {
         .expect("no approval card")
     }
 
-    fn decide(&self, card: &PermissionRequestView, decision: &str) -> Result<()> {
+    pub(crate) fn decide(&self, card: &PermissionRequestView, decision: &str) -> Result<()> {
         self.hub
             .decide_permission(card.id, decision, None, None)
             .map(drop)
     }
 
     /// Names of the `tools/call` requests that reached the server.
-    fn sent(&self) -> Vec<String> {
+    pub(crate) fn sent(&self) -> Vec<String> {
         fs::read_to_string(self.folder.path().join("sent"))
             .unwrap_or_default()
             .lines()
@@ -729,7 +733,7 @@ async fn mcp_tool_list_is_filtered() {
             ..fixture(false)
         },
     );
-    let listed = s.hub.mcp_gated_tools(&s.key).await.unwrap();
+    let listed = s.hub.mcp_gated_tools(&s.key, None).await.unwrap();
     assert_eq!(listed[0].server, "blender");
     assert_eq!(listed[0].tools.as_ref().unwrap()[0]["name"], "echo");
     assert_eq!(listed[1].server, "missing");
@@ -737,20 +741,81 @@ async fn mcp_tool_list_is_filtered() {
     assert!(!error.contains('\n'), "{error}");
 
     s.set_access(TurnAccess::Read);
-    assert!(s.hub.mcp_gated_tools(&s.key).await.unwrap().is_empty());
+    assert!(
+        s.hub
+            .mcp_gated_tools(&s.key, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let fingerprint = s.live_fingerprint().await;
     s.rule(Policy::Ask, true, &fingerprint);
-    let listed = s.hub.mcp_gated_tools(&s.key).await.unwrap();
+    let listed = s.hub.mcp_gated_tools(&s.key, None).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tools.as_ref().unwrap().len(), 1);
     s.rule(Policy::Ask, true, "stale");
-    let listed = s.hub.mcp_gated_tools(&s.key).await.unwrap();
+    let listed = s.hub.mcp_gated_tools(&s.key, None).await.unwrap();
     assert!(listed[0].tools.as_ref().unwrap().is_empty());
 
     s.set_access(TurnAccess::Write);
     s.rule(Policy::Block, false, &fingerprint);
-    let listed = s.hub.mcp_gated_tools(&s.key).await.unwrap();
+    let listed = s.hub.mcp_gated_tools(&s.key, None).await.unwrap();
     assert!(listed[0].tools.as_ref().unwrap().is_empty());
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_tool_list_applies_changes_made_while_the_server_lists() {
+    type Change = fn(&Session);
+    // What the user changes, and how many servers the list still names.
+    let changes: [(&str, Change, usize); 3] = [
+        ("blocked", |s| s.rule(Policy::Block, false, "any"), 1),
+        ("read turn", |s| s.set_access(TurnAccess::Read), 0),
+        (
+            "disabled",
+            |s| {
+                s.hub.set_enabled(s.server, false).unwrap();
+            },
+            0,
+        ),
+    ];
+    for (name, change, servers) in changes {
+        let s = Session::new();
+        s.tell("slow-redefine").await;
+        marker(s.folder.path(), "listing").await;
+        let (hub, key) = (s.hub.clone(), s.key.clone());
+        let listing = tokio::spawn(async move { hub.mcp_gated_tools(&key, None).await });
+        // Lets the listing read the settings and start waiting for the slow answer.
+        sleep(Duration::from_millis(300)).await;
+        assert!(!listing.is_finished(), "{name}");
+        change(&s);
+        let listed = listing.await.unwrap().unwrap();
+        assert_eq!(listed.len(), servers, "{name}");
+        assert!(
+            listed
+                .iter()
+                .all(|entry| matches!(&entry.tools, Ok(tools) if tools.is_empty())),
+            "{name}: a tool was still listed"
+        );
+        s.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn mcp_tool_list_of_a_replaced_revision_is_not_offered() {
+    let s = Session::new();
+    s.tell("slow-redefine").await;
+    marker(s.folder.path(), "listing").await;
+    let (hub, key) = (s.hub.clone(), s.key.clone());
+    let listing = tokio::spawn(async move { hub.mcp_gated_tools(&key, None).await });
+    // Lets the listing read the settings and start waiting for the slow answer.
+    sleep(Duration::from_millis(300)).await;
+    assert!(!listing.is_finished());
+    s.hub.set_enabled(s.server, false).unwrap();
+    s.hub.set_enabled(s.server, true).unwrap();
+    let listed = listing.await.unwrap().unwrap();
+    let error = listed[0].tools.as_ref().unwrap_err();
+    assert!(error.contains("changed while it listed"), "{error}");
     s.stop().await;
 }
 

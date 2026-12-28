@@ -8,3 +8,9 @@ fn mcp_sessions_outlive_the_longest_tool_call() {
         "{keep_alive:?}"
     );
 }
+
+/// Rule C5: the approval wait, a server start and one call, and a margin.
+#[test]
+fn mcp_call_budget_covers_a_slow_external_tool() {
+    assert_eq!(MCP_CALL_BUDGET.as_secs(), 660);
+}

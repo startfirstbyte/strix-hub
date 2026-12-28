@@ -1686,6 +1686,7 @@ fn non_writers_cannot_edit_on_their_own() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     };
     // Every time I fix it, I ask the Hub.
@@ -1869,6 +1870,7 @@ fn prompt_test_job() -> AgentJob {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     }
 }
@@ -2587,6 +2589,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        mcp_tools: false,
         protected_folder: None,
     };
     let claude_code_r1 = make(1, 10, true);
@@ -2988,4 +2991,33 @@ fn a_hold_on_the_member_outranks_a_run_in_the_way_and_only_the_run_offers_send_n
         )
         .unwrap();
     holds("quota", false);
+}
+
+/// The prompt names the MCP tools only while a server is enabled.
+#[test]
+fn prompts_mention_mcp_tools_only_when_a_server_is_enabled() {
+    let hub = crate::mcp_servers::tests::test_hub();
+    let folder = tempfile::tempdir().unwrap();
+    let room = hub
+        .create_room("", "Work", folder.path().to_str(), "review")
+        .unwrap();
+    let member = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    let mentions = || {
+        let text = prompt(&hub.agent_job(member).unwrap().unwrap());
+        let listed = text.contains("hub_mcp_tools");
+        assert_eq!(listed, text.contains("hub_mcp_call"), "{text}");
+        listed
+    };
+    assert!(!mentions(), "no server is configured");
+    let server = hub
+        .create_mcp_server(crate::mcp_servers::tests::client::fixture(false))
+        .unwrap()
+        .id;
+    assert!(!mentions(), "the server is off");
+    hub.set_enabled(server, true).unwrap();
+    assert!(mentions());
+    hub.set_enabled(server, false).unwrap();
+    assert!(!mentions());
 }

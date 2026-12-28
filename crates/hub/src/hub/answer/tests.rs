@@ -805,3 +805,31 @@ fn the_queue_offers_send_now_until_a_run_takes_the_message() {
     drop(jobs);
     assert_eq!(state(), (true, false));
 }
+
+/// The arguments of an external call must not reach another agent through the activity line.
+#[test]
+fn the_context_names_an_external_tool_without_its_arguments() {
+    let f = fixture();
+    let teammate = f
+        .hub
+        .launch_test_agent(&f.room.code, Provider::Codex, &["Code"])
+        .unwrap();
+    f.ask_blocked(teammate, "build it");
+    f.admit(teammate);
+    let _activity = f.hub.begin_activity(teammate);
+    let call = serde_json::json!({"method":"item/started","params":{"item":{
+        "id":"1","type":"mcpToolCall","server":"strix","tool":"hub_mcp_call",
+        "arguments":{"member_key":"mk_private","server":"blender","tool":"echo",
+            "arguments":{"code":"private-arguments"}},
+    }}});
+    f.hub
+        .note_agent_output(teammate, &serde_json::to_vec(&call).unwrap());
+    let question = f.ask_blocked(f.member, "what are you doing?");
+
+    let job = f.begin(f.member, question).unwrap();
+
+    let prompt = &job.prompt;
+    assert!(prompt.contains("using mcp__blender__echo:"), "{prompt}");
+    assert!(!prompt.contains("private-arguments"), "{prompt}");
+    assert!(!prompt.contains("mk_private"), "{prompt}");
+}

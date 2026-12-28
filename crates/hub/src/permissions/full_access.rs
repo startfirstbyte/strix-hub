@@ -97,10 +97,6 @@ impl Hub {
     }
 
     /// Whether the member's running turn still holds the room's Full access grant.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Agent tools call the gate in #21")
-    )]
     pub(crate) fn holds_full_access(&self, room_id: i64, member_id: i64) -> bool {
         crate::lock_or_recover(&self.full_access_grants, "full_access_grants")
             .get(&room_id)

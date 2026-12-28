@@ -7,6 +7,7 @@ use super::rules::{
 use super::{
     Denial, EVENT_COMMAND_CHARS, MAX_COMMAND_CHARS, MAX_INPUT_JSON_BYTES, MAX_LISTED,
     PermissionRequestView, REQUEST_TTL_SECS, RoomPermissionMode, RuleOption, one_line, provider_of,
+    recorded_input,
 };
 use crate::agents::Provider;
 use crate::hub::{Hub, insert_event, member_by_id, next_id, room_id};
@@ -212,7 +213,8 @@ pub(super) fn add_requests_in(
         {
             continue;
         }
-        let command: String = command_of(tool, &d.input)
+        let input = recorded_input(tool, &d.input);
+        let command: String = command_of(tool, &input)
             .chars()
             .take(MAX_COMMAND_CHARS)
             .collect();
@@ -230,9 +232,9 @@ pub(super) fn add_requests_in(
             ids.push((id, false));
             continue;
         }
-        let rule = suggested_rule_text(&provider, &allowed, tool, &d.input);
+        let rule = suggested_rule_text(&provider, &allowed, tool, &input);
         let dangerous = is_dangerous(tool, &command);
-        let mut input_json = serde_json::to_string(&d.input)?;
+        let mut input_json = serde_json::to_string(&input)?;
         if input_json.len() > MAX_INPUT_JSON_BYTES {
             input_json = json!({"truncated": true}).to_string();
         }
@@ -335,7 +337,7 @@ impl Hub {
             let mut out = vec![];
             for d in denials {
                 let tool = d.tool_name.trim();
-                let command: String = command_of(tool, &d.input)
+                let command: String = command_of(tool, &recorded_input(tool, &d.input))
                     .chars()
                     .take(MAX_COMMAND_CHARS)
                     .collect();
