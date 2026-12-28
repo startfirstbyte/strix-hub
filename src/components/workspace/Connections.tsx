@@ -5,6 +5,7 @@ import { defaultLoginTransport } from "../../lib/login";
 import { fetchProviderCatalog, providerCatalogOptions, rememberProvider } from "../../stores/providerCatalog";
 import { isRunning } from "./providerLogin";
 import LoginPanel from "./connections/LoginPanel";
+import McpServers from "./connections/McpServers";
 import ProviderRow from "./connections/ProviderRow";
 import { useProviderLogin } from "./connections/useProviderLogin";
 
@@ -48,7 +49,7 @@ export default function Connections() {
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
-      <p className="muted">Sign in to each agent app Strix starts for you.</p>
+      <p className="muted">Sign in to each agent app Strix starts for you, and add MCP servers for them to use.</p>
       <div>
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
           <h2 style={{ fontSize: 18 }}>Agents Strix can start</h2>
@@ -61,7 +62,8 @@ export default function Connections() {
           Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses
           its CLI login and a sandbox: project writes require the Code label; Strix approval cards
           cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity's MCP config and
-          allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).
+          allows its tools in Antigravity CLI settings (a .strix-bak copy is kept). MCP servers added below reach agents
+          through the strix server, with your Allow, Ask or Block choice for each tool.
         </p>
         <ul className="list">
           {(clis ?? []).map((c) => {
@@ -114,6 +116,7 @@ export default function Connections() {
           </p>
         )}
       </div>
+      <McpServers />
     </section>
   );
 }

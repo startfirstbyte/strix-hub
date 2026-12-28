@@ -11,6 +11,7 @@ import { envApi } from "./api/env.ts";
 import { canvasApi } from "./api/canvas.ts";
 import { providersApi } from "./api/providers.ts";
 import { diagnosticsApi } from "./api/diagnostics.ts";
+import { mcpServersApi } from "./api/mcpServers.ts";
 
 export * from "./api/rooms.ts";
 export * from "./api/members.ts";
@@ -24,6 +25,7 @@ export * from "./api/env.ts";
 export * from "./api/canvas.ts";
 export * from "./api/providers.ts";
 export * from "./api/diagnostics.ts";
+export * from "./api/mcpServers.ts";
 export * from "./api/format.ts";
 
 export const hub = {
@@ -39,4 +41,5 @@ export const hub = {
   ...canvasApi,
   ...providersApi,
   ...diagnosticsApi,
+  ...mcpServersApi,
 };

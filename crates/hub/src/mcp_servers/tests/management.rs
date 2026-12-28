@@ -225,6 +225,20 @@ async fn policy_requires_the_definition_seen_before_refresh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn policy_of_a_duplicated_tool_name_applies_to_its_first_definition() {
+    let api = Api::new(true).await;
+    let revision = api.post("", draft())["revision"].as_i64().unwrap();
+    let tool = |description: &str| json!({"name":"echo","description":description,"inputSchema":{"type":"object"}});
+    api.hub
+        .save_tool_list(1, revision, &[tool("first"), tool("second")])
+        .unwrap();
+    let listed = api.list()[0]["tool_fingerprints"]["echo"].clone();
+    let body = json!({"tool":"echo","revision":revision,"policy":"allow","read_only":true,"fingerprint":listed});
+    let saved = api.post("/1/policy", body);
+    assert_eq!(saved["policies"]["echo"]["fingerprint"], listed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_distinguishes_disabled_and_missing_command() {
     let api = Api::new(true).await;
     let folder = tempfile::tempdir().unwrap();

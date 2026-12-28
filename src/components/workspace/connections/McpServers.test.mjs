@@ -1,0 +1,471 @@
+// The MCP servers section of Connections against a stand-in Hub (acceptance criteria of issue #22).
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createServer } from "vite";
+
+const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+document.oninput = null;
+// linkedom does not track focus.
+let focused = null;
+window.HTMLElement.prototype.focus = function focus() {
+  // eslint-disable-next-line @typescript-eslint/no-this-alias -- record which element was focused
+  focused = this;
+};
+Object.defineProperty(document, "activeElement", { configurable: true, get: () => focused ?? document.body });
+
+const stored = new Map();
+const globals = {
+  window, document, IS_REACT_ACT_ENVIRONMENT: true,
+  localStorage: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => { stored.set(key, value); },
+    removeItem: (key) => { stored.delete(key); },
+  },
+};
+const previous = new Map();
+let server, McpServers, hub, createRoot;
+
+before(async () => {
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  ({ default: McpServers } = await server.ssrLoadModule("/src/components/workspace/connections/McpServers.tsx"));
+  ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  ({ createRoot } = await import("react-dom/client"));
+  notifyManager.setScheduler(queueMicrotask);
+});
+
+after(async () => {
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  await server?.close();
+  for (const [name, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+});
+
+const root = () => document.getElementById("root");
+const text = () => root().textContent;
+const all = (selector) => Array.from(root().querySelectorAll(selector));
+/** A control by accessible name: its aria-label, else its text. */
+const control = (name) =>
+  all("button, input, select, textarea").find(
+    (item) => (item.getAttribute("aria-label") ?? item.textContent.trim()) === name,
+  );
+const field = (label) =>
+  all("label").find((item) => item.textContent.startsWith(label))?.querySelector("input, textarea, select");
+const alerts = () => all("[role=alert]").map((item) => item.textContent).join(" | ");
+const statuses = () => all("[role=status]").map((item) => item.textContent).join(" | ");
+
+const fire = (element, type) =>
+  act(async () => element.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true })));
+const click = (element) => fire(element, "click");
+const submit = () => fire(root().querySelector("form"), "submit");
+
+function type(element, value) {
+  if (element.tagName === "INPUT") element.type = element.getAttribute("type") || "text";
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, value);
+  return fire(element, "input");
+}
+
+function tick(box, checked) {
+  box.type = "checkbox";
+  box.checked = checked;
+  return click(box);
+}
+
+const projectRoom = (code, id, name) => ({
+  code, project_id: id, project: name, folder: `/work/${name}`, folder_missing: false,
+});
+
+const row = (over = {}) => ({
+  id: 1, name: "codegraph", trust: "trusted", command: "codegraph", args: ["serve", "--mcp"],
+  env_names: [], shared: false, enabled: true, revision: 2, policies: {}, tools: null,
+  tool_fingerprints: {}, digest: "digest-1", status: [], ...over,
+});
+
+const explore = {
+  name: "codegraph_explore", description: "Read <b>source</b> for a symbol.", annotations: { readOnlyHint: true },
+};
+const withTools = (over = {}) =>
+  row({ tools: [explore], tool_fingerprints: { codegraph_explore: "f1" }, ...over });
+
+/** Mount the section over `state.servers`; a test changes that list as the Hub would. */
+async function mount(t, { servers = [], rooms = [projectRoom("a", 7, "strix")] } = {}) {
+  const state = { servers, rooms, reads: 0 };
+  t.mock.method(hub, "mcpServers", async () => {
+    state.reads += 1;
+    return structuredClone(state.servers);
+  });
+  t.mock.method(hub, "rooms", async () => state.rooms);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = createRoot(root());
+  t.after(async () => {
+    await act(async () => mounted.unmount());
+    client.clear();
+    stored.clear();
+    focused = null;
+  });
+  await act(async () =>
+    mounted.render(createElement(QueryClientProvider, { client }, createElement(McpServers))),
+  );
+  return state;
+}
+
+test("with no servers the section explains MCP servers and offers Add server", async (t) => {
+  await mount(t);
+  assert.match(text(), /local programs that give agents extra tools/);
+  assert.match(text(), /No MCP servers yet/);
+  assert.ok(control("Add server"));
+});
+
+test("a pending or failed read is not shown as an empty list", async (t) => {
+  let release;
+  const reads = t.mock.method(hub, "mcpServers", () => new Promise((_, reject) => { release = reject; }));
+  t.mock.method(hub, "rooms", async () => []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = createRoot(root());
+  t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
+  await act(async () => mounted.render(createElement(QueryClientProvider, { client }, createElement(McpServers))));
+  assert.match(statuses(), /Loading MCP servers/);
+  assert.doesNotMatch(text(), /No MCP servers yet/);
+
+  await act(async () => release("Hub offline"));
+
+  assert.match(alerts(), /Could not load MCP servers: Hub offline/);
+  assert.doesNotMatch(text(), /No MCP servers yet|Loading MCP servers/);
+  assert.equal(control("Add server"), undefined);
+
+  reads.mock.mockImplementation(async () => []);
+  await click(control("Retry"));
+
+  assert.doesNotMatch(text(), /Hub offline/);
+  assert.match(text(), /No MCP servers yet/);
+});
+
+test("add codegraph, review the command, enable it, and see it connected with its tools", async (t) => {
+  const state = await mount(t);
+  const created = t.mock.method(hub, "createMcpServer", async () => {
+    state.servers = [row({ enabled: false })];
+    return {};
+  });
+  const enabled = t.mock.method(hub, "setMcpServerEnabled", async () => {
+    state.servers = [row()];
+    return {};
+  });
+  const tested = t.mock.method(hub, "testMcpServer", async () => {
+    state.servers = [withTools()];
+    return { id: 1 };
+  });
+
+  await click(control("Add server"));
+  assert.equal(focused, field("Name"), "focus moves into the form");
+  await type(field("Name"), "codegraph");
+  await type(field("Command"), "codegraph");
+  await type(field("Arguments"), "serve\n\n--mcp");
+
+  assert.deepEqual(all("ol[aria-label=Arguments] li").map((item) => item.textContent), ["serve", "--mcp"]);
+  assert.match(text(), /runs with your access, outside the provider sandbox/);
+
+  await submit();
+
+  assert.deepEqual(created.mock.calls[0].arguments[0], {
+    name: "codegraph", command: "codegraph", args: ["serve", "--mcp"], shared: false, env: {},
+  });
+  assert.equal(root().querySelector("form"), null);
+  assert.equal(focused, control("Add server"), "focus returns to the trigger");
+  assert.match(text(), /Off/);
+  assert.equal(control("Test codegraph").disabled, true);
+  assert.match(text(), /Enable the server to test it/);
+  assert.equal(control("Enabled: codegraph").getAttribute("aria-checked"), "false");
+
+  await click(control("Enabled: codegraph"));
+
+  assert.deepEqual(enabled.mock.calls[0].arguments, [1, true]);
+  assert.deepEqual(tested.mock.calls[0].arguments, [1, 7], "enabling runs Test in the project");
+  assert.equal(control("Enabled: codegraph").getAttribute("aria-checked"), "true");
+  assert.match(statuses(), /Test connected in strix: 1 tool listed\./);
+  assert.match(text(), /codegraph_explore/);
+  assert.equal(root().querySelector(".mcp-description b"), null, "server text stays plain text");
+  assert.match(root().querySelector(".mcp-description").textContent, /<b>source<\/b>/);
+});
+
+test("a command that cannot start shows the error on the row, and the user can edit and retry", async (t) => {
+  const state = await mount(t, { servers: [row({ command: "codegrap" })] });
+  let fail = true;
+  const tested = t.mock.method(hub, "testMcpServer", async () => {
+    if (fail) throw "MCP server failed to start";
+    state.servers = [withTools({ revision: 3 })];
+    return { id: 1 };
+  });
+  t.mock.method(hub, "updateMcpServer", async () => {
+    state.servers = [row({ revision: 3 })];
+    return {};
+  });
+
+  await click(control("Test codegraph"));
+  assert.match(alerts(), /Could not test: MCP server failed to start/);
+  assert.doesNotMatch(statuses(), /Connected/);
+
+  await click(control("Edit codegraph"));
+  assert.match(text(), /resets tool permissions/);
+  await type(field("Command"), "codegraph");
+  await submit();
+  assert.equal(focused, control("Edit codegraph"));
+
+  fail = false;
+  await click(control("Test codegraph"));
+
+  assert.equal(tested.mock.callCount(), 2);
+  assert.doesNotMatch(alerts(), /Could not test/);
+  assert.match(statuses(), /1 tool listed/);
+});
+
+test("a failed live process shows its last error and folder", async (t) => {
+  await mount(t, {
+    servers: [row({ status: [{ folder: "/work/strix", state: "failed", last_error: "MCP server exited" }] })],
+  });
+  assert.match(text(), /Failed in \/work\/strix: MCP server exited/);
+});
+
+test("a failed save keeps the form and its input, and a second submit is ignored while saving", async (t) => {
+  await mount(t);
+  let refuse;
+  const created = t.mock.method(hub, "createMcpServer", () => new Promise((_, reject) => { refuse = reject; }));
+  await click(control("Add server"));
+  await type(field("Name"), "blender");
+  await type(field("Command"), "uvx");
+
+  await submit();
+  await submit();
+  assert.equal(created.mock.callCount(), 1);
+  assert.equal(control("Saving…").disabled, true);
+  assert.equal(control("Cancel").disabled, true);
+  await act(async () => refuse("MCP credential store unavailable"));
+
+  assert.match(alerts(), /Could not save: MCP credential store unavailable/);
+  assert.equal(field("Name").value, "blender");
+  assert.equal(field("Command").value, "uvx");
+
+  await click(control("Cancel"));
+  assert.equal(root().querySelector("form"), null);
+  assert.equal(focused, control("Add server"));
+});
+
+test("an invalid form is not sent and names each problem", async (t) => {
+  await mount(t);
+  const created = t.mock.method(hub, "createMcpServer", async () => ({}));
+  await click(control("Add server"));
+  await type(field("Name"), "strix");
+  await submit();
+
+  assert.equal(created.mock.callCount(), 0);
+  assert.match(alerts(), /The name strix is taken/);
+  assert.match(alerts(), /Enter a command/);
+  assert.equal(field("Name").getAttribute("aria-invalid"), "true");
+});
+
+test("editing shows a saved secret as Saved without its value and keeps or replaces it", async (t) => {
+  await mount(t, { servers: [row({ env_names: ["API_KEY", "TOKEN"], enabled: false })] });
+  const updated = t.mock.method(hub, "updateMcpServer", async () => ({}));
+
+  await click(control("Edit codegraph"));
+  const key = control("Value of API_KEY");
+  assert.equal(key.getAttribute("type"), "password");
+  assert.equal(key.value, "");
+  assert.equal(key.getAttribute("placeholder"), "Saved");
+  assert.equal(document.getElementById(key.getAttribute("aria-describedby")).textContent,
+    "Saved. Leave blank to keep it.");
+  await type(control("Value of TOKEN"), "new-secret");
+  assert.doesNotMatch(text(), /new-secret/);
+  await submit();
+
+  assert.deepEqual(updated.mock.calls[0].arguments[1].env, { API_KEY: null, TOKEN: "new-secret" });
+});
+
+test("changing a tool from Ask to Allow sends the revision and fingerprint and shows the new rule", async (t) => {
+  const state = await mount(t, { servers: [withTools()] });
+  let finish;
+  const saved = t.mock.method(hub, "setMcpToolPolicy", () => new Promise((resolve) => { finish = resolve; }));
+  const allow = () => control("Allow codegraph_explore on codegraph");
+  const ask = () => control("Ask codegraph_explore on codegraph");
+  const readOnly = () => control("Read-only: codegraph_explore on codegraph");
+  assert.equal(ask().getAttribute("aria-pressed"), "true");
+  assert.equal(readOnly().checked, false, "the server's hint is never preselected");
+  assert.match(text(), /says this tool only reads/);
+
+  await click(allow());
+  assert.equal(allow().disabled, true);
+  assert.equal(readOnly().disabled, true);
+  state.servers = [withTools({ policies: { codegraph_explore: { policy: "allow", read_only: false, fingerprint: "f1" } } })];
+  await act(async () => finish({}));
+
+  assert.deepEqual(saved.mock.calls[0].arguments, [1, {
+    revision: 2, tool: "codegraph_explore", fingerprint: "f1", policy: "allow", read_only: false,
+  }]);
+  assert.equal(allow().getAttribute("aria-pressed"), "true");
+  assert.equal(ask().getAttribute("aria-pressed"), "false");
+  assert.equal(allow().disabled, false);
+
+  await tick(readOnly(), true);
+  assert.equal(saved.mock.calls[1].arguments[1].read_only, true);
+  assert.equal(saved.mock.calls[1].arguments[1].policy, "allow");
+  await act(async () => finish({}));
+});
+
+test("a refused tool choice shows the error and reads the list again", async (t) => {
+  const state = await mount(t, { servers: [withTools()] });
+  t.mock.method(hub, "setMcpToolPolicy", async () => { throw "MCP server changed. Reload and try again."; });
+  const reads = state.reads;
+
+  await click(control("Block codegraph_explore on codegraph"));
+
+  assert.match(alerts(), /Could not save the tool rule: MCP server changed/);
+  assert.equal(state.reads, reads + 1);
+  await click(control("Dismiss"));
+  assert.doesNotMatch(alerts(), /Could not save/);
+});
+
+test("a changed definition shows Ask with a note, and Block stays", async (t) => {
+  const changed = withTools({
+    tools: [explore, { name: "delete" }],
+    tool_fingerprints: { codegraph_explore: "f2", delete: "d2" },
+    policies: {
+      codegraph_explore: { policy: "allow", read_only: true, fingerprint: "f1" },
+      delete: { policy: "block", read_only: false, fingerprint: "d1" },
+    },
+  });
+  await mount(t, { servers: [changed] });
+
+  assert.equal(control("Ask codegraph_explore on codegraph").getAttribute("aria-pressed"), "true");
+  assert.equal(control("Read-only: codegraph_explore on codegraph").checked, false);
+  assert.equal(control("Block delete on codegraph").getAttribute("aria-pressed"), "true");
+  assert.equal(all(".chip").length, 1);
+  assert.match(text(), /Definition changed/);
+});
+
+test("remove asks first with focus on Cancel, then removes the server and its secrets", async (t) => {
+  const state = await mount(t, { servers: [row()] });
+  const removed = t.mock.method(hub, "deleteMcpServer", async () => {
+    state.servers = [];
+    return {};
+  });
+
+  await click(control("Remove codegraph"));
+  assert.match(text(), /stops the server and deletes its saved secrets/);
+  assert.equal(focused, control("Cancel"));
+  await click(control("Cancel"));
+  assert.equal(removed.mock.callCount(), 0);
+  assert.equal(focused, control("Remove codegraph"));
+
+  await click(control("Remove codegraph"));
+  await click(control("Remove server codegraph"));
+
+  assert.deepEqual(removed.mock.calls[0].arguments, [1]);
+  assert.match(text(), /No MCP servers yet/);
+  assert.equal(focused, control("Add server"));
+});
+
+test("a server that needs confirmation shows what Confirm approves and sends its digest", async (t) => {
+  const state = await mount(t, {
+    servers: [row({
+      trust: "needs_confirmation", env_names: ["API_KEY"],
+      policies: { codegraph_explore: { policy: "allow", read_only: true, fingerprint: "f1" } },
+    })],
+  });
+  const confirmed = t.mock.method(hub, "confirmMcpServer", async () => {
+    state.servers = [row()];
+    return {};
+  });
+  assert.match(text(), /Needs confirmation/);
+  assert.match(text(), /API_KEY/);
+  assert.match(text(), /codegraph_explore: allow, read-only/);
+  assert.equal(control("Test codegraph"), undefined);
+
+  await click(control("Confirm codegraph"));
+
+  assert.deepEqual(confirmed.mock.calls[0].arguments, [1, "digest-1"]);
+  assert.ok(control("Test codegraph"));
+});
+
+test("an invalid row offers only Remove", async (t) => {
+  await mount(t, { servers: [{ id: 4, name: null, trust: "invalid", status: [] }] });
+  assert.match(text(), /Server #4/);
+  assert.match(text(), /Invalid/);
+  assert.deepEqual(all("li button").map((item) => item.getAttribute("aria-label")), ["Remove Server #4"]);
+});
+
+test("a locked credential store leaves only Remove and read-only tool rules", async (t) => {
+  await mount(t, { servers: [withTools({ trust: "credential_store_unavailable" })] });
+  assert.match(text(), /Credential store unavailable/);
+  assert.equal(control("Test codegraph"), undefined);
+  assert.equal(control("Allow codegraph_explore on codegraph").disabled, true);
+});
+
+test("Test uses the last viewed room's project, and the user can pick another", async (t) => {
+  stored.set("strix.lastRoom", "b");
+  await mount(t, { servers: [row()], rooms: [projectRoom("a", 7, "strix"), projectRoom("b", 8, "site")] });
+  const tested = t.mock.method(hub, "testMcpServer", async () => ({ id: 1 }));
+
+  await click(control("Test codegraph"));
+  assert.deepEqual(tested.mock.calls[0].arguments, [1, 8]);
+
+  const select = field("Test in project");
+  // linkedom clears the other options itself, also when `selected` is set to false.
+  select.querySelector("option[value='7']").selected = true;
+  await fire(select, "change");
+  await click(control("Test codegraph"));
+  assert.deepEqual(tested.mock.calls[1].arguments, [1, 7]);
+});
+
+test("without a project Test is disabled with a hint, and enabling does not test", async (t) => {
+  const state = await mount(t, { servers: [row({ enabled: false })], rooms: [] });
+  t.mock.method(hub, "setMcpServerEnabled", async () => { state.servers = [row()]; return {}; });
+  const tested = t.mock.method(hub, "testMcpServer", async () => ({ id: 1 }));
+
+  await click(control("Enabled: codegraph"));
+
+  const button = control("Test codegraph");
+  assert.equal(button.disabled, true);
+  assert.equal(document.getElementById(button.getAttribute("aria-describedby")).textContent,
+    "Test needs a project. Open a room in a project folder first.");
+  assert.equal(tested.mock.callCount(), 0);
+});
+
+test("results stay with their server and a running test cannot be started twice", async (t) => {
+  await mount(t, { servers: [row(), row({ id: 2, name: "blender" })] });
+  let fail;
+  const tested = t.mock.method(hub, "testMcpServer", () => new Promise((_, reject) => { fail = reject; }));
+
+  await click(control("Test codegraph"));
+  await click(control("Test codegraph"));
+  assert.equal(tested.mock.callCount(), 1);
+  assert.equal(control("Test blender").disabled, false);
+  await act(async () => fail("MCP server failed to start"));
+
+  const [first, second] = all("li.mcp-server");
+  assert.match(first.textContent, /Could not test/);
+  assert.doesNotMatch(second.textContent, /Could not test/);
+});
+
+test("every control is a native control with an accessible name", async (t) => {
+  await mount(t, { servers: [withTools({ env_names: ["API_KEY"] })] });
+  await click(control("Edit codegraph"));
+  await click(control("Remove codegraph"));
+
+  for (const item of all("button, input, select, textarea")) {
+    const name = item.getAttribute("aria-label") ?? item.closest("label")?.textContent ?? item.textContent;
+    assert.ok(name.trim(), item.outerHTML);
+    assert.ok(!(Number(item.getAttribute("tabindex")) < 0), item.outerHTML);
+  }
+  assert.equal(all("[tabindex], [role=button], div[onclick]").length, 0);
+});
