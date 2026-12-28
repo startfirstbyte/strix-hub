@@ -82,13 +82,17 @@ impl Session {
 
     /// The fingerprint of `echo` as the fixture lists it, leaving no process behind.
     async fn live_fingerprint(&self) -> String {
+        fingerprint(&self.live_tool().await).unwrap()
+    }
+
+    async fn live_tool(&self) -> Value {
         let tools = self
             .hub
             .mcp_tools(self.server, self.folder.path())
             .await
             .unwrap();
         self.hub.mcp_clients.stop(self.server).await;
-        fingerprint(&tools[0]).unwrap()
+        tools[0].clone()
     }
 
     fn rule(&self, policy: Policy, read_only: bool, fingerprint: &str) {
@@ -488,6 +492,21 @@ async fn mcp_changed_definition_asks() {
     assert!(error.contains("blocked"), "{error}");
     assert_eq!(s.saved_rule().unwrap().policy, Policy::Block);
     assert_eq!(s.sent(), ["redefine"]);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_changed_input_schema_asks() {
+    let s = Session::new();
+    let mut approved = s.live_tool().await;
+    approved["inputSchema"] = json!({"type": "object", "required": ["text"]});
+    s.rule(Policy::Allow, false, &fingerprint(&approved).unwrap());
+    let call = s.echo();
+    let card = s.card().await;
+    assert_eq!(s.saved_rule().unwrap().policy, Policy::Ask);
+    s.decide(&card, "deny").unwrap();
+    error_of(call).await;
+    assert!(s.sent().is_empty());
     s.stop().await;
 }
 
