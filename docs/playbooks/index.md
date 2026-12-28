@@ -19,3 +19,4 @@ Start with the [Shared Strix Agent Guide](agent-guidance.md) for repository navi
 | Git commits, pushes, or GitHub CLI commands in this repository | [Git and GitHub Profile](workflows/git-and-github-profile.md) |
 | A GitHub issue or pull request | [GitHub Issues and Pull Requests](workflows/github-issues-and-pull-requests.md) |
 | Creating, editing, or moving documentation | [Writing Documentation](workflows/writing-documentation.md) |
+| Connecting CodeGraph as an MCP server, or fixing its errors | [Connect CodeGraph in Connections](workflows/connect-codegraph.md) |
