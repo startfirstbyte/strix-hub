@@ -22,6 +22,12 @@ const RESTRICTED_FEATURE_FLAGS: [&str; 6] = [
     "apps",
 ];
 
+/// Codex runs MCP tools inside its `exec` tool, which hands a running call back to the model every
+/// 30 seconds. A small model can stop waiting there and end the turn, which drops the approval
+/// card the call was waiting on. Strix tools are called directly instead, so a call lasts until it
+/// answers or reaches `tool_timeout_sec`.
+const STRIX_TOOLS_DIRECT: &str = r#"features.code_mode.direct_only_tool_namespaces=["mcp__strix"]"#;
+
 pub(super) fn review_command(
     job: &AgentJob,
     engine: &AgentEngine,
@@ -40,7 +46,7 @@ pub(super) fn review_command(
         "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec={}}}",
         serde_json::to_string(&url)?,
         crate::permissions::MCP_CALL_BUDGET.as_secs(),
-    )]).args(["app-server", "--listen", "stdio://"])
+    )]).args(["-c", STRIX_TOOLS_DIRECT]).args(["app-server", "--listen", "stdio://"])
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
     if restricted_profile(job) {
         cmd.args(RESTRICTED_FEATURE_FLAGS)
@@ -689,6 +695,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             serde_json::to_string(url)?,
             crate::permissions::MCP_CALL_BUDGET.as_secs()
         ))
+        .args(["-c", STRIX_TOOLS_DIRECT])
         .env("STRIX_MCP_TOKEN", token);
     if let Some(model) = &job.model {
         cmd.args(["--model", model]);

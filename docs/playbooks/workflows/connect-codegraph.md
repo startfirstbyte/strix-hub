@@ -10,7 +10,7 @@ status: stable
 
 Follow these steps to let Strix agents search a project's code with CodeGraph. CodeGraph runs on your computer as a local MCP server. Strix applies your Allow, Ask or Block choice to each call, as [MCP Tool Calls](../../domain/permissions.md#mcp-tool-calls) describes.
 
-Real Claude Code, Codex and Antigravity turns with CodeGraph have not been verified yet. See [What Has Been Verified](#what-has-been-verified).
+Claude Code and Codex turns with CodeGraph were checked on Linux. Antigravity, macOS, Windows and the desktop app were not. See [What Has Been Verified](#what-has-been-verified).
 
 ## Before You Start
 
@@ -100,7 +100,7 @@ A **Call MCP tool** card appears when the tool is set to **Ask**. The agent's tu
 - The first line names the server and tool, `codegraph: codegraph_explore`. The rest is everything the call sends.
 - **Allow once** runs this one call. The next call shows a new card.
 - **Deny** refuses the call. The tool does not run.
-- If you do not answer within 5 minutes, the card expires and the tool does not run. Ask the agent again.
+- If you do not answer within 5 minutes, the card expires and the tool does not run. Ask the agent again. An agent may also repeat the call on its own, which opens a new card.
 
 A tool set to **Allow** shows no card.
 
@@ -136,14 +136,32 @@ The first three messages follow `Could not test:`.
 
 ## What Has Been Verified
 
-Checked on 2026-12-28 on Linux with CodeGraph 1.6.7, through the Hub with a script in place of the provider CLI:
+Checked on 2026-12-28 on Ubuntu 26.04.1 LTS with CodeGraph 1.6.7.
 
-- Test connected and listed `codegraph_explore`, and one call returned source from the index.
-- With the default daemon, the daemon was still running after the Hub stopped. With `CODEGRAPH_NO_DAEMON` set to `1`, no CodeGraph process of that run remained.
-- With `CODEGRAPH_NO_DAEMON` set and another daemon already running, Test failed with `MCP initialization failed`.
+### Real Provider Turns
 
-The 5 minute idle exit comes from CodeGraph's source and was not waited out. The case where Strix starts first was checked with two `codegraph serve` processes, without Strix.
+Claude Code 2.1.358 (`haiku`) and Codex CLI 0.180.0 (`gpt-6.3-astra`, and `gpt-6-luna` with low effort) ran against a Hub of their own with a two-file project. Each case ran once.
 
-Not verified: real Claude Code, Codex and Antigravity turns, CodeGraph on macOS or Windows, and the steps as clicked in the desktop app. They were read from the app's source. [Issue #24](https://github.com/startfirstbyte/strix-hub/issues/24) tracks the checks with real providers.
+| Case | Claude Code | Codex |
+| --- | --- | --- |
+| **Allow** and **Read-only**, a turn that can write and one that cannot | Both got a CodeGraph result | Both got a CodeGraph result (`gpt-6-luna`) |
+| **Ask**, **Allow once** after about 270 seconds | The result arrived in the same turn and the tool ran once | The same with `gpt-6.3-astra`, and with `gpt-6-luna` after the change below |
+| **Ask**, no answer | Claude called twice more, each time with a new card, then reported the expiry after about 15 minutes | Reported the expiry and did not call again |
+| **Block** | Not listed, and the call was refused without reaching CodeGraph | The same (`gpt-6-luna`) |
+
+Codex first lost such calls with `gpt-6-luna`. Codex runs MCP tools inside its `exec` tool, which hands a running call back to the model every 30 seconds. The model stopped waiting after 196 and 230 seconds, the turn ended and the card expired. Strix now asks Codex to call Strix tools directly, as [Design Decisions](../../design/decisions.md) records. With that change, `gpt-6-luna` waited 271 seconds for **Allow once** and 299 seconds for an expiry. The read-only and **Block** cases and `gpt-6.3-astra` were run before the change and not repeated.
+
+### Background Daemon
+
+Checked with the `codegraph` command of step 2, after one call, by ending only the Hub process:
+
+- With the default settings, the server that the Hub started ended and the CodeGraph daemon stayed.
+- With `CODEGRAPH_NO_DAEMON` set to `1`, no CodeGraph process of that run remained.
+
+With `CODEGRAPH_NO_DAEMON` set and another daemon already running, Test failed with `MCP initialization failed`. This was checked with a script in place of the provider CLI. The 5 minute idle exit comes from CodeGraph's source and was not waited out. The case where Strix starts first was checked with two `codegraph serve` processes, without Strix.
+
+### Not Verified
+
+Antigravity turns, CodeGraph on macOS or Windows, a large project, the operating system's credential store during these runs, and the steps as clicked in the desktop app. The steps were read from the app's source.
 
 The [end-to-end test](../../../crates/hub/tests/mcp.rs) covers the tool rules, cards and server cleanup with a small test server instead of CodeGraph.
