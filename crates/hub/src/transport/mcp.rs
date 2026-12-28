@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::hub::Hub;
+use crate::mcp_servers::ProposalDraft;
 use crate::permissions::PromptOutcome;
 
 const LOG_TARGET: &str = module_path!();
@@ -37,6 +38,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Use hub_history to read omitted or truncated messages.
 - When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
 - To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on. To save a script in a skill, call hub_skill_script_add.
+- To suggest an MCP server, call hub_mcp_propose with environment variable names only. The user reviews and adds it in Connections.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Only the Master can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
@@ -171,6 +173,28 @@ pub(crate) struct SkillProposeReq {
     /// Optional reference documents: paths relative to the project folder with forward slashes, up to 10 .md, .txt, .csv or .json files, 64 KB each and 256 KB in total.
     #[serde(default)]
     pub(crate) documents: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpProposeReq {
+    /// member_key Strix included in the message of the turn
+    member_key: String,
+    /// Server name: 1 to 32 characters from a-z, 0-9, _ and -
+    name: String,
+    /// Program to run, up to 1,024 characters
+    command: String,
+    /// One item per argument, up to 64
+    #[serde(default)]
+    args: Vec<String>,
+    /// Names of the environment variables the server needs, up to 32. Never send values: the user types them.
+    #[serde(default)]
+    env_names: Vec<String>,
+    /// One process for all projects instead of one per project
+    #[serde(default)]
+    shared: bool,
+    /// Why the user would want this server: one line, up to 500 characters
+    reason: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -343,6 +367,28 @@ impl HubMcp {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, String> {
         unless_cancelled(&ctx.ct, "hub_mcp_call", external_tools::call(&self.hub, r)).await
+    }
+
+    #[tool(
+        description = "Suggest a local MCP server for the user to connect. This only saves a proposal: nothing runs and no server is created until the user adds it in Connections. Send environment variable names, never values."
+    )]
+    async fn hub_mcp_propose(
+        &self,
+        Parameters(r): Parameters<McpProposeReq>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        let draft = ProposalDraft {
+            name: r.name,
+            command: r.command,
+            args: r.args,
+            env_names: r.env_names,
+            shared: r.shared,
+            reason: r.reason,
+        };
+        unless_cancelled(&ctx.ct, "hub_mcp_propose", async {
+            out(self.hub.propose_mcp_server(&r.member_key, draft).await)
+        })
+        .await
     }
 
     #[tool(

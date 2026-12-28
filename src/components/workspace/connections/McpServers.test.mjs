@@ -107,8 +107,9 @@ const withTools = (over = {}) =>
   row({ tools: [explore], tool_fingerprints: { codegraph_explore: "f1" }, ...over });
 
 /** Mount the section over `state.servers`; a test changes that list as the Hub would. */
-async function mount(t, { servers = [], rooms = [projectRoom("a", 7, "strix")] } = {}) {
-  const state = { servers, rooms, reads: 0 };
+async function mount(t, { servers = [], proposals = [], rooms = [projectRoom("a", 7, "strix")] } = {}) {
+  const state = { servers, proposals, rooms, reads: 0 };
+  t.mock.method(hub, "mcpServerProposals", async () => structuredClone(state.proposals));
   t.mock.method(hub, "mcpServers", async () => {
     state.reads += 1;
     return structuredClone(state.servers);
@@ -139,6 +140,7 @@ test("a pending or failed read is not shown as an empty list", async (t) => {
   let release;
   const reads = t.mock.method(hub, "mcpServers", () => new Promise((_, reject) => { release = reject; }));
   t.mock.method(hub, "rooms", async () => []);
+  t.mock.method(hub, "mcpServerProposals", async () => []);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const mounted = createRoot(root());
   t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
@@ -625,4 +627,157 @@ test("retry after partial failure never resubmits the successful server", async 
   assert.doesNotMatch(alerts(), /secret/);
   await click(control("Import selected"));
   assert.deepEqual(names, ["a", "b", "b"]);
+});
+
+const suggestion = (over = {}) => ({
+  id: 3, name: "playwright", command: "npx", args: ["-y", "@playwright/mcp@latest", "--title", "two words"],
+  env_names: ["API_TOKEN", "constructor"], shared: false, reason: "To check the UI in a real browser.",
+  proposed_by: "Claude", created_at: 1, ...over,
+});
+const review = () => control("Review playwright");
+const approve = () => control("Add server playwright");
+const value = (name) => control(`Value of ${name} for playwright`);
+const card = () => root().querySelector("li.mcp-proposal");
+
+async function fillValues() {
+  await type(value("API_TOKEN"), "private-token");
+  await type(value("constructor"), "second");
+}
+
+test("a suggestion shows who sent it and exactly what Add server would run, with no servers too", async (t) => {
+  await mount(t, { proposals: [suggestion()] });
+
+  assert.match(card().textContent, /Claude suggests/);
+  assert.equal(card().querySelector(".mcp-proposal-command").textContent,
+    'npx -y @playwright/mcp@latest --title "two words"');
+  assert.equal(review().getAttribute("aria-expanded"), "false");
+  const body = document.getElementById(review().getAttribute("aria-controls"));
+  assert.equal(hidden(body), true);
+  assert.match(text(), /No MCP servers yet/);
+
+  await click(review());
+
+  assert.equal(review().getAttribute("aria-expanded"), "true");
+  assert.equal(hidden(body), false);
+  assert.match(body.querySelector("blockquote").textContent, /To check the UI in a real browser\./);
+  assert.equal(body.querySelector("dd code").textContent, "npx");
+  assert.deepEqual(Array.from(body.querySelectorAll("ol[aria-label=Arguments] li")).map((item) => item.textContent),
+    ["-y", "@playwright/mcp@latest", "--title", "two words"]);
+  assert.match(body.textContent, /one per project/);
+  assert.match(body.textContent, /runs with your access, outside the provider sandbox/);
+  assert.match(body.textContent, /Added off\. Every tool starts at Ask\./);
+  assert.equal(value("API_TOKEN").getAttribute("type"), "password");
+  assert.equal(value("API_TOKEN").getAttribute("placeholder"), "You type the value");
+  assert.equal(approve().disabled, true);
+  await type(value("API_TOKEN"), "private-token");
+  assert.equal(approve().disabled, true, "every variable needs a value");
+});
+
+test("adding a suggestion sends the shown draft and the typed values, then dismisses it", async (t) => {
+  const state = await mount(t, { proposals: [suggestion({ shared: true })] });
+  const calls = [];
+  let finish;
+  const created = t.mock.method(hub, "createMcpServer", () => new Promise((resolve) => {
+    calls.push("create");
+    finish = resolve;
+  }));
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    calls.push("dismiss");
+    state.proposals = [];
+    return {};
+  });
+  await click(review());
+  assert.match(card().textContent, /one shared copy/);
+  await fillValues();
+
+  await click(approve());
+  await submit();
+  assert.equal(approve().disabled, true);
+  assert.equal(control("Dismiss playwright").disabled, true);
+  state.servers = [row({ name: "playwright", enabled: false })];
+  await act(async () => finish({}));
+
+  assert.equal(created.mock.callCount(), 1);
+  assert.deepEqual(created.mock.calls[0].arguments[0], {
+    name: "playwright", command: "npx", args: ["-y", "@playwright/mcp@latest", "--title", "two words"],
+    shared: true, env: { API_TOKEN: "private-token", constructor: "second" },
+  });
+  assert.deepEqual(calls, ["create", "dismiss"]);
+  assert.deepEqual(dismissed.mock.calls[0].arguments, [3]);
+  assert.equal(card(), null);
+  assert.equal(control("Enabled: playwright").getAttribute("aria-checked"), "false");
+  assert.equal(focused, control("Add server"));
+});
+
+test("a failed add shows the error, keeps the typed values and dismisses nothing", async (t) => {
+  await mount(t, { proposals: [suggestion()] });
+  t.mock.method(hub, "createMcpServer", async () => { throw "MCP credential store unavailable"; });
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => ({}));
+  await click(review());
+  await fillValues();
+
+  await submit();
+
+  assert.match(alerts(), /Could not add the server: MCP credential store unavailable/);
+  assert.equal(value("API_TOKEN").value, "private-token");
+  assert.equal(value("constructor").value, "second");
+  assert.equal(approve().disabled, false);
+  assert.equal(dismissed.mock.callCount(), 0);
+});
+
+test("an added server whose suggestion stays cannot be added a second time", async (t) => {
+  const state = await mount(t, { proposals: [suggestion({ env_names: [] })] });
+  const created = t.mock.method(hub, "createMcpServer", async () => ({}));
+  let fail = true;
+  t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    if (fail) throw "Hub offline";
+    state.proposals = [];
+    return {};
+  });
+  await click(review());
+
+  await submit();
+
+  assert.match(alerts(), /The server was added, but this suggestion could not be dismissed: Hub offline/);
+  assert.match(statuses(), /playwright was added/);
+  assert.equal(approve().disabled, true);
+  await submit();
+  assert.equal(created.mock.callCount(), 1);
+
+  fail = false;
+  await click(control("Dismiss playwright"));
+  assert.equal(card(), null);
+});
+
+test("Dismiss removes a suggestion without adding a server", async (t) => {
+  const state = await mount(t, { proposals: [suggestion()] });
+  const created = t.mock.method(hub, "createMcpServer", async () => ({}));
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    state.proposals = [];
+    return {};
+  });
+
+  await click(control("Dismiss playwright"));
+
+  assert.deepEqual(dismissed.mock.calls[0].arguments, [3]);
+  assert.equal(created.mock.callCount(), 0);
+  assert.equal(card(), null);
+  assert.equal(focused, control("Add server"));
+});
+
+test("a failed read of suggestions is named and can be retried", async (t) => {
+  t.mock.method(hub, "mcpServers", async () => []);
+  t.mock.method(hub, "rooms", async () => []);
+  const reads = t.mock.method(hub, "mcpServerProposals", async () => { throw "Hub offline"; });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = createRoot(root());
+  t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
+  await act(async () => mounted.render(createElement(QueryClientProvider, { client }, createElement(McpServers))));
+  assert.match(alerts(), /Could not load MCP server suggestions: Hub offline/);
+
+  reads.mock.mockImplementation(async () => [suggestion()]);
+  await click(control("Retry loading suggestions"));
+
+  assert.doesNotMatch(alerts(), /Hub offline/);
+  assert.match(card().textContent, /Claude suggests/);
 });

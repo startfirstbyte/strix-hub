@@ -1,6 +1,7 @@
 pub(crate) mod client;
 pub(crate) mod gate;
 mod management;
+mod proposals;
 use super::{secrets::SecretStore, *};
 use crate::Hub;
 use anyhow::{Result, ensure};

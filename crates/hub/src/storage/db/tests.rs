@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 51);
+    assert_eq!(SCHEMA_VERSION, 52);
     for (table, column) in [
         ("rooms", "folder"),
         ("rooms", "worktree"),
@@ -2067,8 +2067,13 @@ fn mcp_migration_preserves_rooms_and_settings() {
     drop(conn);
     let upgraded = open(&path).unwrap();
     for db in [&upgraded, &open_in_memory().unwrap()] {
-        assert_eq!(user_version(db), 51);
-        for table in ["mcp_servers", "mcp_tool_policies", "mcp_secret_garbage"] {
+        assert_eq!(user_version(db), SCHEMA_VERSION);
+        for table in [
+            "mcp_servers",
+            "mcp_tool_policies",
+            "mcp_secret_garbage",
+            "mcp_proposals",
+        ] {
             assert_eq!(
                 db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
                     .get::<_, i64>(0))

@@ -18,6 +18,7 @@ use super::documents::{
     self, DOCUMENT_NAME_MAX_CHARS, SkillDocumentInput, fold_name, is_portable_name, size_label,
 };
 use crate::permissions::one_line;
+use crate::text::is_hidden_character;
 
 /// Largest script, in UTF-8 bytes. The approval card shows the whole script, so it must stay
 /// well below the card's own limit.
@@ -204,20 +205,6 @@ fn check_one(input: &SkillScriptInput) -> std::result::Result<CheckedScript<'_>,
         interpreter,
         content: &input.content,
     })
-}
-
-/// Whether a character would be invisible or would change how the approval card reads: a control
-/// character other than tab, line feed and carriage return, a zero-width character, a byte order
-/// mark, or a bidirectional control. The card must show exactly what runs.
-pub(super) fn is_hidden_character(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{061C}'
-            | '\u{FEFF}'
-    ) || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
 }
 
 /// Whether a draft keeps exactly the stored scripts, in any order.

@@ -86,6 +86,17 @@
 .mcp-review dd { margin: 0 0 8px; }
 .mcp-review ol, .mcp-review ul { margin: 0; padding-left: 24px; }
 .mcp-warning { color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 8px 12px; }
+.mcp-proposals { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.mcp-proposal { min-width: 0; border: 1px solid var(--warn); border-radius: 10px; padding: 6px 12px; }
+.mcp-proposal-command { flex: 1 1 120px; }
+.mcp-proposal-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 0 4px; }
+.mcp-proposal-body[hidden] { display: none; }
+.mcp-proposal-body blockquote, .mcp-proposal-body p, .mcp-proposal-body dd, .mcp-proposal-body ol { margin: 0; }
+.mcp-proposal-body ol { padding-left: 24px; }
+.mcp-proposal-body dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.mcp-proposal-body dt { color: var(--muted); overflow-wrap: anywhere; }
+.mcp-proposal-variable { display: contents; }
+.mcp-proposal-variable input { width: 100%; max-width: 320px; }
 .mcp-import { min-width: 0; }
 .mcp-import > .mcp-field, .mcp-import > .mcp-list { align-self: stretch; min-width: 0; }
 .mcp-import textarea { width: 100%; resize: vertical; }

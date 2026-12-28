@@ -458,6 +458,12 @@ impl Manager {
             self.retire(id, &pool).await;
         }
     }
+    /// Whether no server has a process or has started one since the last stop.
+    #[cfg(test)]
+    pub(crate) async fn is_empty(&self) -> bool {
+        self.servers.lock().await.is_empty()
+    }
+
     pub(crate) async fn stop_all(&self) {
         // `live_pool` checks this under the registry lock, so no pool is added after the snapshot.
         self.shutdown.cancel();

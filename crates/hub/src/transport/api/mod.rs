@@ -215,6 +215,7 @@ impl From<anyhow::Error> for ApiError {
                 || cause.is::<ProjectNotFound>()
                 || cause.is::<SkillNotFound>()
                 || cause.is::<crate::mcp_servers::McpServerNotFound>()
+                || cause.is::<crate::mcp_servers::McpProposalNotFound>()
         }) {
             return Self::NotFound(error.to_string());
         }

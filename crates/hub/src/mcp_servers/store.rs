@@ -8,7 +8,11 @@ const PREFIX: &str = "mcp-server-";
 const CONFIRM: &str = "MCP server needs confirmation";
 const CHANGED: &str = "MCP server changed. Reload and try again.";
 
-fn validate<'a>(name: &str, command: &str, names: impl Iterator<Item = &'a String>) -> Result<()> {
+pub(super) fn validate<'a>(
+    name: &str,
+    command: &str,
+    names: impl Iterator<Item = &'a String>,
+) -> Result<()> {
     ensure!(
         (1..=32).contains(&name.len())
             && name != "strix"

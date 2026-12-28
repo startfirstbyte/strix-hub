@@ -73,6 +73,8 @@ const CALLS = {
   createMcpServer: [[{ name: "n", command: "c", args: ["a b"], shared: false, env: { KEY: "v" } }], post("/mcp-servers", { name: "n", command: "c", args: ["a b"], shared: false, env: { KEY: "v" } })],
   updateMcpServer: [[2, { name: "n", command: "c", args: [], shared: true, env: { KEY: null } }], post("/mcp-servers/2", { name: "n", command: "c", args: [], shared: true, env: { KEY: null } })],
   deleteMcpServer: [[2], del("/mcp-servers/2")],
+  mcpServerProposals: [[], get("/mcp-server-proposals")],
+  dismissMcpServerProposal: [[3], del("/mcp-server-proposals/3")],
   setMcpServerEnabled: [[2, false], post("/mcp-servers/2/enabled", { enabled: false })],
   confirmMcpServer: [[2, "d"], post("/mcp-servers/2/confirm", { digest: "d" })],
   setMcpToolPolicy: [[2, { revision: 0, tool: "t", fingerprint: "f", policy: "allow", read_only: false }], post("/mcp-servers/2/policy", { revision: 0, tool: "t", fingerprint: "f", policy: "allow", read_only: false })],

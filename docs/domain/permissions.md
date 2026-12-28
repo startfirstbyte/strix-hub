@@ -47,6 +47,14 @@ What a server wrote (results, its error messages, descriptions and schemas) foll
 
 Turn activity shows a `hub_mcp_call` as `mcp__<server>__<tool>` with no detail, because other agents' prompts repeat activity. When Claude Code's own deny or ask rules block `hub_mcp_call`, the permission record keeps the server and tool without the arguments.
 
+### Proposed Servers
+
+An agent can suggest a server with [`hub_mcp_propose`](../../crates/hub/src/mcp_servers/proposals.rs). It needs an active turn, and a turn that cannot write may use it. A proposal starts no process, creates no server and stores no environment value: the agent sends the name, command, arguments, environment variable names, sharing choice and a one-line reason. No room permission mode, Full access included, adds it.
+
+The Hub refuses a proposal, and writes nothing, when the name, command or a variable name breaks the server rules; the reason is empty or over 500 characters; the command is over 1,024 characters; there are over 64 arguments, an argument over 4,096 characters, over 32 variable names, a repeated name or a name over 128 characters; a value holds a control, hidden or line-break character; a server or waiting proposal has the name; or 20 proposals already wait. The room event names only the member and the server, and turn activity shows the call with no detail, because other agents' prompts repeat both.
+
+The user decides in **Connections → MCP servers**. **Review** shows the reason, command, each argument and the sharing choice, and takes each variable's value. **Add server** sends exactly what is shown, with the typed values, to the create route that needs the desktop owner key, then dismisses the proposal. The new server is off and every tool starts at **Ask**. **Dismiss** also needs the owner key; listing proposals takes the user token.
+
 ## Write Access
 
 The Hub captures turn access at admission. The executing task grants write access when its label has `writes_code = 1` or is built-in Testing or Design. For these turns, `write_policy` grants write access while the task is running and has no `waiting_on` value. A user chat turn with no executing task has write access for the turn. Member labels prioritize task assignment. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).

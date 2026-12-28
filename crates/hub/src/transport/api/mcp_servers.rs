@@ -10,7 +10,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +24,22 @@ pub(super) fn routes(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/mcp-servers/{id}/confirm", post(confirm))
         .route("/mcp-servers/{id}/policy", post(policy))
         .route("/mcp-servers/{id}/test", post(test_server))
+        .route("/mcp-server-proposals/{id}", delete(dismiss_proposal))
         .route_layer(middleware::from_fn_with_state(hub, owner))
         .route("/mcp-servers", get(list))
+        .route("/mcp-server-proposals", get(proposals))
+}
+
+async fn proposals(State(h): State<Arc<Hub>>) -> ApiResult {
+    blocking_json(h, Hub::list_mcp_proposals).await
+}
+
+async fn dismiss_proposal(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    blocking_json(h, move |h| {
+        h.dismiss_mcp_proposal(id)?;
+        Ok(json!({"id":id}))
+    })
+    .await
 }
 
 async fn owner(State(h): State<Arc<Hub>>, req: Request, next: Next) -> Response {

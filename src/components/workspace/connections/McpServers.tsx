@@ -3,6 +3,7 @@ import { hub } from "../../../lib/api";
 import { loadLastRoom } from "../../../lib/viewMemory";
 import { useHubQuery } from "../../../stores/hubQueries";
 import McpImportForm from "./McpImportForm";
+import McpProposals from "./McpProposals";
 import McpServerForm from "./McpServerForm";
 import McpServerRow from "./McpServerRow";
 import { selectedProject, testProjects, type TestProject } from "./mcpServerModel";
@@ -95,6 +96,7 @@ export default function McpServers() {
         </div>
       )}
       {!servers.data && !servers.error && <p className="small muted" role="status">Loading MCP servers…</p>}
+      <McpProposals pollMs={POLL_MS} refreshServers={servers.reload} onClosed={() => addButton.current?.focus()} />
       {servers.data?.length === 0 && (
         <>
           <p className="small muted">

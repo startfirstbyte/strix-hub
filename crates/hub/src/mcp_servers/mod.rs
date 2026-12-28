@@ -2,6 +2,7 @@
 pub(crate) mod client;
 mod fingerprint;
 pub(crate) mod gate;
+mod proposals;
 pub(crate) use fingerprint::fingerprint;
 mod secrets;
 mod signature;
@@ -9,6 +10,9 @@ mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+pub(crate) use proposals::Proposal;
+pub(crate) use proposals::{McpProposalNotFound, ProposalDraft};
 pub(crate) use secrets::Secrets;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
