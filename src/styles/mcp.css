@@ -1,0 +1,28 @@
+/* MCP servers on Connections. Server and tool text can be long, so it wraps instead of widening the page. */
+.mcp { display: flex; flex-direction: column; gap: 12px; }
+.mcp h2 { font-size: 18px; }
+.mcp h3 { font-size: 16px; }
+.mcp h4 { font-size: 14px; margin: 0; }
+.mcp-list { list-style: none; margin: 0; padding: 0; }
+.mcp-list > li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.mcp-server, .mcp-summary, .mcp-tool, .mcp-form, .mcp-field { display: flex; flex-direction: column; gap: 8px; }
+.mcp-summary { gap: 4px; }
+.mcp-wrap { flex-wrap: wrap; }
+.mcp-text, .mcp-part { overflow-wrap: anywhere; min-width: 0; }
+.mcp-part { white-space: pre-wrap; }
+.mcp-description { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 9em; overflow-y: auto; }
+.mcp-policy { border: 1px solid var(--line-strong); }
+.mcp-policy[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.mcp-danger, .mcp-danger:hover { color: var(--err); }
+.mcp-add { align-self: flex-start; border: 1px solid var(--line-strong); }
+.mcp-form, .mcp-review, .mcp-confirm { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+.mcp-env { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.mcp-env .row { align-self: stretch; }
+.field.mcp-env-name { width: 220px; }
+.field.mcp-env-value { flex: 1; min-width: 180px; width: auto; }
+.mcp .field-sm { width: auto; }
+.mcp-review dl { margin: 8px 0; }
+.mcp-review dt { font-size: 14px; color: var(--muted); }
+.mcp-review dd { margin: 0 0 8px; }
+.mcp-review ol, .mcp-review ul { margin: 0; padding-left: 24px; }
+.mcp-warning { color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 8px 12px; }

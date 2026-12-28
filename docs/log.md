@@ -2,6 +2,7 @@
 
 ## 2026-12-28
 
+- **Connections** now has [MCP servers](domain/permissions.md#local-mcp-storage): add, edit, enable, test and remove local servers, and choose Allow, Ask or Block and read-only for each tool.
 - Agents can now [list and call the tools of your MCP servers](domain/permissions.md#mcp-tool-calls) with `hub_mcp_tools` and `hub_mcp_call`, under the policy set for each tool.
 - A read-only Codex turn in a project with its own MCP server no longer fails: Strix [switches that server off for the turn](domain/permissions.md).
 - On Linux, changing screens or rooms [no longer animates](design/view-transition.md#linux), because the animation could hang the GPU and freeze the window.
