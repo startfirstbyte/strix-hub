@@ -26,3 +26,7 @@
 .mcp-review dd { margin: 0 0 8px; }
 .mcp-review ol, .mcp-review ul { margin: 0; padding-left: 24px; }
 .mcp-warning { color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 8px 12px; }
+.mcp-import { min-width: 0; }
+.mcp-import > .mcp-field, .mcp-import > .mcp-list { align-self: stretch; min-width: 0; }
+.mcp-import textarea { width: 100%; resize: vertical; }
+.mcp-import [aria-pressed="true"] { background: var(--accent-soft); font-weight: 600; }

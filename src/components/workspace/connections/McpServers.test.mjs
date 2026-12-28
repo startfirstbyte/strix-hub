@@ -469,3 +469,69 @@ test("every control is a native control with an accessible name", async (t) => {
   }
   assert.equal(all("[tabindex], [role=button], div[onclick]").length, 0);
 });
+
+async function previewJson(value) {
+  await click(control("Import JSON"));
+  await type(field("Paste mcpServers JSON"), typeof value === "string" ? value : JSON.stringify({ mcpServers: value }));
+  await click(control("Preview"));
+}
+
+test("preview keeps invalid input and returns focus on cancel", async (t) => {
+  await mount(t);
+  await previewJson("{bad");
+  assert.match(alerts(), /Invalid JSON/);
+  assert.equal(field("Paste mcpServers JSON").value, "{bad");
+  await click(control("Cancel import"));
+  assert.equal(document.activeElement, control("Import JSON"));
+});
+
+test("preview shows launch details, skips URLs and imports only selected local servers on confirmation", async (t) => {
+  await mount(t);
+  const create = t.mock.method(hub, "createMcpServer", async () => {});
+  const local = { command: "codegraph", args: ["serve", "--mcp"], env: { TOKEN: "hidden-secret" } };
+  await previewJson({ codegraph: { ...local, autoApprove: true, unknown: 5 }, other: local, remote: { url: "https://example.org" } });
+  const preview = root().querySelector(".mcp-list").textContent;
+  assert.match(preview, /codegraph serve --mcp/);
+  assert.match(preview, /TOKEN/);
+  assert.doesNotMatch(preview, /hidden-secret/);
+  assert.match(preview, /autoApprove, unknown/);
+  assert.match(preview, /Remote\/URL/);
+  assert.match(text(), /start at Ask/);
+  await tick(control("Import other"), false);
+  assert.equal(create.mock.callCount(), 0);
+  await click(control("Import selected"));
+  assert.deepEqual(create.mock.calls.map((call) => call.arguments[0]), [{ ...local, name: "codegraph", shared: false }]);
+});
+
+test("existing name defaults to skip and requires explicit rename or replace", async (t) => {
+  await mount(t, { servers: [row()] });
+  const create = t.mock.method(hub, "createMcpServer", async () => {});
+  const update = t.mock.method(hub, "updateMcpServer", async () => {});
+  const block = { codegraph: { command: "new" } };
+  await previewJson(block);
+  assert.ok(control("Import selected").disabled);
+  await type(control("Rename codegraph"), "copy");
+  await click(control("Import selected"));
+  assert.equal(create.mock.calls[0].arguments[0].name, "copy");
+  assert.equal(update.mock.callCount(), 0);
+  await previewJson(block);
+  await click(control("Replace codegraph with codegraph"));
+  await click(control("Import selected"));
+  assert.equal(update.mock.calls[0].arguments[0], 1);
+});
+
+test("retry after partial failure never resubmits the successful server", async (t) => {
+  await mount(t);
+  const names = [];
+  t.mock.method(hub, "createMcpServer", async ({ name }) => {
+    names.push(name);
+    if (names.length === 2) throw new Error("secret");
+  });
+  await previewJson({ a: { command: "a" }, b: { command: "b" } });
+  await click(control("Import selected"));
+  assert.match(statuses(), /Imported: a/);
+  assert.match(alerts(), /Import failed/);
+  assert.doesNotMatch(alerts(), /secret/);
+  await click(control("Import selected"));
+  assert.deepEqual(names, ["a", "b", "b"]);
+});

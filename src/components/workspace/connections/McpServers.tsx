@@ -1,3 +1,4 @@
+import McpImportForm from "./McpImportForm";
 import { useId, useRef, useState } from "react";
 import { hub } from "../../../lib/api";
 import { loadLastRoom } from "../../../lib/viewMemory";
@@ -17,6 +18,8 @@ export default function McpServers() {
   const [adding, setAdding] = useState(false);
   const [chosen, setChosen] = useState<number | null>(null);
   const [lastRoom] = useState(loadLastRoom);
+  const [importing, setImporting] = useState(false);
+  const importButton = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
 
   const projects = testProjects(rooms.data ?? []);
@@ -85,11 +88,17 @@ export default function McpServers() {
       )}
 
       {servers.data && (
-        <button ref={addButton} type="button" className="btn mcp-add" aria-expanded={adding}
-          onClick={() => setAdding(true)}>
-          Add server
-        </button>
+        <div className="row mcp-wrap">
+          <button ref={addButton} type="button" className="btn mcp-add" aria-expanded={adding}
+            onClick={() => setAdding(true)}>
+            Add server
+          </button>
+          <button type="button" className="btn" ref={importButton} aria-expanded={importing}
+            onClick={() => setImporting(true)}>Import JSON</button>
+        </div>
       )}
+      {importing && servers.data && <McpImportForm servers={servers.data} refresh={servers.reload}
+        close={() => { setImporting(false); importButton.current?.focus(); }} />}
       {adding && (
         <McpServerForm onClose={closeForm}
           onSave={async (draft) => {

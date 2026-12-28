@@ -2,6 +2,7 @@
 
 ## 2026-12-28
 
+- In **Connections**, [import local MCP servers](domain/permissions.md#local-mcp-storage) from JSON and review each command before saving.
 - Add instructions to [connect CodeGraph in Connections](playbooks/workflows/connect-codegraph.md). By default CodeGraph leaves a background daemon running after Strix quits; the page shows how to turn it off and what that costs. Real provider turns have not been verified yet ([#24](https://github.com/startfirstbyte/strix-hub/issues/24)).
 - **Connections** now has [MCP servers](domain/permissions.md#local-mcp-storage): add, edit, enable, test and remove local servers, and choose Allow, Ask or Block and read-only for each tool.
 - Agents can now [list and call the tools of your MCP servers](domain/permissions.md#mcp-tool-calls) with `hub_mcp_tools` and `hub_mcp_call`, under the policy set for each tool.

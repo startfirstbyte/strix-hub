@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { initialChoice, parseImport, planImport } from "./mcpImportModel.ts";
+
+const parse = (mcpServers) => parseImport(JSON.stringify({ mcpServers }));
+const local = { command: "codegraph", args: ["serve", "--mcp"], env: { TOKEN: "" } };
+
+test("only local launch fields survive, including empty strings and prototype names", () => {
+  const [item] = parse({ constructor: { ...local, autoApprove: true, disabled: false, other: 1 } });
+  assert.deepEqual(item.ignored, ["autoApprove", "disabled", "other"]);
+  assert.deepEqual(item.draft, { ...local, name: "constructor", shared: false });
+  const [special] = parseImport('{"mcpServers":{"__proto__":{"command":"c","env":{"__proto__":"v"}}}}');
+  assert.equal(special.draft.env.__proto__, "v");
+});
+
+test("reject invalid roots and skip remote and malformed entries", () => {
+  for (const text of ["{", "null", "[]", "{}", '{"mcpServers":[]}', '{"mcpServers":{}}']) {
+    assert.throws(() => parseImport(text));
+  }
+  for (const fields of [{ url: "" }, { httpUrl: "" }, { serverUrl: "" }, { type: "sse" },
+    { command: " " }, { args: [1] }, { env: null }, { env: { strix_key: "" } }, { env: { A: 1 } }]) {
+    assert.ok(parse({ a: { ...local, ...fields } })[0].reason);
+  }
+});
+
+test("skip by default, rename invalid names, reject duplicates and require current replacement consent", () => {
+  const servers = [{ name: "old", id: 2, trust: "trusted", digest: "a" }];
+  const entries = parse({ old: local, strix: local });
+  const choices = entries.map(({ source }) => initialChoice(source, servers));
+  const plan = () => planImport(entries, choices, servers);
+  assert.equal(choices[0].selected, false);
+  assert.ok(plan()[1].error);
+  choices[1].name = "new";
+  assert.equal(plan()[1].draft.name, "new");
+  choices[0] = { selected: true, name: "new" };
+  assert.ok(plan().every((row) => !row.draft));
+  choices[0] = { selected: true, name: "old", replaceDigest: "a" };
+  assert.equal(plan()[0].replace, 2);
+  servers[0].digest = "b";
+  assert.equal(plan()[0].draft, undefined);
+});
