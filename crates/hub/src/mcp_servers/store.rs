@@ -1,7 +1,7 @@
 use super::{Draft, Launch, ListedServer, Policy, Server, ToolPolicy, Trust};
 use crate::Hub;
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 
 const PREFIX: &str = "mcp-server-";
@@ -35,7 +35,7 @@ fn load(conn: &Connection, id: i64) -> Result<Server> {
          FROM mcp_servers WHERE id=?1",
     )?;
     let mut rows = stmt.query([id])?;
-    let row = rows.next()?.context("MCP server missing")?;
+    let row = rows.next()?.ok_or(super::McpServerNotFound(id))?;
     let mut policies = BTreeMap::new();
     let mut query = conn.prepare(
         "SELECT tool,policy,read_only,fingerprint FROM mcp_tool_policies WHERE server_id=?1",
@@ -351,6 +351,46 @@ impl Hub {
         Ok(saved)
     }
 
+    // Read the cache in the same transaction as the policy write. A refresh can
+    // replace the tool list without changing the server revision.
+    pub(crate) fn set_cached_policy(
+        &self,
+        id: i64,
+        revision: i64,
+        tool: &str,
+        policy: Policy,
+        read_only: bool,
+        expected: &str,
+    ) -> Result<Server> {
+        let saved = self.change_server(id, Some(revision), |tx, current| {
+            let definition = current
+                .tools
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .and_then(|tools| tools.iter().find(|t| t["name"] == tool))
+                .context("Unknown MCP tool. Test the server again.")?;
+            let fingerprint = super::fingerprint(definition)?;
+            ensure!(fingerprint == expected, CHANGED);
+            write_policy(
+                tx,
+                id,
+                tool,
+                &ToolPolicy {
+                    policy,
+                    read_only,
+                    fingerprint,
+                },
+            )
+        })?;
+        tracing::info!(
+            server = id,
+            ?policy,
+            read_only,
+            "Set cached MCP tool policy"
+        );
+        Ok(saved)
+    }
+
     /// Save the user's choice for a tool of the server at `revision`.
     pub(crate) fn set_tool_policy(
         &self,
@@ -416,11 +456,14 @@ impl Hub {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         // An unreadable reference must not keep the user from removing the server.
-        let rev: Option<String> = tx.query_row(
-            "DELETE FROM mcp_servers WHERE id=? RETURNING secret_rev",
-            [id],
-            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
-        )?;
+        let rev: Option<String> = tx
+            .query_row(
+                "DELETE FROM mcp_servers WHERE id=? RETURNING secret_rev",
+                [id],
+                |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
+            )
+            .optional()?
+            .ok_or(super::McpServerNotFound(id))?;
         let entry = rev.map(|rev| format!("{PREFIX}{rev}"));
         if let Some(entry) = &entry {
             record(&tx, entry)?;

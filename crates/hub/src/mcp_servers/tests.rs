@@ -1,4 +1,5 @@
 mod client;
+mod management;
 use super::{secrets::SecretStore, *};
 use crate::Hub;
 use anyhow::{Result, ensure};

@@ -72,6 +72,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 | Decision | Status |
 |---|---|
 | Local MCP definitions and tool policies share an HMAC-SHA256 signature. The desktop credential store holds the signing key and environment values. Staging a fresh entry before switching references preserves the previous settings if a save fails. | Storage implemented ([#17](https://github.com/startfirstbyte/strix-hub/issues/17)) |
+| Require the desktop owner key for MCP changes and Test because testing runs a local command. Keep existing processes alive and stop only a process created by Test. | [Management API #19](https://github.com/startfirstbyte/strix-hub/issues/19) |
 | Start local MCP servers on demand in each project to isolate indexes. Servers requiring a single instance may share one process in the home directory. Stop the whole tree on shutdown and never replay a failed call because it may already have acted. | Internal client implemented ([#18](https://github.com/startfirstbyte/strix-hub/issues/18)) |
 | Strix uses MCP Streamable HTTP (rmcp) for agents and a local HTTP API for the UI. See [protocol and authentication](../architecture/technical-spec.md#4-mcp-protocol-mcp). | Implemented |
 | The Hub provisions MCP configuration with a token. | Implemented (#27). The Hub provisions Antigravity. The app removed Add to Claude Code and the Commands/Connections setup snippets for Claude (#82). Issue #83 removed `strix setup` alongside self-launched sessions. |
