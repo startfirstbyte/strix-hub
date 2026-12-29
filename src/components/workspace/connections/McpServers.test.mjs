@@ -255,6 +255,65 @@ test("a failed live process shows its last error and folder", async (t) => {
   assert.equal(hidden(line), false, "a collapsed row keeps the failure on screen");
 });
 
+const failedIn = (...folders) =>
+  row({ status: folders.map((folder) => ({ folder, state: "failed", last_error: "MCP server exited" })) });
+
+test("a failed process offers its own error output, read only once it is opened", async (t) => {
+  await mount(t, { servers: [failedIn("/work/strix", "/work/docs")] });
+  const read = t.mock.method(hub, "mcpServerErrorOutput", async () => [
+    { folder: "/work/docs", output: "docs failed" },
+    { folder: "/work/strix", output: "env: <b>node</b>: No such file" },
+  ]);
+  assert.equal(read.mock.callCount(), 0);
+
+  const button = control("Error output of codegraph in /work/strix");
+  await click(button);
+  assert.deepEqual(read.mock.calls[0].arguments, [1]);
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(all("pre").map((item) => item.textContent), ["env: <b>node</b>: No such file"]);
+  assert.equal(root().querySelector("pre b"), null, "server text stays plain text");
+
+  await openRow("codegraph");
+  assert.equal(all("pre").length, 1, "opening the row keeps the output open");
+  await click(control("Error output of codegraph in /work/strix"));
+  assert.equal(all("pre").length, 0);
+});
+
+test("missing, outdated and refused error output are told apart", async (t) => {
+  await mount(t, { servers: [failedIn("/work/strix")] });
+  let answer = async () => [{ folder: "/work/strix", output: null }];
+  t.mock.method(hub, "mcpServerErrorOutput", () => answer());
+  const button = () => control("Error output of codegraph in /work/strix");
+  const reopen = async () => {
+    await click(button());
+    await click(button());
+  };
+  await click(button());
+  assert.match(text(), /The server wrote no error output/);
+
+  answer = async () => [];
+  await reopen();
+  assert.match(text(), /no longer failed/);
+
+  answer = async () => { throw "Only the Strix desktop app can change or test MCP servers."; };
+  await reopen();
+  assert.match(alerts(), /Could not load the error output: Only the Strix desktop app/);
+});
+
+test("a second failed test replaces the error output that is still open", async (t) => {
+  await mount(t, { servers: [failedIn("/work/strix")] });
+  let output = "first failure";
+  t.mock.method(hub, "mcpServerErrorOutput", async () => [{ folder: "/work/strix", output }]);
+  t.mock.method(hub, "testMcpServer", async () => {
+    output = "second failure";
+    throw "MCP server exited";
+  });
+  await click(control("Error output of codegraph in /work/strix"));
+  assert.equal(all("pre")[0].textContent, "first failure");
+  await click(control("Test codegraph"));
+  assert.equal(all("pre")[0].textContent, "second failure");
+});
+
 test("a failed save keeps the form and its input, and a second submit is ignored while saving", async (t) => {
   await mount(t);
   let refuse;

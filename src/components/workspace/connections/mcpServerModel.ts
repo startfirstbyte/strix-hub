@@ -41,6 +41,9 @@ export function listedTools(server: McpValidServer): McpTool[] | null {
   return server.tools.filter((tool) => !names.has(tool.name) && Boolean(names.add(tool.name)));
 }
 
+/** Query key of the error output of one server's failed processes. */
+export const errorOutputKey = (id: number) => ["mcpServerErrorOutput", id];
+
 export const serverName = (server: McpServer) => server.name ?? `Server #${server.id}`;
 
 function connectionLabel(state: McpConnectionState): string {

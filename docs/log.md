@@ -2,6 +2,7 @@
 
 ## 2026-12-29
 
+- When an MCP server fails, **Error output** in **Connections** now shows [what the server wrote](domain/permissions.md#mcp-error-output) before it stopped.
 - An agent can now [suggest an MCP server](domain/permissions.md#proposed-servers). You review it in **Connections** and type any secret yourself; nothing runs until you add it.
 
 ## 2026-12-28

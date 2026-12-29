@@ -2,7 +2,7 @@
 use super::{ApiResult, blocking_json};
 use crate::{
     Hub,
-    mcp_servers::{Draft, ListedServer, Policy, Server, client::Status},
+    mcp_servers::{Draft, ListedServer, Policy, ProcessFailed, Server, client::Status},
 };
 use axum::{
     Json, Router,
@@ -24,6 +24,7 @@ pub(super) fn routes(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/mcp-servers/{id}/confirm", post(confirm))
         .route("/mcp-servers/{id}/policy", post(policy))
         .route("/mcp-servers/{id}/test", post(test_server))
+        .route("/mcp-servers/{id}/error-output", post(error_output))
         .route("/mcp-server-proposals/{id}", delete(dismiss_proposal))
         .route_layer(middleware::from_fn_with_state(hub, owner))
         .route("/mcp-servers", get(list))
@@ -131,6 +132,21 @@ async fn list(State(h): State<Arc<Hub>>) -> ApiResult {
         rows.push(row);
     }
     Ok(Json(Value::Array(rows)))
+}
+
+/// What each failed process wrote to stderr. A POST, because the desktop sends its owner key only
+/// with changes, and stderr can hold what `list` must not show to every holder of the user token.
+async fn error_output(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    let mut failed = Vec::new();
+    for (folder, status) in h.mcp_clients.status(id).await {
+        if let Status::Failed(message) = status {
+            failed.push(json!({
+                "folder": folder.to_string_lossy(),
+                "output": ProcessFailed(message).output(),
+            }));
+        }
+    }
+    Ok(Json(Value::Array(failed)))
 }
 
 async fn create(State(h): State<Arc<Hub>>, McpJson(draft): McpJson<Draft>) -> ApiResult {

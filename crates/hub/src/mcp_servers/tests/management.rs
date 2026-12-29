@@ -125,7 +125,15 @@ async fn user_without_owner_and_agent_cannot_manage_servers() {
     let api = Api::new(true).await;
     api.post("", draft());
     let before = api.list();
-    for path in ["", "/1", "/1/enabled", "/1/test", "/1/confirm", "/1/policy"] {
+    for path in [
+        "",
+        "/1",
+        "/1/enabled",
+        "/1/test",
+        "/1/confirm",
+        "/1/policy",
+        "/1/error-output",
+    ] {
         api.request(path, Some(draft()), None, 403);
         api.request(path, Some(draft()), Some("wrong"), 403);
         api.send("Bearer agent", path, Some(draft()), Some("owner"), 401);
@@ -306,6 +314,33 @@ async fn test_distinguishes_disabled_and_missing_command() {
     let failed = probe();
     assert_eq!(failed["error"], "MCP command not found on PATH");
     assert_eq!(api.list()[0]["status"][0]["last_error"], failed["error"]);
+    let output = api.post("/1/error-output", json!({}));
+    assert_eq!(output[0]["output"], Value::Null, "nothing ran");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_error_output_route_returns_stderr_with_secrets_masked() {
+    let api = Api::new(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    api.post("", draft());
+    api.post("/1/enabled", json!({"enabled":true}));
+    api.hub.mcp_tools(1, dir.path()).await.unwrap();
+    assert_eq!(api.post("/1/error-output", json!({})), json!([]));
+
+    let params = rmcp::model::CallToolRequestParams::new("diagnostic");
+    let call = api
+        .hub
+        .mcp_call(1, dir.path(), params, CancellationToken::new());
+    call.await.unwrap_err();
+
+    // `request` also asserts that no response holds the secret value.
+    let failed = api.post("/1/error-output", json!({}));
+    let output = failed[0]["output"].as_str().unwrap();
+    assert!(output.ends_with("[redacted]END"), "{output}");
+    let listed = &api.list()[0]["status"][0];
+    assert_eq!(listed["folder"], failed[0]["folder"]);
+    assert_eq!(listed["last_error"], "MCP server exited");
+    assert!(!api.list().to_string().contains("[redacted]END"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

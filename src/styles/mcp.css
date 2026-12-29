@@ -47,6 +47,12 @@
 .mcp-details { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 20px; }
 .mcp-details[hidden] { display: none; }
 .mcp-command { display: block; font-size: 12px; }
+.mcp-process { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mcp-error-box { display: flex; flex-direction: column; gap: 4px; flex: 1 1 100%; min-width: 0; }
+.mcp-error-box[hidden] { display: none; }
+.mcp-error-output {
+  max-height: 16em; overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px;
+}
 .mcp-wrap { flex-wrap: wrap; }
 .mcp-text, .mcp-part { overflow-wrap: anywhere; min-width: 0; }
 .mcp-part { white-space: pre-wrap; }
