@@ -28,6 +28,13 @@ impl Api {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { hub, url }
     }
+    /// The same Hub and client, for another collection under `/api`.
+    fn resource(&self, name: &str) -> Self {
+        Self {
+            hub: self.hub.clone(),
+            url: self.url.replace("/mcp-servers", &format!("/{name}")),
+        }
+    }
     fn request(&self, path: &str, body: Option<Value>, key: Option<&str>, expected: u16) -> Value {
         self.send("Bearer user", path, body, key, expected)
     }
@@ -126,6 +133,41 @@ async fn user_without_owner_and_agent_cannot_manage_servers() {
     api.request("/1", None, None, 403);
     api.send("Bearer agent", "/1", None, Some("owner"), 401);
     assert_eq!(api.list(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proposals_are_listed_like_servers_and_only_the_desktop_dismisses_them() {
+    let api = Api::new(true).await;
+    api.hub
+        .conn()
+        .execute(
+            "INSERT INTO mcp_proposals(name,command,args,env_names,shared,reason,proposed_by)
+             VALUES('playwright','npx','[\"-y\"]','[\"API_TOKEN\"]',0,'Why.','Claude')",
+            [],
+        )
+        .unwrap();
+    let proposals = api.resource("mcp-server-proposals");
+    let listed = proposals.list();
+    let created = listed[0]["created_at"].clone();
+    assert!(created.is_i64(), "{listed}");
+    assert_eq!(
+        listed,
+        json!([{"id":1,"name":"playwright","command":"npx","args":["-y"],"env_names":["API_TOKEN"],
+            "shared":false,"reason":"Why.","proposed_by":"Claude","created_at":created}])
+    );
+
+    proposals.send("Bearer agent", "", None, None, 401);
+    let denied = proposals.request("/1", None, None, 403);
+    assert!(denied["error"].as_str().unwrap().contains("desktop app"));
+    proposals.request("/1", None, Some("wrong"), 403);
+    proposals.send("Bearer agent", "/1", None, Some("owner"), 401);
+    assert_eq!(proposals.list(), listed);
+
+    let missing = proposals.request("/99", None, Some("owner"), 404);
+    assert_eq!(missing["error"], "MCP server proposal 99 not found");
+    proposals.request("/1", None, Some("owner"), 200);
+    assert_eq!(proposals.list(), json!([]));
+    assert_eq!(api.list(), json!([]), "dismissing creates no server");
 }
 
 #[tokio::test(flavor = "multi_thread")]

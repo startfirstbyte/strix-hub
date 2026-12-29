@@ -28,6 +28,10 @@ const MAX_TOOL_CHARS: usize = 80;
 /// What one image in a tool result adds to an Antigravity session.
 const IMAGE_TOKENS: i64 = 1_600;
 
+/// A proposal's input holds the command, arguments and reason, which `hub/answer.rs` would copy
+/// into other agents' prompts. Its activity shows the tool name only.
+const MCP_PROPOSE_TOOL: &str = "mcp__strix__hub_mcp_propose";
+
 /// The numerator carries the short description portion of a tool call, in order of priority.
 const DETAIL_KEYS: [&str; 14] = [
     "command",
@@ -190,10 +194,11 @@ fn codex_mcp_call(item: &Value) -> (String, String) {
     if item["server"] == "strix" && item["tool"] == "hub_mcp_call" {
         return (external_call(&item["arguments"]), String::new());
     }
-    (
-        tool_name(item["tool"].as_str().unwrap_or("MCP")),
-        detail(&item["arguments"]),
-    )
+    let tool = tool_name(item["tool"].as_str().unwrap_or("MCP"));
+    if item["server"] == "strix" && item["tool"] == "hub_mcp_propose" {
+        return (tool, String::new());
+    }
+    (tool, detail(&item["arguments"]))
 }
 
 /// Add the model to Claude subagent work, so it reads apart from the member's own.
@@ -400,6 +405,8 @@ impl TurnActivity {
                     };
                     let (tool, detail) = if name == MCP_CALL_TOOL {
                         (external_call(&c["input"]), String::new())
+                    } else if name == MCP_PROPOSE_TOOL {
+                        (tool_name(name), String::new())
                     } else {
                         (tool_name(name), detail(&c["input"]))
                     };
@@ -447,6 +454,9 @@ impl TurnActivity {
         if name == MCP_CALL_TOOL {
             external_tool = true;
             name = external_call(&params);
+            params = Value::Null;
+        }
+        if name == MCP_PROPOSE_TOOL {
             params = Value::Null;
         }
         let tool = tool_name(&name);
@@ -693,6 +703,31 @@ mod tests {
             json!({"ServerName":"strix","ToolName":"hub_read","Arguments":{}}),
         ));
         assert_eq!(a.agy_tool_steps.len(), 1);
+    }
+
+    #[test]
+    fn an_mcp_proposal_shows_no_input_on_any_provider() {
+        let input = json!({"name":"playwright","command":"npx","args":["private-arg"],
+            "reason":"private reason"});
+        let claude = tool_use("1", "mcp__strix__hub_mcp_propose", input.clone());
+        let codex = json!({"type":"item.started","item":{"id":"1","type":"mcp_tool_call",
+            "server":"strix","tool":"hub_mcp_propose","arguments":input}});
+        let agy = agy_tool(
+            1,
+            "ACTIVE",
+            "call_mcp_tool",
+            json!({"ServerName":"strix","ToolName":"hub_mcp_propose","Arguments":input.to_string()}),
+        );
+        for event in [claude, codex, agy] {
+            let mut a = TurnActivity::new();
+            a.apply(&event);
+            let current = a.view().current.unwrap();
+            assert_eq!(
+                (current.tool.as_str(), current.detail.as_str()),
+                ("hub_mcp_propose", "")
+            );
+            assert_eq!(current.title, None);
+        }
     }
 
     #[test]

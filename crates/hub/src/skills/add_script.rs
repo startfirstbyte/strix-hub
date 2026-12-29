@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::agent::{SCRIPT_HASH_CHARS, field_messages};
 use super::documents::{self, SkillDocument, fold_name, size_label};
-use super::scripts::{self, SkillScript, is_hidden_character};
+use super::scripts::{self, SkillScript};
 use super::{
     LOG_TARGET, RESTORE_TO_EDIT, SKILL_NAME_MAX_CHARS, SaveOutcome, SkillDetail,
     SkillDocumentInput, SkillDraft, SkillEdit, SkillScriptInput, check_draft, detail_in,
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::hub::{Hub, Member, insert_event};
 use crate::permissions::{DenialSource, MAX_INPUT_JSON_BYTES, is_dangerous, one_line};
+use crate::text::is_hidden_character;
 
 /// Tool name of the approval card and of blocked-action logs.
 pub(crate) const SKILL_SCRIPT_ADD_TOOL: &str = "SkillScriptAdd";

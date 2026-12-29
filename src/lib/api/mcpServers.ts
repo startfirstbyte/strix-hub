@@ -70,6 +70,21 @@ export interface McpServerDraft {
   env: Record<string, string | null>;
 }
 
+/** A server an agent asks the user to add. It names environment variables and holds no value. */
+export interface McpServerProposal {
+  id: number;
+  name: string;
+  command: string;
+  args: string[];
+  env_names: string[];
+  shared: boolean;
+  /** Why the agent suggests it, on one line. */
+  reason: string;
+  /** Label of the member that proposed it. */
+  proposed_by: string;
+  created_at: number;
+}
+
 export interface McpPolicyChoice {
   revision: number;
   tool: string;
@@ -82,6 +97,8 @@ export interface McpPolicyChoice {
 export const mcpServersApi = {
   mcpServers: () => call<McpServer[]>("GET", "/mcp-servers"),
   createMcpServer: (draft: McpServerDraft) => call<unknown>("POST", "/mcp-servers", draft),
+  mcpServerProposals: () => call<McpServerProposal[]>("GET", "/mcp-server-proposals"),
+  dismissMcpServerProposal: (id: number) => call<unknown>("DELETE", `/mcp-server-proposals/${id}`),
   updateMcpServer: (id: number, draft: McpServerDraft) => call<unknown>("POST", `/mcp-servers/${id}`, draft),
   deleteMcpServer: (id: number) => call<unknown>("DELETE", `/mcp-servers/${id}`),
   setMcpServerEnabled: (id: number, enabled: boolean) =>

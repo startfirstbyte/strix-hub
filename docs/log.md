@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-29
+
+- An agent can now [suggest an MCP server](domain/permissions.md#proposed-servers). You review it in **Connections** and type any secret yourself; nothing runs until you add it.
+
 ## 2026-12-28
 
 - A Codex turn now waits for your answer to an approval card instead of giving up early with a small model, and [CodeGraph was checked](playbooks/workflows/connect-codegraph.md#what-has-been-verified) with real Claude Code and Codex turns on Linux.

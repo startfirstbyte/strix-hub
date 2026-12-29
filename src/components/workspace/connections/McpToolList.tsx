@@ -1,10 +1,27 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { hub, type McpPolicy, type McpTool, type McpValidServer } from "../../../lib/api";
 import McpActionError from "./McpActionError";
 import { listedTools, toolRule } from "./mcpServerModel";
 import { useMcpAction } from "./useMcpAction";
 
 const POLICIES: Record<McpPolicy, string> = { allow: "Allow", ask: "Ask", block: "Block" };
+const READ_ONLY_HINT = "Review and other read-only turns can use only ticked tools";
+
+/** The tool's name, which opens its description where it has one. */
+function McpToolName({ tool }: { tool: McpTool }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  if (!tool.description) return <b className="mono mcp-text">{tool.name}</b>;
+  return (
+    <>
+      <button type="button" className="mcp-name mono mcp-text" aria-expanded={open} aria-controls={id}
+        onClick={() => setOpen((shown) => !shown)}>
+        {tool.name}
+      </button>
+      <span id={id} className={`small muted mcp-description${open ? " is-open" : ""}`}>{tool.description}</span>
+    </>
+  );
+}
 
 function McpToolItem({ server, tool, refresh }: {
   server: McpValidServer;
@@ -36,13 +53,21 @@ function McpToolItem({ server, tool, refresh }: {
   }
 
   return (
-    <li className="mcp-tool">
-      <b className="mono mcp-text">{tool.name}</b>
-      {tool.description && <span className="small muted mcp-description">{tool.description}</span>}
-      <div className="row mcp-wrap">
-        <div className="row" role="group" aria-label={`Policy for ${label}`}>
+    <tr className="mcp-tool">
+      <td>
+        <McpToolName tool={tool} />
+        {rule.changed && <span className="chip">Definition changed</span>}
+        {suggested && (
+          <span className="small muted mcp-text mcp-suggestion" id={`${id}-hint`}>
+            The server says this tool only reads. Mark it read-only if you agree.
+          </span>
+        )}
+        <McpActionError error={change.error} onDismiss={change.dismiss} />
+      </td>
+      <td>
+        <div className="seg mcp-seg" role="group" aria-label={`Policy for ${label}`}>
           {(Object.keys(POLICIES) as McpPolicy[]).map((policy) => (
-            <button key={policy} type="button" className="btn-sm mcp-policy" aria-pressed={rule.policy === policy}
+            <button key={policy} type="button" aria-pressed={rule.policy === policy}
               aria-label={`${POLICIES[policy]} ${label}`} disabled={disabled}
               onClick={() => {
                 if (policy !== rule.policy || rule.changed) save(policy, rule.readOnly);
@@ -51,21 +76,13 @@ function McpToolItem({ server, tool, refresh }: {
             </button>
           ))}
         </div>
-        <label className="row small">
-          <input type="checkbox" checked={rule.readOnly} disabled={disabled} aria-label={`Read-only: ${label}`}
-            aria-describedby={suggested ? `${id}-hint` : undefined}
-            onChange={(event) => save(rule.policy, event.target.checked)} />
-          Read-only
-        </label>
-        {rule.changed && <span className="chip">Definition changed</span>}
-      </div>
-      {suggested && (
-        <span className="small muted" id={`${id}-hint`}>
-          The server says this tool only reads. Mark it read-only if you agree.
-        </span>
-      )}
-      <McpActionError error={change.error} onDismiss={change.dismiss} />
-    </li>
+      </td>
+      <td className="mcp-read-only">
+        <input type="checkbox" checked={rule.readOnly} disabled={disabled} aria-label={`Read-only: ${label}`}
+          aria-describedby={suggested ? `${id}-hint` : undefined}
+          onChange={(event) => save(rule.policy, event.target.checked)} />
+      </td>
+    </tr>
   );
 }
 
@@ -77,10 +94,24 @@ export default function McpToolList({ server, refresh }: {
   if (tools === null) return <p className="small muted">No tool list yet. Test the server to list its tools.</p>;
   if (tools.length === 0) return <p className="small muted">The server listed no tools.</p>;
   return (
-    <ul className="mcp-list" aria-label={`Tools of ${server.name}`}>
-      {tools.map((tool) => (
-        <McpToolItem key={tool.name} server={server} tool={tool} refresh={refresh} />
-      ))}
-    </ul>
+    <div className="mcp-tools-frame">
+      <table className="mcp-tools" aria-label={`Tools of ${server.name}`}>
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col" className="mcp-approval-column">Approval</th>
+            <th scope="col" className="mcp-read-only-column" title={READ_ONLY_HINT}>
+              Read-only turns
+              <span className="visually-hidden">. {READ_ONLY_HINT}</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {tools.map((tool) => (
+            <McpToolItem key={tool.name} server={server} tool={tool} refresh={refresh} />
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

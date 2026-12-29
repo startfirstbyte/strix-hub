@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { hub, type McpServer, type McpValidServer } from "../../../lib/api";
+import { Icon } from "../../../lib/icons";
 import McpActionError from "./McpActionError";
+import McpProcessLines from "./McpProcessLines";
 import McpSavedSettings from "./McpSavedSettings";
+import McpServerDetails from "./McpServerDetails";
 import McpServerForm from "./McpServerForm";
-import McpToolList from "./McpToolList";
-import { commandLine, listedTools, processLines, serverName, serverStateText, type TestProject } from "./mcpServerModel";
+import McpServerSummary from "./McpServerSummary";
+import { listedTools, processLines, serverName, toolCountText, type TestProject } from "./mcpServerModel";
 import { useMcpAction } from "./useMcpAction";
 
 /** `count` is false when the list could not be read again after the test. */
@@ -26,15 +29,40 @@ function RemoveQuestion({ name, pending, onCancel, onRemove }: {
         Remove {name}? This stops the server and deletes its saved secrets.
       </p>
       <div className="row">
-        <button ref={cancel} type="button" className="btn" disabled={pending} onClick={onCancel}>
+        <button ref={cancel} type="button" className="btn-sm" disabled={pending} onClick={onCancel}>
           Cancel
         </button>
-        <button type="button" className="btn mcp-danger" disabled={pending} aria-label={`Remove server ${name}`}
+        <button type="button" className="btn-sm is-danger" disabled={pending} aria-label={`Remove server ${name}`}
           onClick={onRemove}>
           Remove server
         </button>
       </div>
     </div>
+  );
+}
+
+/** Test and the enable switch of a usable server. `testHint` names the text that says why Test is off. */
+function TestAndEnable({ name, enabled, pending, hasProject, testHint, offHint, onTest, onSetEnabled }: {
+  name: string;
+  enabled: boolean;
+  pending: boolean;
+  hasProject: boolean;
+  testHint: string | undefined;
+  offHint: string | undefined;
+  onTest: () => void;
+  onSetEnabled: (enabled: boolean) => void;
+}) {
+  return (
+    <>
+      <button type="button" className="btn-sm" aria-label={`Test ${name}`} aria-describedby={testHint}
+        title={offHint} disabled={pending || !enabled || !hasProject} onClick={onTest}>
+        Test
+      </button>
+      <button type="button" className="switch" role="switch" aria-checked={enabled} aria-label={`Enabled: ${name}`}
+        disabled={pending} onClick={() => onSetEnabled(!enabled)}>
+        <i />
+      </button>
+    </>
   );
 }
 
@@ -53,6 +81,9 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [tested, setTested] = useState<Tested>(null);
+  const [open, setOpen] = useState(false);
+  // Edit and Remove sit behind "⋯", which stays open while their form or question does.
+  const [more, setMore] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const name = serverName(server);
@@ -79,6 +110,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
         throw reason;
       }
       setTested({ project: project.name, count: await refresh() });
+      setOpen(true);
     });
   }
 
@@ -104,64 +136,61 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
   }
 
   const testHint = !usable?.enabled ? `${id}-off` : project ? undefined : projectHintId;
+  const offHint = usable && !usable.enabled ? "Enable the server to test it." : undefined;
   const count = usable ? (listedTools(usable)?.length ?? 0) : 0;
+  const removeAction = (
+    <button ref={removeButton} type="button" className="btn-sm" aria-label={`Remove ${name}`}
+      aria-expanded={removing} disabled={action.pending} onClick={() => setRemoving(true)}>
+      Remove
+    </button>
+  );
 
   return (
-    <li className="mcp-server" aria-labelledby={`${id}-name`}>
-      <div className="mcp-summary">
-        <h3 id={`${id}-name`} className="mcp-text">{name}</h3>
-        {server.trust !== "invalid" && (
-          <code className="mcp-part muted">{commandLine(server.command, server.args)}</code>
-        )}
-        <span className="small">{serverStateText(server)}</span>
-        {processLines(server).map((line) => (
-          <span className="small muted mcp-text" key={line.folder}>
-            {line.text}
-            {line.error && <span className="err">: {line.error}</span>}
-          </span>
-        ))}
-        {server.trust === "credential_store_unavailable" && (
-          <span className="small muted">Unlock the system credential store to use or change this server.</span>
-        )}
-      </div>
-
-      {/* Before Confirm, so the settings are read first. */}
-      {server.trust === "needs_confirmation" && <McpSavedSettings server={server} />}
-
-      <div className="row mcp-wrap">
-        {usable && (
-          <>
-            <span className="row small">
-              <button type="button" className="switch" role="switch" aria-checked={usable.enabled}
-                aria-label={`Enabled: ${name}`} disabled={action.pending}
-                onClick={() => void setEnabled(!usable.enabled)}>
-                <i />
-              </button>
-              <span aria-hidden="true">Enabled</span>
-            </span>
-            <button type="button" className="btn" aria-label={`Test ${name}`} aria-describedby={testHint}
-              disabled={action.pending || !usable.enabled || !project} onClick={() => void test()}>
-              Test
+    <li className="mcp-server mcp-row" aria-labelledby={`${id}-name`}>
+      <div className="mcp-head">
+        <McpServerSummary server={server} nameId={`${id}-name`} detailsId={`${id}-details`} open={open}
+          onToggle={() => setOpen((shown) => !shown)} />
+        <div className="row mcp-controls">
+          {usable && (
+            <TestAndEnable name={name} enabled={usable.enabled} pending={action.pending} hasProject={project !== null}
+              testHint={testHint} offHint={offHint} onTest={() => void test()}
+              onSetEnabled={(enabled) => void setEnabled(enabled)} />
+          )}
+          {/* An invalid server can only be removed, so that needs no menu. */}
+          {server.trust === "invalid" ? removeAction : (
+            <button type="button" className="btn-sm" aria-label={`More actions for ${name}`} title="Edit · Remove"
+              aria-expanded={more} disabled={editing || removing} onClick={() => setMore((shown) => !shown)}>
+              {Icon.more(16)}
             </button>
-            <button ref={editButton} type="button" className="btn" aria-label={`Edit ${name}`}
+          )}
+        </div>
+      </div>
+      {offHint && <span className="visually-hidden" id={`${id}-off`}>{offHint}</span>}
+
+      {more && (
+        <div className="row mcp-wrap mcp-actions">
+          {usable && (
+            <button ref={editButton} type="button" className="btn-sm" aria-label={`Edit ${name}`}
               aria-expanded={editing} disabled={action.pending} onClick={() => setEditing(true)}>
               Edit
             </button>
-          </>
-        )}
-        {server.trust === "needs_confirmation" && (
-          <button type="button" className="pri" aria-label={`Confirm ${name}`} disabled={action.pending}
-            onClick={() => confirm(server)}>
+          )}
+          {removeAction}
+        </div>
+      )}
+
+      {server.trust === "credential_store_unavailable" && (
+        <span className="small muted">Unlock the system credential store to use or change this server.</span>
+      )}
+      {server.trust === "needs_confirmation" && (
+        <>
+          {/* Before Confirm, so the settings are read first. */}
+          <McpSavedSettings server={server} />
+          <button type="button" className="pri-sm mcp-approve" aria-label={`Confirm ${name}`}
+            disabled={action.pending} onClick={() => confirm(server)}>
             Confirm
           </button>
-        )}
-        <button ref={removeButton} type="button" className="btn" aria-label={`Remove ${name}`}
-          aria-expanded={removing} disabled={action.pending} onClick={() => setRemoving(true)}>
-          Remove
-        </button>
-      </div>
-      {usable && !usable.enabled && (
-        <span className="small muted" id={`${id}-off`}>Enable the server to test it.</span>
+        </>
       )}
 
       {removing && (
@@ -176,7 +205,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
         {action.pending && "Working…"}
         {!action.pending && tested && usable?.enabled && (
           tested.count
-            ? `Test connected in ${tested.project}: ${count} ${count === 1 ? "tool" : "tools"} listed.`
+            ? `Test connected in ${tested.project}: ${toolCountText(count)} listed.`
             : `Test connected in ${tested.project}. The tool list could not be read again.`
         )}
       </div>
@@ -189,9 +218,9 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
             await write(() => hub.updateMcpServer(usable.id, draft));
           }} />
       )}
-      {(server.trust === "trusted" || server.trust === "credential_store_unavailable") && (
-        <McpToolList server={server} refresh={refresh} />
-      )}
+      {server.trust === "invalid"
+        ? <McpProcessLines lines={processLines(server)} />
+        : <McpServerDetails server={server} id={`${id}-details`} open={open} refresh={refresh} />}
     </li>
   );
 }

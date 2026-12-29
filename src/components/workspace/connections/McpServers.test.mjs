@@ -71,6 +71,13 @@ const fire = (element, type) =>
 const click = (element) => fire(element, "click");
 const submit = () => fire(root().querySelector("form"), "submit");
 
+/** The button that opens a server row, found by the server's name. */
+const toggle = (name) => control(name);
+const openRow = (name) => click(toggle(name));
+const moreActions = (name) => click(control(`More actions for ${name}`));
+const details = (name) => document.getElementById(toggle(name).getAttribute("aria-controls"));
+const hidden = (element) => Boolean(element.closest("[hidden]"));
+
 function type(element, value) {
   if (element.tagName === "INPUT") element.type = element.getAttribute("type") || "text";
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, value);
@@ -100,8 +107,9 @@ const withTools = (over = {}) =>
   row({ tools: [explore], tool_fingerprints: { codegraph_explore: "f1" }, ...over });
 
 /** Mount the section over `state.servers`; a test changes that list as the Hub would. */
-async function mount(t, { servers = [], rooms = [projectRoom("a", 7, "strix")] } = {}) {
-  const state = { servers, rooms, reads: 0 };
+async function mount(t, { servers = [], proposals = [], rooms = [projectRoom("a", 7, "strix")] } = {}) {
+  const state = { servers, proposals, rooms, reads: 0 };
+  t.mock.method(hub, "mcpServerProposals", async () => structuredClone(state.proposals));
   t.mock.method(hub, "mcpServers", async () => {
     state.reads += 1;
     return structuredClone(state.servers);
@@ -132,6 +140,7 @@ test("a pending or failed read is not shown as an empty list", async (t) => {
   let release;
   const reads = t.mock.method(hub, "mcpServers", () => new Promise((_, reject) => { release = reject; }));
   t.mock.method(hub, "rooms", async () => []);
+  t.mock.method(hub, "mcpServerProposals", async () => []);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const mounted = createRoot(root());
   t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
@@ -187,6 +196,7 @@ test("add codegraph, review the command, enable it, and see it connected with it
   assert.equal(control("Test codegraph").disabled, true);
   assert.match(text(), /Enable the server to test it/);
   assert.equal(control("Enabled: codegraph").getAttribute("aria-checked"), "false");
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "false");
 
   await click(control("Enabled: codegraph"));
 
@@ -194,6 +204,8 @@ test("add codegraph, review the command, enable it, and see it connected with it
   assert.deepEqual(tested.mock.calls[0].arguments, [1, 7], "enabling runs Test in the project");
   assert.equal(control("Enabled: codegraph").getAttribute("aria-checked"), "true");
   assert.match(statuses(), /Test connected in strix: 1 tool listed\./);
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "true", "a successful test opens the row");
+  assert.equal(hidden(details("codegraph")), false);
   assert.match(text(), /codegraph_explore/);
   assert.equal(root().querySelector(".mcp-description b"), null, "server text stays plain text");
   assert.match(root().querySelector(".mcp-description").textContent, /<b>source<\/b>/);
@@ -215,8 +227,11 @@ test("a command that cannot start shows the error on the row, and the user can e
   await click(control("Test codegraph"));
   assert.match(alerts(), /Could not test: MCP server failed to start/);
   assert.doesNotMatch(statuses(), /Connected/);
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "false", "a failed test opens nothing");
 
+  await moreActions("codegraph");
   await click(control("Edit codegraph"));
+  assert.equal(control("More actions for codegraph").disabled, true, "Edit cannot be hidden while its form is open");
   assert.match(text(), /resets tool permissions/);
   await type(field("Command"), "codegraph");
   await submit();
@@ -235,6 +250,9 @@ test("a failed live process shows its last error and folder", async (t) => {
     servers: [row({ status: [{ folder: "/work/strix", state: "failed", last_error: "MCP server exited" }] })],
   });
   assert.match(text(), /Failed in \/work\/strix: MCP server exited/);
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "false");
+  const line = all("span").find((item) => item.textContent.startsWith("Failed in /work/strix"));
+  assert.equal(hidden(line), false, "a collapsed row keeps the failure on screen");
 });
 
 test("a failed save keeps the form and its input, and a second submit is ignored while saving", async (t) => {
@@ -278,6 +296,7 @@ test("editing shows a saved secret as Saved without its value and keeps or repla
   await mount(t, { servers: [row({ env_names: ["API_KEY", "TOKEN"], enabled: false })] });
   const updated = t.mock.method(hub, "updateMcpServer", async () => ({}));
 
+  await moreActions("codegraph");
   await click(control("Edit codegraph"));
   const key = control("Value of API_KEY");
   assert.equal(key.getAttribute("type"), "password");
@@ -299,6 +318,7 @@ test("changing a tool from Ask to Allow sends the revision and fingerprint and s
   const allow = () => control("Allow codegraph_explore on codegraph");
   const ask = () => control("Ask codegraph_explore on codegraph");
   const readOnly = () => control("Read-only: codegraph_explore on codegraph");
+  await openRow("codegraph");
   assert.equal(ask().getAttribute("aria-pressed"), "true");
   assert.equal(readOnly().checked, false, "the server's hint is never preselected");
   assert.match(text(), /says this tool only reads/);
@@ -326,6 +346,7 @@ test("a refused tool choice shows the error and reads the list again", async (t)
   const state = await mount(t, { servers: [withTools()] });
   t.mock.method(hub, "setMcpToolPolicy", async () => { throw "MCP server changed. Reload and try again."; });
   const reads = state.reads;
+  await openRow("codegraph");
 
   await click(control("Block codegraph_explore on codegraph"));
 
@@ -345,11 +366,12 @@ test("a changed definition shows Ask with a note, and Block stays", async (t) =>
     },
   });
   await mount(t, { servers: [changed] });
+  await openRow("codegraph");
 
   assert.equal(control("Ask codegraph_explore on codegraph").getAttribute("aria-pressed"), "true");
   assert.equal(control("Read-only: codegraph_explore on codegraph").checked, false);
   assert.equal(control("Block delete on codegraph").getAttribute("aria-pressed"), "true");
-  assert.equal(all(".chip").length, 1);
+  assert.equal(all("table .chip").length, 1);
   assert.match(text(), /Definition changed/);
 });
 
@@ -360,6 +382,7 @@ test("remove asks first with focus on Cancel, then removes the server and its se
     return {};
   });
 
+  await moreActions("codegraph");
   await click(control("Remove codegraph"));
   assert.match(text(), /stops the server and deletes its saved secrets/);
   assert.equal(focused, control("Cancel"));
@@ -408,7 +431,11 @@ test("a locked credential store leaves only Remove and read-only tool rules", as
   await mount(t, { servers: [withTools({ trust: "credential_store_unavailable" })] });
   assert.match(text(), /Credential store unavailable/);
   assert.equal(control("Test codegraph"), undefined);
+  await openRow("codegraph");
   assert.equal(control("Allow codegraph_explore on codegraph").disabled, true);
+  await moreActions("codegraph");
+  assert.ok(control("Remove codegraph"));
+  assert.equal(control("Edit codegraph"), undefined);
 });
 
 test("Test uses the last viewed room's project, and the user can pick another", async (t) => {
@@ -419,7 +446,7 @@ test("Test uses the last viewed room's project, and the user can pick another", 
   await click(control("Test codegraph"));
   assert.deepEqual(tested.mock.calls[0].arguments, [1, 8]);
 
-  const select = field("Test in project");
+  const select = field("Test in");
   // linkedom clears the other options itself, also when `selected` is set to false.
   select.querySelector("option[value='7']").selected = true;
   await fire(select, "change");
@@ -459,6 +486,8 @@ test("results stay with their server and a running test cannot be started twice"
 
 test("every control is a native control with an accessible name", async (t) => {
   await mount(t, { servers: [withTools({ env_names: ["API_KEY"] })] });
+  await openRow("codegraph");
+  await moreActions("codegraph");
   await click(control("Edit codegraph"));
   await click(control("Remove codegraph"));
 
@@ -468,6 +497,70 @@ test("every control is a native control with an accessible name", async (t) => {
     assert.ok(!(Number(item.getAttribute("tabindex")) < 0), item.outerHTML);
   }
   assert.equal(all("[tabindex], [role=button], div[onclick]").length, 0);
+});
+
+test("rows start collapsed, and each opens its own command and tools", async (t) => {
+  await mount(t, { servers: [withTools(), row({ id: 2, name: "blender" })] });
+
+  for (const name of ["codegraph", "blender"]) {
+    assert.equal(toggle(name).getAttribute("aria-expanded"), "false");
+    assert.equal(hidden(details(name)), true);
+    assert.equal(control(`Edit ${name}`), undefined);
+    assert.equal(control(`Remove ${name}`), undefined);
+  }
+
+  await openRow("codegraph");
+
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "true");
+  assert.equal(hidden(details("codegraph")), false);
+  assert.equal(details("codegraph").querySelector("code").getAttribute("title"), "codegraph serve --mcp");
+  assert.equal(hidden(details("blender")), true);
+
+  await openRow("codegraph");
+  assert.equal(hidden(details("codegraph")), true);
+});
+
+test("a tool description opens from the tool's name", async (t) => {
+  await mount(t, { servers: [withTools()] });
+  await openRow("codegraph");
+  const name = control("codegraph_explore");
+  assert.equal(name.getAttribute("aria-expanded"), "false");
+
+  await click(name);
+
+  assert.equal(name.getAttribute("aria-expanded"), "true");
+  assert.match(document.getElementById(name.getAttribute("aria-controls")).className, /is-open/);
+});
+
+test("a server that needs confirmation shows its settings without opening anything", async (t) => {
+  await mount(t, { servers: [row({ trust: "needs_confirmation" })] });
+
+  assert.equal(toggle("codegraph").getAttribute("aria-expanded"), "false");
+  assert.equal(hidden(root().querySelector(".mcp-review")), false);
+  assert.equal(hidden(control("Confirm codegraph")), false);
+});
+
+test("a collapsed row counts its tools, read-only marks and changed definitions", async (t) => {
+  await mount(t, {
+    servers: [
+      withTools({
+        tools: [explore, { name: "status" }, { name: "delete" }],
+        tool_fingerprints: { codegraph_explore: "f1", status: "s1", delete: "d2" },
+        policies: {
+          codegraph_explore: { policy: "allow", read_only: true, fingerprint: "f1" },
+          status: { policy: "allow", read_only: true, fingerprint: "s1" },
+          delete: { policy: "allow", read_only: false, fingerprint: "d1" },
+        },
+      }),
+      row({ id: 2, name: "blender" }),
+    ],
+  });
+
+  const [first, second] = all("li.mcp-server");
+  assert.equal(first.querySelector(".mcp-totals").textContent, "3 tools · 2 read-only");
+  assert.equal(first.querySelector(".mcp-head .chip").textContent, "1 tool changed");
+  assert.equal(second.querySelector(".mcp-totals").textContent, "No tool list yet");
+  assert.equal(second.querySelector(".chip"), null);
 });
 
 async function previewJson(value) {
@@ -534,4 +627,157 @@ test("retry after partial failure never resubmits the successful server", async 
   assert.doesNotMatch(alerts(), /secret/);
   await click(control("Import selected"));
   assert.deepEqual(names, ["a", "b", "b"]);
+});
+
+const suggestion = (over = {}) => ({
+  id: 3, name: "playwright", command: "npx", args: ["-y", "@playwright/mcp@latest", "--title", "two words"],
+  env_names: ["API_TOKEN", "constructor"], shared: false, reason: "To check the UI in a real browser.",
+  proposed_by: "Claude", created_at: 1, ...over,
+});
+const review = () => control("Review playwright");
+const approve = () => control("Add server playwright");
+const value = (name) => control(`Value of ${name} for playwright`);
+const card = () => root().querySelector("li.mcp-proposal");
+
+async function fillValues() {
+  await type(value("API_TOKEN"), "private-token");
+  await type(value("constructor"), "second");
+}
+
+test("a suggestion shows who sent it and exactly what Add server would run, with no servers too", async (t) => {
+  await mount(t, { proposals: [suggestion()] });
+
+  assert.match(card().textContent, /Claude suggests/);
+  assert.equal(card().querySelector(".mcp-proposal-command").textContent,
+    'npx -y @playwright/mcp@latest --title "two words"');
+  assert.equal(review().getAttribute("aria-expanded"), "false");
+  const body = document.getElementById(review().getAttribute("aria-controls"));
+  assert.equal(hidden(body), true);
+  assert.match(text(), /No MCP servers yet/);
+
+  await click(review());
+
+  assert.equal(review().getAttribute("aria-expanded"), "true");
+  assert.equal(hidden(body), false);
+  assert.match(body.querySelector("blockquote").textContent, /To check the UI in a real browser\./);
+  assert.equal(body.querySelector("dd code").textContent, "npx");
+  assert.deepEqual(Array.from(body.querySelectorAll("ol[aria-label=Arguments] li")).map((item) => item.textContent),
+    ["-y", "@playwright/mcp@latest", "--title", "two words"]);
+  assert.match(body.textContent, /one per project/);
+  assert.match(body.textContent, /runs with your access, outside the provider sandbox/);
+  assert.match(body.textContent, /Added off\. Every tool starts at Ask\./);
+  assert.equal(value("API_TOKEN").getAttribute("type"), "password");
+  assert.equal(value("API_TOKEN").getAttribute("placeholder"), "You type the value");
+  assert.equal(approve().disabled, true);
+  await type(value("API_TOKEN"), "private-token");
+  assert.equal(approve().disabled, true, "every variable needs a value");
+});
+
+test("adding a suggestion sends the shown draft and the typed values, then dismisses it", async (t) => {
+  const state = await mount(t, { proposals: [suggestion({ shared: true })] });
+  const calls = [];
+  let finish;
+  const created = t.mock.method(hub, "createMcpServer", () => new Promise((resolve) => {
+    calls.push("create");
+    finish = resolve;
+  }));
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    calls.push("dismiss");
+    state.proposals = [];
+    return {};
+  });
+  await click(review());
+  assert.match(card().textContent, /one shared copy/);
+  await fillValues();
+
+  await click(approve());
+  await submit();
+  assert.equal(approve().disabled, true);
+  assert.equal(control("Dismiss playwright").disabled, true);
+  state.servers = [row({ name: "playwright", enabled: false })];
+  await act(async () => finish({}));
+
+  assert.equal(created.mock.callCount(), 1);
+  assert.deepEqual(created.mock.calls[0].arguments[0], {
+    name: "playwright", command: "npx", args: ["-y", "@playwright/mcp@latest", "--title", "two words"],
+    shared: true, env: { API_TOKEN: "private-token", constructor: "second" },
+  });
+  assert.deepEqual(calls, ["create", "dismiss"]);
+  assert.deepEqual(dismissed.mock.calls[0].arguments, [3]);
+  assert.equal(card(), null);
+  assert.equal(control("Enabled: playwright").getAttribute("aria-checked"), "false");
+  assert.equal(focused, control("Add server"));
+});
+
+test("a failed add shows the error, keeps the typed values and dismisses nothing", async (t) => {
+  await mount(t, { proposals: [suggestion()] });
+  t.mock.method(hub, "createMcpServer", async () => { throw "MCP credential store unavailable"; });
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => ({}));
+  await click(review());
+  await fillValues();
+
+  await submit();
+
+  assert.match(alerts(), /Could not add the server: MCP credential store unavailable/);
+  assert.equal(value("API_TOKEN").value, "private-token");
+  assert.equal(value("constructor").value, "second");
+  assert.equal(approve().disabled, false);
+  assert.equal(dismissed.mock.callCount(), 0);
+});
+
+test("an added server whose suggestion stays cannot be added a second time", async (t) => {
+  const state = await mount(t, { proposals: [suggestion({ env_names: [] })] });
+  const created = t.mock.method(hub, "createMcpServer", async () => ({}));
+  let fail = true;
+  t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    if (fail) throw "Hub offline";
+    state.proposals = [];
+    return {};
+  });
+  await click(review());
+
+  await submit();
+
+  assert.match(alerts(), /The server was added, but this suggestion could not be dismissed: Hub offline/);
+  assert.match(statuses(), /playwright was added/);
+  assert.equal(approve().disabled, true);
+  await submit();
+  assert.equal(created.mock.callCount(), 1);
+
+  fail = false;
+  await click(control("Dismiss playwright"));
+  assert.equal(card(), null);
+});
+
+test("Dismiss removes a suggestion without adding a server", async (t) => {
+  const state = await mount(t, { proposals: [suggestion()] });
+  const created = t.mock.method(hub, "createMcpServer", async () => ({}));
+  const dismissed = t.mock.method(hub, "dismissMcpServerProposal", async () => {
+    state.proposals = [];
+    return {};
+  });
+
+  await click(control("Dismiss playwright"));
+
+  assert.deepEqual(dismissed.mock.calls[0].arguments, [3]);
+  assert.equal(created.mock.callCount(), 0);
+  assert.equal(card(), null);
+  assert.equal(focused, control("Add server"));
+});
+
+test("a failed read of suggestions is named and can be retried", async (t) => {
+  t.mock.method(hub, "mcpServers", async () => []);
+  t.mock.method(hub, "rooms", async () => []);
+  const reads = t.mock.method(hub, "mcpServerProposals", async () => { throw "Hub offline"; });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = createRoot(root());
+  t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
+  await act(async () => mounted.render(createElement(QueryClientProvider, { client }, createElement(McpServers))));
+  assert.match(alerts(), /Could not load MCP server suggestions: Hub offline/);
+
+  reads.mock.mockImplementation(async () => [suggestion()]);
+  await click(control("Retry loading suggestions"));
+
+  assert.doesNotMatch(alerts(), /Hub offline/);
+  assert.match(card().textContent, /Claude suggests/);
 });

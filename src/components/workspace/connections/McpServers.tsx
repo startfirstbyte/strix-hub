@@ -3,12 +3,34 @@ import { hub } from "../../../lib/api";
 import { loadLastRoom } from "../../../lib/viewMemory";
 import { useHubQuery } from "../../../stores/hubQueries";
 import McpImportForm from "./McpImportForm";
+import McpProposals from "./McpProposals";
 import McpServerForm from "./McpServerForm";
 import McpServerRow from "./McpServerRow";
-import { selectedProject, testProjects } from "./mcpServerModel";
+import { selectedProject, testProjects, type TestProject } from "./mcpServerModel";
 
 /** Live status changes when agents use a server, and each read asks the credential store for a key. */
 const POLL_MS = 10_000;
+
+/** Picks the project Test runs in. The tooltip says which folder that is. */
+function TestProjectSelect({ projects, project, onChoose }: {
+  projects: TestProject[];
+  project: TestProject;
+  onChoose: (id: number) => void;
+}) {
+  return (
+    <label className="row small muted">
+      Test in
+      <select className="field field-sm" value={project.id} title={project.folder}
+        onChange={(event) => onChoose(Number(event.target.value))}>
+        {projects.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 /** Local MCP servers: connect them, see whether they work, and choose what agents may do with them. */
 export default function McpServers() {
@@ -25,6 +47,7 @@ export default function McpServers() {
   const projects = testProjects(rooms.data ?? []);
   const project = selectedProject(projects, rooms.data ?? [], chosen, lastRoom);
   const hintId = `${id}-project-hint`;
+  const hasServers = Boolean(servers.data?.length);
 
   function closeForm() {
     setAdding(false);
@@ -33,11 +56,36 @@ export default function McpServers() {
 
   return (
     <section className="mcp" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>MCP servers</h2>
-      <p className="small muted">
-        MCP servers are local programs that give agents extra tools, such as code search or control of an app. Agents
-        reach them through the strix server, with your Allow, Ask or Block choice for each tool.
-      </p>
+      <div className="conn-head">
+        <h2 id={`${id}-title`}>MCP servers</h2>
+        <div className="conn-head-actions">
+          {hasServers && project && (
+            <TestProjectSelect projects={projects} project={project} onChoose={setChosen} />
+          )}
+          {servers.data && (
+            <>
+              <button type="button" className="btn-sm" ref={importButton} aria-expanded={importing}
+                onClick={() => setImporting(true)}>Import JSON</button>
+              <button ref={addButton} type="button" className="pri-sm" aria-expanded={adding}
+                onClick={() => setAdding(true)}>
+                Add server
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      {adding && (
+        <McpServerForm onClose={closeForm}
+          onSave={async (draft) => {
+            try {
+              await hub.createMcpServer(draft);
+            } finally {
+              await servers.reload();
+            }
+          }} />
+      )}
+      {importing && servers.data && <McpImportForm servers={servers.data} refresh={servers.reload}
+        close={() => { setImporting(false); importButton.current?.focus(); }} />}
 
       {servers.error && (
         <div className="row mcp-wrap" role="alert">
@@ -48,66 +96,34 @@ export default function McpServers() {
         </div>
       )}
       {!servers.data && !servers.error && <p className="small muted" role="status">Loading MCP servers…</p>}
-      {servers.data?.length === 0 && <p className="small">No MCP servers yet.</p>}
-
-      {servers.data && servers.data.length > 0 && (
+      <McpProposals pollMs={POLL_MS} refreshServers={servers.reload} onClosed={() => addButton.current?.focus()} />
+      {servers.data?.length === 0 && (
         <>
-          <div className="row mcp-wrap small">
-            {project && (
-              <>
-                <label className="row">
-                  Test in project
-                  <select className="field field-sm" value={project.id}
-                    onChange={(event) => setChosen(Number(event.target.value))}>
-                    {projects.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="muted mcp-text">{project.folder}</span>
-              </>
-            )}
-            {rooms.error && <span className="err mcp-text" role="alert">Could not load projects: {rooms.error}</span>}
-            {!project && (
-              <span className="muted" id={hintId}>
-                {rooms.data
-                  ? "Test needs a project. Open a room in a project folder first."
-                  : "Test waits for the project list."}
-              </span>
-            )}
-          </div>
-          <ul className="mcp-list">
-            {servers.data.map((server) => (
-              <McpServerRow key={server.id} server={server} project={project} projectHintId={hintId}
-                refresh={servers.reload} onRemoved={() => addButton.current?.focus()} />
-            ))}
-          </ul>
+          <p className="small muted">
+            MCP servers are local programs that give agents extra tools, such as code search or control of an app.
+            Agents reach them through the strix server, with your Allow, Ask or Block choice for each tool.
+          </p>
+          <p className="small">No MCP servers yet.</p>
         </>
       )}
 
-      {servers.data && (
-        <div className="row mcp-wrap">
-          <button ref={addButton} type="button" className="btn mcp-add" aria-expanded={adding}
-            onClick={() => setAdding(true)}>
-            Add server
-          </button>
-          <button type="button" className="btn" ref={importButton} aria-expanded={importing}
-            onClick={() => setImporting(true)}>Import JSON</button>
-        </div>
+      {hasServers && rooms.error && (
+        <span className="small err mcp-text" role="alert">Could not load projects: {rooms.error}</span>
       )}
-      {importing && servers.data && <McpImportForm servers={servers.data} refresh={servers.reload}
-        close={() => { setImporting(false); importButton.current?.focus(); }} />}
-      {adding && (
-        <McpServerForm onClose={closeForm}
-          onSave={async (draft) => {
-            try {
-              await hub.createMcpServer(draft);
-            } finally {
-              await servers.reload();
-            }
-          }} />
+      {hasServers && !project && (
+        <span className="small muted" id={hintId}>
+          {rooms.data
+            ? "Test needs a project. Open a room in a project folder first."
+            : "Test waits for the project list."}
+        </span>
+      )}
+      {servers.data && hasServers && (
+        <ul className="conn-box">
+          {servers.data.map((server) => (
+            <McpServerRow key={server.id} server={server} project={project} projectHintId={hintId}
+              refresh={servers.reload} onRemoved={() => addButton.current?.focus()} />
+          ))}
+        </ul>
       )}
     </section>
   );

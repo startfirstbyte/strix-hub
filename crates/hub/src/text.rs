@@ -21,6 +21,20 @@ pub(crate) fn estimate_tokens(s: &str) -> usize {
     ascii.div_ceil(ASCII_CHARS_PER_TOKEN) + non_ascii
 }
 
+/// Whether a character would be invisible or would change how text the user approves reads: a
+/// control character other than tab, line feed and carriage return, a zero-width character, a byte
+/// order mark, or a bidirectional control. An approval card must show exactly what runs.
+pub(crate) fn is_hidden_character(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{061C}'
+            | '\u{FEFF}'
+    ) || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
 /// The longest prefix of `s` that fits in `max_tokens` under [`estimate_tokens`].
 pub(crate) fn take_tokens(s: &str, max_tokens: usize) -> &str {
     let mut remaining = max_tokens.saturating_mul(ASCII_CHARS_PER_TOKEN);

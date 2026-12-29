@@ -67,8 +67,8 @@ Check the command and arguments under **Strix will run**, then select **Save**. 
 
 ## 3. Enable and Test
 
-1. Select the project in **Test in project**. The list holds projects that have an open room.
-2. Turn **Enabled** on. Strix runs the test. Select **Test** to run it again.
+1. Select the project in **Test in**. The list holds projects that have an open room.
+2. Turn the switch on the `codegraph` row on. Strix runs the test and opens the row. Select **Test** to run it again.
 
 The result reads `Test connected in <project>: 1 tool listed.` The tool is `codegraph_explore`. Test lists tools and calls none.
 
@@ -76,18 +76,18 @@ A passing test does not show that the project has an index. Without one, the too
 
 ## 4. Set the Tool Rule
 
-On `codegraph_explore`, select **Allow** and check **Read-only**.
+On `codegraph_explore`, select **Allow** and tick **Read-only turns**.
 
 | Setting | Effect |
 | --- | --- |
 | **Allow** | The call runs without asking you. |
 | **Ask** | Every call shows a card. This is the rule until you choose one. |
 | **Block** | Agents cannot list or call the tool. |
-| **Read-only** | A turn that cannot write may use the tool. Without the mark, only turns that can write may use it. |
+| **Read-only turns** | A turn that cannot write may use the tool. Without the mark, only turns that can write may use it. |
 
 CodeGraph reports that this tool only reads, and Strix shows that as a suggestion. The mark is your decision.
 
-If CodeGraph is updated and the tool's definition changes, the tool shows **Definition changed**. It goes back to **Ask** without **Read-only**, unless it is blocked. Choose the rule again.
+If CodeGraph is updated and the tool's definition changes, the tool shows **Definition changed**. It goes back to **Ask** without **Read-only turns**, unless it is blocked. Choose the rule again.
 
 ## 5. Ask an Agent
 
@@ -116,7 +116,7 @@ The first three messages follow `Could not test:`.
 | `MCP initialization failed` | CodeGraph exited before it answered. With `CODEGRAPH_NO_DAEMON`, this happens when a daemon from another session holds the project. Run `codegraph daemon`, pick the project and press Enter to stop it, or remove the variable and set the tool rule again. |
 | `MCP startup timed out` or `MCP server exited` | The server did not start and list its tools within 60 seconds, or it stopped. Run `codegraph serve --mcp` in the project folder to see its own messages, then press Ctrl-C. |
 | `Test needs a project. Open a room in a project folder first.` | Open a room in the project folder. |
-| `Enable the server to test it.` | Turn **Enabled** on. |
+| `Enable the server to test it.` | Turn the server's switch on. |
 | `Needs confirmation` | The stored settings no longer match their signature. Read them, then select **Confirm**. |
 | `Credential store unavailable` | Unlock the system credential store. |
 
@@ -127,7 +127,7 @@ The first three messages follow `Could not test:`.
 | `No CodeGraph project is loaded for this session.` | CodeGraph found no `.codegraph/` for the room's folder. Run `codegraph init` there. |
 | `This MCP server or tool is not available.` | The name is wrong, the tool is blocked, or this turn may not use it. |
 | `The user blocked this MCP tool.` | The tool is set to **Block**. |
-| `This turn cannot write, and the user has not marked this MCP tool as read-only.` | Check **Read-only** if the agent may use it in such turns. |
+| `This turn cannot write, and the user has not marked this MCP tool as read-only.` | Tick **Read-only turns** if the agent may use it in such turns. |
 | `The user denied this permission.` | You selected **Deny**. |
 | `The approval expired. Request the action again if it is still needed.` | No answer within 5 minutes. |
 | `This call is already waiting for approval.` | Answer the card that is open. |

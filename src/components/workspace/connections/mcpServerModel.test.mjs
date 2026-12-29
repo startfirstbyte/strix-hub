@@ -8,8 +8,10 @@ import {
   processLines,
   selectedProject,
   serverStateText,
+  serverTone,
   testProjects,
   toolRule,
+  toolTotals,
 } from "./mcpServerModel.ts";
 
 const server = (over = {}) => ({
@@ -55,6 +57,25 @@ test("state text names the trust problem first, then Off, then the live status",
   assert.deepEqual(processLines(server({ status: [status("stopped"), status("failed", "/q", "gone")] })), [
     { folder: "/q", text: "Failed in /q", error: "gone" },
   ]);
+});
+
+test("the status dot follows the same priority as the state text", () => {
+  const status = (state) => ({ state, folder: "/p", last_error: null });
+  assert.equal(serverTone({ id: 1, name: null, trust: "invalid", status: [] }), "err");
+  assert.equal(serverTone(server({ trust: "needs_confirmation" })), "warn");
+  assert.equal(serverTone(server({ enabled: false, status: [status("connected")] })), "idle");
+  assert.equal(serverTone(server()), "idle");
+  assert.equal(serverTone(server({ status: [status("connected")] })), "ok");
+  assert.equal(serverTone(server({ status: [status("connected"), status("failed")] })), "err");
+});
+
+test("tool totals count each name once and follow the effective rules", () => {
+  assert.equal(toolTotals(server()), null);
+  assert.deepEqual(toolTotals(server({
+    tools: [{ name: "a" }, { name: "a" }, { name: "b" }],
+    tool_fingerprints: { a: "old", b: "new" },
+    policies: { a: saved("allow", true), b: saved("allow", true) },
+  })), { total: 2, readOnly: 1, changed: 1 });
 });
 
 test("the command line quotes parts whose boundaries would be hidden", () => {
