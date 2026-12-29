@@ -78,6 +78,7 @@ const CALLS = {
   setMcpServerEnabled: [[2, false], post("/mcp-servers/2/enabled", { enabled: false })],
   confirmMcpServer: [[2, "d"], post("/mcp-servers/2/confirm", { digest: "d" })],
   setMcpToolPolicy: [[2, { revision: 0, tool: "t", fingerprint: "f", policy: "allow", read_only: false }], post("/mcp-servers/2/policy", { revision: 0, tool: "t", fingerprint: "f", policy: "allow", read_only: false })],
+  mcpServerErrorOutput: [[2], post("/mcp-servers/2/error-output", {})],
   testMcpServer: [[2, 4], post("/mcp-servers/2/test", { project: 4 })],
   file: [[3], ["api_file", { path: "/files/3" }]],
   localFile: [["p"], ["read_local_file", { path: "p" }]],

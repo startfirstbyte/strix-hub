@@ -44,6 +44,12 @@ impl ProcessFailed {
     pub(crate) fn kind(&self) -> &str {
         self.0.split_once(": ").map_or(&self.0, |(kind, _)| kind)
     }
+
+    /// The stderr the process left, with saved environment values masked. For the desktop owner only.
+    pub(crate) fn output(&self) -> Option<&str> {
+        let (_, output) = self.0.split_once(": ")?;
+        Some(output.trim()).filter(|output| !output.is_empty())
+    }
 }
 
 impl std::fmt::Display for ProcessFailed {

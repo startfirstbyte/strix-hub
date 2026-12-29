@@ -108,7 +108,7 @@ A tool set to **Allow** shows no card.
 
 ### Errors in Connections
 
-The first three messages follow `Could not test:`.
+The first three messages follow `Could not test:`. If the server started, select **Error output** on the failed line to read what it wrote before it stopped.
 
 | What Strix shows | What to do |
 | --- | --- |

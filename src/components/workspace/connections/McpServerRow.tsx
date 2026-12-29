@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { hub, type McpServer, type McpValidServer } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
@@ -7,7 +8,7 @@ import McpSavedSettings from "./McpSavedSettings";
 import McpServerDetails from "./McpServerDetails";
 import McpServerForm from "./McpServerForm";
 import McpServerSummary from "./McpServerSummary";
-import { listedTools, processLines, serverName, toolCountText, type TestProject } from "./mcpServerModel";
+import { errorOutputKey, listedTools, serverName, toolCountText, type TestProject } from "./mcpServerModel";
 import { useMcpAction } from "./useMcpAction";
 
 /** `count` is false when the list could not be read again after the test. */
@@ -78,6 +79,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
 }) {
   const id = useId();
   const action = useMcpAction();
+  const client = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [tested, setTested] = useState<Tested>(null);
@@ -107,6 +109,8 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
         await hub.testMcpServer(server.id, project.id);
       } catch (reason) {
         await refresh();
+        // An output still open from an earlier failure must show this one.
+        void client.invalidateQueries({ queryKey: errorOutputKey(server.id) });
         throw reason;
       }
       setTested({ project: project.name, count: await refresh() });
@@ -219,7 +223,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
           }} />
       )}
       {server.trust === "invalid"
-        ? <McpProcessLines lines={processLines(server)} />
+        ? <McpProcessLines server={server} />
         : <McpServerDetails server={server} id={`${id}-details`} open={open} refresh={refresh} />}
     </li>
   );

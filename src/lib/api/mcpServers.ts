@@ -30,6 +30,12 @@ export interface McpProcessStatus {
   last_error: string | null;
 }
 
+/** What a failed process wrote to stderr; `null` when it wrote nothing. Text from the server. */
+export interface McpErrorOutput {
+  folder: string;
+  output: string | null;
+}
+
 export interface McpInvalidServer {
   id: number;
   /** `null` when the stored name itself cannot be read. */
@@ -109,4 +115,6 @@ export const mcpServersApi = {
   /** Start the server in the project's folder, list its tools and stop it. */
   testMcpServer: (id: number, project: number) =>
     call<{ id: number }>("POST", `/mcp-servers/${id}/test`, { project }),
+  /** A POST, because the desktop sends its owner key only with changes. */
+  mcpServerErrorOutput: (id: number) => call<McpErrorOutput[]>("POST", `/mcp-servers/${id}/error-output`, {}),
 };

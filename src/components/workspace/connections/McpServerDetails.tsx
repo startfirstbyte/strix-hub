@@ -1,7 +1,7 @@
 import type { McpValidServer } from "../../../lib/api";
 import McpProcessLines from "./McpProcessLines";
 import McpToolList from "./McpToolList";
-import { commandLine, processLines, withToolRules } from "./mcpServerModel";
+import { commandLine, withToolRules } from "./mcpServerModel";
 
 /**
  * What a server row hides until it is opened. A failed process is shown either way. The tool list stays
@@ -14,14 +14,13 @@ export default function McpServerDetails({ server, id, open, refresh }: {
   refresh: () => Promise<unknown>;
 }) {
   const command = commandLine(server.command, server.args);
-  const failed = server.status.filter((status) => status.state === "failed");
   const tools = withToolRules(server);
   return (
     <>
-      {!open && <McpProcessLines lines={processLines({ status: failed })} />}
+      {/* One element in both states, so opening the row keeps an open error output. */}
+      <McpProcessLines server={server} failedOnly={!open} />
       <div className="mcp-details" id={id} hidden={!open}>
         <code className="mcp-command cut muted" title={command}>{command}</code>
-        {open && <McpProcessLines lines={processLines(server)} />}
         {tools && <McpToolList server={tools} refresh={refresh} />}
       </div>
     </>
