@@ -205,3 +205,68 @@ test("a hidden image stage does not collapse fit zoom to zero", async (t) => {
   await act(async () => callbacks[0]());
   assert.equal(document.querySelector(".pv-zoom").textContent, "50%");
 });
+
+test("an image larger than the stage pans by dragging and zooms with Ctrl + wheel", async (t) => {
+  const callbacks = [];
+  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true,
+    writable: true,
+    value: class {
+      constructor(callback) { callbacks.push(callback); }
+      observe() {}
+      disconnect() {}
+    },
+  });
+  t.after(() => {
+    if (previousObserver) Object.defineProperty(globalThis, "ResizeObserver", previousObserver);
+    else delete globalThis.ResizeObserver;
+  });
+  t.mock.method(hub, "localFile", async () => ({ mime: "image/png", data_url: "data:image/png;base64,AA==" }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () => root.render(createElement(FileViewer, {
+    local: { name: "wide.png", path: "/wide.png" }, onClose() {},
+  })));
+  const stage = document.querySelector(".pv-stage");
+  const img = document.querySelector(".pv-stage img");
+  Object.defineProperty(stage, "clientWidth", { configurable: true, value: 400 });
+  Object.defineProperty(stage, "clientHeight", { configurable: true, value: 400 });
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 800 });
+  Object.defineProperty(img, "naturalHeight", { configurable: true, value: 800 });
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 400 });
+  stage.focus = () => {};
+  stage.scrollLeft = 0;
+  stage.scrollTop = 0;
+  await act(async () => img.dispatchEvent(new window.Event("load")));
+  await act(async () => callbacks[0]());
+  const pointer = async (type, x, y) => {
+    const event = new window.Event(type, { bubbles: true, cancelable: true });
+    Object.assign(event, { clientX: x, clientY: y, button: 0, pointerId: 1, pointerType: "mouse" });
+    await act(async () => stage.dispatchEvent(event));
+  };
+
+  // Fitted, there is nothing to move.
+  assert.equal(stage.classList.contains("is-pannable"), false);
+  await pointer("pointerdown", 200, 200);
+  assert.equal(stage.classList.contains("is-panning"), false);
+
+  const natural = [...document.querySelectorAll("button")].find((el) => el.textContent === "100%");
+  await act(async () => natural.click());
+  assert.equal(stage.classList.contains("is-pannable"), true);
+  await pointer("pointerdown", 200, 200);
+  assert.equal(stage.classList.contains("is-panning"), true);
+  await pointer("pointermove", 150, 170);
+  assert.equal(stage.scrollLeft, 50);
+  assert.equal(stage.scrollTop, 30);
+  await pointer("pointerup", 150, 170);
+  assert.equal(stage.classList.contains("is-panning"), false);
+  await pointer("pointermove", 0, 0);
+  assert.equal(stage.scrollLeft, 50);
+
+  const wheel = new window.Event("wheel", { bubbles: true, cancelable: true });
+  Object.assign(wheel, { ctrlKey: true, deltaY: -100, deltaMode: 0, clientX: 200, clientY: 200 });
+  await act(async () => stage.dispatchEvent(wheel));
+  assert.equal(wheel.defaultPrevented, true);
+  assert.equal(document.querySelector(".pv-zoom").textContent, "122%");
+});

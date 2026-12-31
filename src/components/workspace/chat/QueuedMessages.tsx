@@ -3,7 +3,8 @@ import type { Attachment, Message, QueuedRequest } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import UserMessage from "../UserMessage";
-import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
+import MessageAttachments, { attachmentsOf, splitAttachments } from "./MessageAttachments";
+import MessageImages from "./MessageImages";
 import { queuedStatus } from "./queueStatus";
 
 function SendNow({ request, onSendNow }: {
@@ -42,9 +43,10 @@ export default function QueuedMessages({ groups, messages, files, onOpenFile, on
         {[...groups].map(([id, requests]) => {
           const message = messages.get(id);
           const blocked = requests.some((request) => request.reason === "busy" && request.blocked_room);
+          const attached = splitAttachments(message ? attachmentsOf(message, files) : []);
           return (
             <UserMessage key={id} body={message?.body ?? (requests[0].preview || "Attachment")}
-              onOpenFile={onOpenPath} status={<>
+              onOpenFile={onOpenPath} images={<MessageImages images={attached.images} onOpen={onOpenFile} />} status={<>
                 {requests.map((request) => (
                   <span className="queued-message-status" key={request.member_id}>
                     {Icon.clock(13)}{queuedStatus(request)}
@@ -57,7 +59,7 @@ export default function QueuedMessages({ groups, messages, files, onOpenFile, on
                   </span>
                 )}
               </>}>
-              {message && <MessageAttachments items={attachmentsOf(message, files)} onOpen={onOpenFile} />}
+              {attached.files.length > 0 && <MessageAttachments items={attached.files} onOpen={onOpenFile} />}
             </UserMessage>
           );
         })}

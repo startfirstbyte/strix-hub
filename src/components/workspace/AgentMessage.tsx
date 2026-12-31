@@ -14,7 +14,7 @@ const STATUS_LABEL: Record<ReplyStatus, string> = {
 };
 
 /** Provider reply with Markdown content and actions below the message. */
-export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile, onOpenSkill, children }: {
+export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile, onOpenSkill, images, children }: {
   meta: ReactNode;
   timestamp: string;
   body: string;
@@ -24,6 +24,8 @@ export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile
   onOpenFile?: (f: FileRef) => void;
   /** Click on a Used skill tag: open a read-only viewer for that revision and its documents. */
   onOpenSkill?: (skill: MessageSkill) => void;
+  /** Pictures, shown under the name line. */
+  images?: ReactNode;
   children?: ReactNode;
 }) {
   const [raw, setRaw] = useState(false);
@@ -42,6 +44,7 @@ export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile
       <div className="meta">
         {meta}
       </div>
+      {images}
       <div className="reply-content">
         {hasBody && (raw ? <pre className="mono reply-raw">{body}</pre> : (
           <>

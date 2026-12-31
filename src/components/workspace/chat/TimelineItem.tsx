@@ -6,7 +6,8 @@ import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
 import UserMessage from "../UserMessage";
 import AgentMessage from "../AgentMessage";
 import { CopyButton } from "../markdown/MessageActions";
-import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
+import MessageAttachments, { attachmentsOf, splitAttachments } from "./MessageAttachments";
+import MessageImages from "./MessageImages";
 
 /** The rules of a request, summarized in a line (line of events). */
 const rulesText = (p: PermissionRequest) =>
@@ -71,20 +72,22 @@ function sameMessage(a: MessageProps, b: MessageProps): boolean {
  */
 const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOpenPath, onOpenSkill }: MessageProps) {
   if (m.kind === "event") return <div className="event">{m.body}</div>;
-  const atts = attachmentsOf(m, files);
+  const attached = splitAttachments(attachmentsOf(m, files));
+  const images = <MessageImages images={attached.images} onOpen={onOpenFile} />;
+  const cards = attached.files.length > 0 && <MessageAttachments items={attached.files} onOpen={onOpenFile} />;
   if (isMine(m)) {
     return (
-      <UserMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath}>
-        <MessageAttachments items={atts} onOpen={onOpenFile} />
+      <UserMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath} images={images}>
+        {cards}
       </UserMessage>
     );
   }
   return (
-    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} onOpenSkill={onOpenSkill} meta={<>
+    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} onOpenSkill={onOpenSkill} images={images} meta={<>
       <ProviderBadge name={m.from} />
       <b>{m.from}</b>
     </>}>
-      <MessageAttachments items={atts} onOpen={onOpenFile} />
+      {cards}
     </AgentMessage>
   );
 }, sameMessage);

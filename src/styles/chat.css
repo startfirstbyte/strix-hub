@@ -254,17 +254,34 @@ button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-
 .attach-act:hover { background: var(--sunk); color: var(--ink); }
 .msg-attachments { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .msg-attachments:first-child { margin-top: 0; }
-.msg-img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; max-width: 360px; }
-.msg-img-btn {
-  border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 0;
-  overflow: hidden; cursor: pointer; display: flex; flex-direction: column; text-align: left;
-  max-width: 100%;
+.msg-images { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.me .msg-images { justify-content: flex-end; }
+.msg-images > .mini-act { align-self: flex-end; }
+/* A fanned-out row takes the whole chat width, or a narrow chat stacks it in one column. The text keeps its width. */
+.me:has(> .msg-images.is-expanded) { max-width: 100%; }
+.me:has(> .msg-images.is-expanded) > .bubble { max-width: 72%; }
+.msg-img-btn, .msg-img-stack { width: 112px; height: 112px; flex: none; padding: 0; cursor: pointer; }
+.msg-img-btn, .msg-img-card { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; }
+.msg-img-btn img, .msg-img-card img { display: block; width: 100%; height: 100%; object-fit: cover; background: var(--sunk); }
+/* The margin keeps the tilted cards and the count inside the message. */
+.msg-img-stack { position: relative; isolation: isolate; margin: 8px 12px; border: 0; border-radius: 16px; background: none; }
+.msg-img-card { position: absolute; inset: 0; }
+.msg-img-card:nth-child(1) { z-index: 2; }
+.msg-img-card:nth-child(2) { z-index: 1; transform: translateX(4px) rotate(7deg); }
+.msg-img-card:nth-child(3) { transform: translateX(-4px) rotate(-7deg); }
+.msg-img-count {
+  position: absolute; top: -6px; right: -6px; z-index: 3; min-width: 22px; padding: 0 6px; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; line-height: 22px;
 }
-.msg-img-btn.single { max-width: 320px; }
-.msg-img-btn img { display: block; width: 100%; max-height: 240px; object-fit: cover; background: var(--sunk); }
-.msg-img-grid .msg-img-btn img { height: 120px; }
-.msg-img-cap { font-size: 12px; color: var(--muted); padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
-.msg-img-fallback, .msg-img-loading { display: flex; align-items: center; gap: 6px; padding: 12px; color: var(--ink-2); }
+.msg-img-fallback, .msg-img-loading {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; height: 100%; padding: 8px; overflow: hidden; text-align: center; color: var(--ink-2);
+}
+.msg-img-fallback > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .msg-images.is-expanded > .msg-img-btn { animation: msg-img-fan .18s ease-out; }
+  @keyframes msg-img-fan { from { opacity: 0; transform: translateX(16px) scale(.92); } }
+}
 .card-file {
   display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
   background: var(--surface); border: 1px solid var(--line); cursor: pointer; text-align: left; width: 100%;
