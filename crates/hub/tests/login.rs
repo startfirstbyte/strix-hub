@@ -285,34 +285,42 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     assert_eq!(done_of(&evs), (true, None));
 }
 
-/// CLI: `auth status --json` reads the marked file. `auth login` prints the OAuth URL right away (so that the Strix
-/// is considered to have started logging in) and then waits and "logs in" by recording the marked file; `refresh`
-/// So you're going to record the file as soon as it starts (like CLI automatically rebuilds the token) and then you're not logging in.
-/// What's the sign of success, so just ask about the status to end the session.
-fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bool) -> PathBuf {
+/// When the fake CLI records the login that changes what `auth status` reports.
+#[derive(Clone, Copy)]
+enum LogsIn {
+    /// Before it prints the URL, like a CLI that renews its token on its own.
+    AtStartup,
+    /// One second after it prints the URL.
+    AfterOneSecond,
+    /// Only when the test writes the mark file.
+    WhenTestSays,
+}
+
+/// A fake CLI for status polling. `auth status --json` answers `before` or `after` depending on a
+/// mark file, then counts the answer in a probes file. `auth login` prints the OAuth URL and keeps
+/// running without reporting success, so only the status poll can finish the session.
+fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, logs_in: LogsIn) -> PathBuf {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=st";
     let mark = dir.path().join("logged-in");
-    let (early, late) = if refresh {
-        (
-            format!("touch '{}'", mark.display()),
-            "sleep 30".to_string(),
-        )
-    } else {
-        (
-            String::new(),
-            format!("sleep 1\ntouch '{}'\nsleep 30", mark.display()),
-        )
+    let probes = dir.path().join("probes");
+    let touch = format!("touch '{}'", mark.display());
+    let (early, late) = match logs_in {
+        LogsIn::AtStartup => (touch, "sleep 30".to_string()),
+        LogsIn::AfterOneSecond => (String::new(), format!("sleep 1\n{touch}\nsleep 30")),
+        LogsIn::WhenTestSays => (String::new(), "sleep 30".to_string()),
     };
     let body = format!(
         r#"if [ "$1" = auth ] && [ "$2" = status ]; then
   if [ -f '{mark}' ]; then echo '{after}'; else echo '{before}'; fi
+  echo >> '{probes}'
   exit 0
 fi
 if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
 {early}
 printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 {late}"#,
-        mark = mark.display()
+        mark = mark.display(),
+        probes = probes.display()
     );
     script(dir, &body)
 }
@@ -327,10 +335,10 @@ fn status_opts() -> LoginOptions {
 fn start_status(
     before: &str,
     after: &str,
-    refresh: bool,
+    logs_in: LogsIn,
 ) -> (tempfile::TempDir, LoginSession, Receiver<LoginEvent>) {
     let dir = tempfile::tempdir().unwrap();
-    let prog = status_script(&dir, before, after, refresh);
+    let prog = status_script(&dir, before, after, logs_in);
     let (tx, rx) = mpsc::channel();
     let s = start_login_with(&prog, Provider::Claude, SESSION, status_opts(), move |ev| {
         let _ = tx.send(ev);
@@ -351,26 +359,50 @@ fn assert_no_done(rx: &Receiver<LoginEvent>, d: Duration, why: &str) {
     }
 }
 
+/// Waits until `auth status` has answered once more.
+fn wait_for_next_probe(dir: &tempfile::TempDir) {
+    let probes = dir.path().join("probes");
+    let count = || std::fs::read_to_string(&probes).map_or(0, |text| text.lines().count());
+    let seen = count();
+    let start = Instant::now();
+    while count() == seen {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "No status probe after the URL"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 const OLD: &str = r#"{"loggedIn":true,"loginExpiresAt":"2026-12-01T00:00:00Z"}"#;
 const NEW: &str = r#"{"loggedIn":true,"loginExpiresAt":"2027-01-01T00:00:00Z"}"#;
 
 #[test]
 fn auth_status_poll_detects_new_login() {
-    let (_d, _s, rx) = start_status(r#"{"loggedIn":false}"#, NEW, false);
+    let (_d, _s, rx) = start_status(r#"{"loggedIn":false}"#, NEW, LogsIn::AfterOneSecond);
     let evs = collect_until_done(&rx, Duration::from_secs(10));
     assert_eq!(done_of(&evs), (true, None));
 }
 
 #[test]
 fn auth_status_poll_detects_reconnect_by_new_expiry() {
-    let (_d, _s, rx) = start_status(OLD, NEW, false);
+    let (dir, _s, rx) = start_status(OLD, NEW, LogsIn::WhenTestSays);
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("expected Url"),
+        LoginEvent::Url { .. }
+    ) {}
+    // The poll compares with the first answer it gets after the URL. Log in only once it has one,
+    // or a slow machine takes the new expiry as that reference and never sees a change.
+    wait_for_next_probe(&dir);
+    std::fs::write(dir.path().join("logged-in"), "").unwrap();
     let evs = collect_until_done(&rx, Duration::from_secs(10));
     assert_eq!(done_of(&evs), (true, None));
 }
 
 #[test]
 fn auth_status_unchanged_does_not_finish() {
-    let (_d, s, rx) = start_status(NEW, NEW, false);
+    let (_d, s, rx) = start_status(NEW, NEW, LogsIn::AfterOneSecond);
     // Wait until the CLI fake "enters" (1 s) and a few cycles of asking for status.
     assert_no_done(
         &rx,
@@ -382,7 +414,7 @@ fn auth_status_unchanged_does_not_finish() {
 
 #[test]
 fn token_refresh_at_startup_is_not_a_new_login() {
-    let (_d, s, rx) = start_status(OLD, NEW, true);
+    let (_d, s, rx) = start_status(OLD, NEW, LogsIn::AtStartup);
     assert_no_done(
         &rx,
         Duration::from_secs(3),
