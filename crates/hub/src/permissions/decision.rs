@@ -6,7 +6,7 @@ use super::rules::{
 };
 #[cfg(test)]
 use super::tests;
-use super::{DenialSource, MCP_TOOL, log_denial};
+use super::{DenialSource, is_hub_data_action, log_denial};
 use super::{
     EVENT_COMMAND_CHARS, PERMISSION_SETTLE_SECS, PromptOutcome, REQUEST_TTL_SECS, notify_decision,
     one_line, rules_text,
@@ -178,9 +178,10 @@ fn decide_provider_action(
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
     }
-    // Keep the edit body and the MCP arguments on the permission card and out of room messages.
-    let mcp = request.tool_name == MCP_TOOL;
-    let action = if mcp || is_edit_tool(&request.tool_name) {
+    // Keep edit bodies, skill changes and MCP arguments on the permission card and out of room
+    // messages.
+    let run_by_hub = is_hub_data_action(&request.tool_name);
+    let action = if run_by_hub || is_edit_tool(&request.tool_name) {
         request.command.lines().next().unwrap_or_default()
     } else {
         &request.command
@@ -200,8 +201,9 @@ fn decide_provider_action(
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
         }
-        // A turn that cannot write may call a tool marked read-only; the gate checks the mark.
-        if !mcp
+        // A turn that cannot write may change a skill, which changes no project file, and may
+        // call a tool marked read-only; the gate checks the mark.
+        if !run_by_hub
             && let WritePolicy::StrixOnly { reason } = hub.write_policy(conn, request.member_id)?
         {
             bail!("{reason}");
@@ -219,12 +221,12 @@ fn decide_provider_action(
         };
         (status, PromptOutcome::Allow, event)
     };
-    // Codex confirms that it received a decision. The Hub runs an MCP call itself.
+    // Codex confirms that it received a decision. The Hub runs an MCP call or a skill change itself.
     conn.execute(
         "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),
             delivery=CASE WHEN provider='codex' AND ?2='approved_once' AND NOT ?4 THEN 'sending' END
          WHERE id=?1",
-        params![id, status.as_str(), note, mcp],
+        params![id, status.as_str(), note, run_by_hub],
     )?;
     Ok(InTurnAnswer {
         outcome,

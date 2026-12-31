@@ -198,8 +198,8 @@ async fn two_agents_meet_in_a_room() {
     for removed in ["hub_join", "hub_wait", "hub_handoff"] {
         assert!(tools.iter().all(|t| t.name != removed), "{tools:?}");
     }
-    // Agents can load a skill, run its scripts or add one after approval, or propose a skill, but
-    // never edit or switch one.
+    // Agents can load a skill, run its scripts, add one or edit the skill after approval, or
+    // propose a skill, but never switch one.
     let skill_tools: Vec<&str> = tools
         .iter()
         .map(|t| t.name.as_ref())
@@ -210,6 +210,7 @@ async fn two_agents_meet_in_a_room() {
         [
             "hub_skill",
             "hub_skill_document",
+            "hub_skill_edit",
             "hub_skill_propose",
             "hub_skill_run",
             "hub_skill_script_add"

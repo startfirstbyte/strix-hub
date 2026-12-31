@@ -238,6 +238,7 @@ impl Hub {
             permission_mode: row.permission_mode,
             turn_access: None,
             can_write,
+            can_request_write: false,
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),

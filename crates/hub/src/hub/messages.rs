@@ -10,6 +10,29 @@ impl Hub {
     // ------------------------------------------------------------ the membership
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
+        self.post_user_then(code, body, |_, _| {})
+    }
+
+    /// Just for integration tests: post a user message whose turns write at once, as after
+    /// `hub_request_write`.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn post_user_to_write(&self, code: &str, body: &str) -> Result<i64> {
+        self.post_user_then(code, body, |message, woken| {
+            for &member in woken {
+                self.record_write_requests(member, &[message]);
+            }
+        })
+    }
+
+    /// Post a user message. `before_admission` gets its id and the woken members while the
+    /// database lock still holds off their turns.
+    fn post_user_then(
+        &self,
+        code: &str,
+        body: &str,
+        before_admission: impl FnOnce(i64, &[i64]),
+    ) -> Result<i64> {
         let (id, woken) = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
@@ -17,6 +40,7 @@ impl Hub {
             let out = post_inner(&tx, rid, None, MessageKind::Chat, body, None)?;
             crate::tasks::retry::clear_unread(&tx, &out.1)?;
             tx.commit()?;
+            before_admission(out.0, &out.1);
             out
         };
         self.wake_for_user(&woken);

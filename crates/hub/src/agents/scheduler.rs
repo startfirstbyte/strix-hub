@@ -1,7 +1,8 @@
 use super::session::session_rollover_limit_for;
+use super::write_request::{handled_user_requests, redeliver_kept_requests};
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
 use crate::hub::answer::{SendNowBlock, send_now_block};
-use crate::hub::{Hub, TurnStart, inbox_mark_in, insert_event, member_by_id};
+use crate::hub::{Hub, TurnMarks, TurnStart, inbox_mark_in, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use crate::projects::git;
 use crate::tasks::retry::MAX_TURN_ATTEMPTS;
@@ -116,6 +117,10 @@ pub(crate) enum ReadRequests {
     ReportUnanswered,
     /// The turn failed, or the user restarted or resumed the agent: the requests wake it again.
     Redeliver,
+    /// The turn succeeded after `hub_request_write`: the requests wake it again to write.
+    RunAgainToWrite,
+    /// A read-first turn failed: the requests wake it again, and that turn writes.
+    RedeliverToWrite,
     /// The turn was stopped for good.
     Drop,
 }
@@ -136,12 +141,26 @@ impl Hub {
             Some(error) => crate::hub::record_failed_turn(&tx, member_id, error, marks.as_ref())?,
             None => false,
         };
-        let succeeded = matches!(requests, ReadRequests::ReportUnanswered);
+        let succeeded = matches!(
+            requests,
+            ReadRequests::ReportUnanswered | ReadRequests::RunAgainToWrite
+        );
+        let to_write = match requests {
+            ReadRequests::RunAgainToWrite | ReadRequests::RedeliverToWrite => {
+                let wakes = marks.as_ref().map_or(&[][..], TurnMarks::wakes);
+                handled_user_requests(&tx, member_id, wakes)?
+            }
+            ReadRequests::ReportUnanswered | ReadRequests::Redeliver | ReadRequests::Drop => {
+                Vec::new()
+            }
+        };
         match requests {
             ReadRequests::ReportUnanswered => {
                 report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
             }
-            ReadRequests::Redeliver => {
+            ReadRequests::Redeliver
+            | ReadRequests::RunAgainToWrite
+            | ReadRequests::RedeliverToWrite => {
                 // A removed member can still have a draining turn. It gets no work back.
                 tx.execute(
                     "UPDATE inbox SET delivered_at = NULL
@@ -168,14 +187,19 @@ impl Hub {
                 [member_id],
             )?;
         }
-        let woken = match error {
+        let handed_off = match error {
             Some(_) => {
                 crate::hub::hand_off_after_failure(&tx, member_id, newly_exhausted, &stopped)?
             }
-            None => Vec::new(),
+            None => None,
         };
         tx.commit()?;
+        self.record_write_requests(member_id, &to_write);
+        if handed_off.is_some() {
+            self.forget_write_requests(member_id);
+        }
         drop(conn);
+        let woken = handed_off.unwrap_or_default();
         if !woken.is_empty() {
             self.wake_for_user(&woken);
         }
@@ -213,12 +237,12 @@ impl Hub {
         let reopened = resumed.get(&member_id).is_some_and(|t| *t >= started);
         let stopped = cancelled || reopened;
         let error = error.filter(|_| !stopped);
-        let requests = if reopened || error.is_some() {
+        let requests = if reopened {
             ReadRequests::Redeliver
         } else if stopped {
             ReadRequests::Drop
         } else {
-            ReadRequests::ReportUnanswered
+            self.ended_turn_requests(member_id, error.is_some())
         };
         self.finish_agent_turn(member_id, error.as_deref(), requests)?;
         Ok(error)
@@ -251,6 +275,8 @@ impl Hub {
         let count = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
+            // Before the report, which is for requests that no other turn runs again.
+            redeliver_kept_requests(&tx)?;
             // Publish once, even if startup is interrupted again. Never replay external writes.
             tx.execute(
                 "INSERT INTO messages(room_id, kind, body)
@@ -489,7 +515,7 @@ pub(crate) fn report_unanswered_requests(
                WHERE a.room_id = m.room_id AND a.member_id = m.id AND a.kind = 'chat'
                  AND a.from_answer_run = 0 AND a.id > i.message_id
                  AND (a.reply_to_id = i.message_id
-                      OR (a.reply_to_id IS NULL AND a.id > i.turn_read_mark))
+                      OR (a.reply_to_id IS NULL AND a.id > abs(i.turn_read_mark)))
                  AND NOT EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = a.id AND substr(a.body, 1, 5) = 'FILE ')
            )
          ORDER BY i.message_id, m.id",
@@ -743,10 +769,7 @@ pub(crate) fn admit_agent_turn(
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     turn.access = label_turn_access(&conn, &job, &turn)?;
-    if let Some(access) = turn.access {
-        job.can_write = access.can_write();
-        job.turn_access = Some(access);
-    }
+    hub.set_admitted_access(&mut job, &mut turn);
     let holder = writer_lock_holder(&conn, &job, running)?;
     hub.note_lock_holder(member_id, holder);
     if holder.is_some() {
@@ -1099,13 +1122,7 @@ fn settle_turn_inbox(
         .get(&id)
         .is_some_and(|at| *at >= started);
     if succeeded && !cancelled.is_cancelled() && !reopened {
-        if let Err(error) = crate::tasks::settle_inbox_through(
-            &hub.conn(),
-            id,
-            turn.inbox_mark,
-            Some(turn.message_mark),
-            Some(&turn.wakes),
-        ) {
+        if let Err(error) = settle_succeeded_turn(hub, id, turn) {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
         }
     } else if cancelled.is_cancelled()
@@ -1113,6 +1130,23 @@ fn settle_turn_inbox(
     {
         hub.settle_stopped_full_access_turn(job, started, turn);
     }
+}
+
+/// Deliver what a successful turn had in view. One transaction, so that a Hub stop cannot leave a
+/// request delivered that a write turn has to run again.
+fn settle_succeeded_turn(hub: &Hub, member_id: i64, turn: &TurnStart) -> Result<()> {
+    let conn = hub.conn();
+    let tx = conn.unchecked_transaction()?;
+    crate::tasks::settle_inbox_through(
+        &tx,
+        member_id,
+        turn.inbox_mark,
+        Some(turn.message_mark),
+        Some(&turn.wakes),
+    )?;
+    hub.keep_requests_to_rerun(&tx, member_id)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn notify_new_rules(hub: &Hub, job: &AgentJob, rules_before: i64) {

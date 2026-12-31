@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod master;
+mod write_request;
 
 fn hub() -> Arc<Hub> {
     Arc::new(Hub::new(crate::db::open_in_memory().unwrap()))
@@ -109,9 +110,11 @@ async fn a_queued_writer_waits_without_spinning_and_starts_when_the_active_one_e
     tokio::spawn(agent_loop(hub.clone(), engine, ct.clone()));
     let notice = "is waiting: another agent is editing the project";
 
-    hub.post_user(&room.code, "@Claude edit first").unwrap();
+    hub.post_user_to_write(&room.code, "@Claude edit first")
+        .unwrap();
     wait_for("the first writer", || dir.path().join("first").exists()).await;
-    hub.post_user(&room.code, "@Codex edit second").unwrap();
+    hub.post_user_to_write(&room.code, "@Codex edit second")
+        .unwrap();
     wait_for("the queued notice", || events(&hub, &room.code, notice) > 0).await;
 
     let before = reads.load(Ordering::SeqCst);
@@ -189,7 +192,7 @@ fn read_turns_start_while_every_write_slot_is_taken() {
     assert_eq!(running[&member], (room.id, false));
     assert!(admit(&mut other_rooms(0, MAX_READ_TURNS)).is_none());
 
-    hub.post_user(&room.code, "@Claude edit").unwrap();
+    hub.post_user_to_write(&room.code, "@Claude edit").unwrap();
     assert!(admit(&mut other_rooms(MAX_WRITE_TURNS, 0)).is_none());
     let mut running = other_rooms(MAX_WRITE_TURNS - 1, MAX_READ_TURNS);
     let (job, _) = admit(&mut running).expect("a write slot is free");
@@ -297,7 +300,7 @@ async fn shutdown_ends_running_turns_and_leaves_them_for_the_startup_report() {
     };
     let ct = CancellationToken::new();
     let looped = tokio::spawn(agent_loop(hub.clone(), engine, ct.clone()));
-    hub.post_user(&room.code, "@Claude start").unwrap();
+    hub.post_user_to_write(&room.code, "@Claude start").unwrap();
     let saved = dir.path().join("pid");
     wait_for("the turn", || {
         std::fs::read_to_string(&saved).is_ok_and(|text| text.ends_with('\n'))
@@ -816,7 +819,7 @@ fn rooms_on_one_working_tree_take_turns_writing() {
         let member = hub
             .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
-        hub.post_user(&room.code, "@Claude edit").unwrap();
+        hub.post_user_to_write(&room.code, "@Claude edit").unwrap();
         admit_agent_turn(&hub, &mut running, member, &CancellationToken::new())
             .unwrap()
             .is_some()

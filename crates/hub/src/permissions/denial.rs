@@ -49,6 +49,7 @@ fn safe_tool(tool: &str) -> &'static str {
         "Task" => "Task",
         "SkillScript" => "SkillScript",
         "SkillScriptAdd" => "SkillScriptAdd",
+        "SkillEdit" => "SkillEdit",
         "McpTool" => "McpTool",
         _ => "unknown",
     }

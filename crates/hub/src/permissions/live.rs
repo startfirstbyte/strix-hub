@@ -9,7 +9,7 @@ use super::requests::add_requests_in;
 use super::rules::{claude_edit_summary, command_of, is_dangerous, rule_covered, suggest_rules};
 use super::{
     Denial, MAX_INPUT_JSON_BYTES, MCP_TOOL, PERMISSION_PROMPT_WAIT, PromptOutcome,
-    RoomPermissionMode, provider_of, recorded_input,
+    RoomPermissionMode, is_hub_data_action, provider_of, recorded_input,
 };
 use super::{DenialSource, denial::expire_requests, log_denial};
 use crate::agents::Provider;
@@ -70,6 +70,23 @@ enum InTurnStart {
         rx: PromptReceiver,
         pause: PermissionPause,
     },
+}
+
+const WAITING_CALL: &str = "This call is already waiting for approval. Wait for the user's answer instead of asking again.";
+const WAITING_SKILL_REQUEST: &str = "This request is already waiting for approval. Wait for the user's answer instead of asking again.";
+
+/// The answer to a second identical request, for the tools whose action only the Hub runs.
+fn waiting_refusal(tool: &str) -> Option<&'static str> {
+    if tool == MCP_TOOL {
+        Some(WAITING_CALL)
+    } else if tool == crate::skills::SKILL_SCRIPT_TOOL
+        || tool == crate::skills::SKILL_SCRIPT_ADD_TOOL
+        || tool == crate::skills::SKILL_EDIT_TOOL
+    {
+        Some(WAITING_SKILL_REQUEST)
+    } else {
+        None
+    }
 }
 
 fn has_waiting_card(
@@ -140,6 +157,10 @@ impl Hub {
             )
             .await;
         match result {
+            // The skill tools report this instead of a declined card.
+            Ok((PromptOutcome::Deny(refusal), None)) if refusal == WAITING_SKILL_REQUEST => {
+                bail!(refusal)
+            }
             Ok((outcome, id)) => Ok(id.filter(|_| outcome == PromptOutcome::Allow)),
             Err(error) => {
                 if let Err(log_error) = self
@@ -173,12 +194,13 @@ impl Hub {
             let conn = self.conn();
             let member = member_by_id(&conn, member_id)?;
             let provider = provider_of(&member.app);
-            // A card to run or add a skill script, or to call an MCP tool, can open in every mode,
-            // Full access included, because only the Hub does any of them. The runner skips the
-            // card for a script the project always allows.
+            // A card to run or add a skill script, to change a skill, or to call an MCP tool can
+            // open in every mode, Full access included, because only the Hub does any of them. The
+            // runner skips the card for a script the project always allows.
             let eligible = tool == MCP_TOOL
                 || tool == crate::skills::SKILL_SCRIPT_TOOL
                 || tool == crate::skills::SKILL_SCRIPT_ADD_TOOL
+                || tool == crate::skills::SKILL_EDIT_TOOL
                 || match self.active_permission_mode(member_id) {
                     Some(RoomPermissionMode::Auto) => {
                         [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
@@ -194,13 +216,14 @@ impl Hub {
                 )));
             }
             // Checked under the same lock as the insert, so two identical calls cannot both wait.
-            if tool == MCP_TOOL && has_waiting_card(&conn, member_id, tool, summary)? {
+            if let Some(refusal) = waiting_refusal(tool)
+                && has_waiting_card(&conn, member_id, tool, summary)?
+            {
                 return Ok(LiveApprovalStart::Immediate(PromptOutcome::Deny(
-                    "This call is already waiting for approval. Wait for the user's answer instead of asking again.".into(),
+                    refusal.into(),
                 )));
             }
-            // The shell text check does not apply to the arguments of an MCP tool.
-            let dangerous = tool != MCP_TOOL && is_dangerous(tool, summary);
+            let dangerous = !is_hub_data_action(tool) && is_dangerous(tool, summary);
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

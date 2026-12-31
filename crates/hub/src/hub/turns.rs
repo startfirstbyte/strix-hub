@@ -333,6 +333,8 @@ pub(crate) struct TurnStart {
     /// Skill revisions the agent loaded in this turn, one entry per skill, with the documents it
     /// received. The final reply is tagged with them. Only the copy in `Hub::active_turns` changes.
     pub(crate) skill_revisions: Vec<LoadedSkill>,
+    /// The agent called `hub_request_write`. Only the copy in `Hub::active_turns` changes.
+    pub(crate) write_requested: bool,
 }
 
 impl Hub {
@@ -468,6 +470,7 @@ impl Hub {
             inherited_task_id,
             ask_asker_member_id,
             skill_revisions: Vec::new(),
+            write_requested: false,
         })
     }
 

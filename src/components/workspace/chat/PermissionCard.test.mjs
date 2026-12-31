@@ -136,6 +136,25 @@ test("a request to save a skill script offers Save script or Deny and says nothi
   assert.deepEqual(buttons(card({ ...add, ...noRule, dangerous: true })), ["Deny"]);
 });
 
+test("a request to change a skill shows the whole change and offers only Allow once and Deny", () => {
+  const edit = {
+    tool_name: "SkillEdit",
+    command: "Change the instructions of skill #4 Deploy\nRevision 2, skill is on. Documents and scripts stay as they are.\n\nInstructions:\nChanged part, from line 1 (- current, + new):\n- rm -rf build\n+ Ask first.\n",
+    provider_approval: true, in_turn: true,
+  };
+  const html = card({ ...edit, ...noRule });
+  assert.match(html, /<b>Save skill changes<\/b>/);
+  assert.doesNotMatch(html, /needs permission to run|Risky command/);
+  assert.match(html, /- rm -rf build\n\+ Ask first\./);
+  assert.match(html, /saves exactly these changes/);
+  assert.deepEqual(buttons(html), ["Allow once", "Deny"]);
+
+  // Even a card that carries a rule never offers one.
+  const withRule = card(edit);
+  assert.deepEqual(buttons(withRule), ["Allow once", "Deny"]);
+  assert.doesNotMatch(withRule, /class="field mono"/);
+});
+
 test("Always allow this script answers \"always\" without a rule", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   const previous = new Map();

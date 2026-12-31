@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turn::SaveTaskActivityGuard;
 pub(crate) use turn::run_agent_turn;
+pub(crate) use write_request::REQUEST_WRITE_HINT;
 
 const LOG_TARGET: &str = module_path!();
 
@@ -57,6 +58,7 @@ mod scheduler;
 mod session;
 mod turn;
 mod turn_usage;
+mod write_request;
 
 /// Mark the usage rows of runs the previous Hub process never finished.
 pub(crate) fn mark_interrupted_turns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -182,6 +184,8 @@ pub struct AgentJob {
     pub(crate) turn_access: Option<TurnAccess>,
     /// The initial member capability, replaced with task access at labels-room admission.
     pub(crate) can_write: bool,
+    /// The turn is read-only and `hub_request_write` is open to it.
+    pub(crate) can_request_write: bool,
     /// The authorization rule has been approved for this turn.
     pub(crate) turn_rules: Vec<TurnRule>,
     /// The Claude-type rule (`Bash(npx tsc:*)`) is transmitted to `--allowedTools`.

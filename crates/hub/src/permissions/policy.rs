@@ -111,9 +111,13 @@ impl Hub {
         Ok(if self.label_writer(conn, member_id)? {
             WritePolicy::Full
         } else {
-            WritePolicy::StrixOnly {
-                reason: not_code_label_message(),
-            }
+            let reason = if self.turn_can_request_write(member_id) {
+                // A read turn cannot write in `.strix/` either, so the usual text does not fit.
+                crate::agents::REQUEST_WRITE_HINT.to_owned()
+            } else {
+                not_code_label_message()
+            };
+            WritePolicy::StrixOnly { reason }
         })
     }
 }

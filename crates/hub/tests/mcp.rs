@@ -303,10 +303,20 @@ async fn connect_server(api: &Api, server_log: &Path, project: i64) {
     }
 }
 
-/// The user asks Claude directly, so the turn may write. It lists the tools, then calls a blocked
+/// The user asks Claude directly. The chat turn starts read-only and asks for write access, so
+/// the Hub runs the request again as a write turn. That turn lists the tools, then calls a blocked
 /// tool, an allowed one, and three times a tool that asks: allow once, deny, and no answer.
 async fn writer_turn(api: &Api, root: &Path, code: &str, server_log: &Path) {
     let note = |text: &str| call("write_note", text);
+    write_read_first_steps(
+        root,
+        "claude",
+        code,
+        &[
+            note("early"),
+            json!({"tool": "hub_request_write", "args": {"reason": "Save the notes"}}),
+        ],
+    );
     write_steps(
         root,
         "claude",
@@ -356,10 +366,27 @@ async fn writer_turn(api: &Api, root: &Path, code: &str, server_log: &Path) {
     let third = pending_card(api, code, 3).await;
     expire(api, code, &third["id"]).await;
 
+    check_read_first_results(&results(api, root, "claude.read", code).await);
     check_writer_results(&results(api, root, "claude", code).await);
     // One card per call that asked. Allow and Block open none.
     assert_eq!(cards(api, code).await.len(), 3);
     reply_with(api, code, "answer for writer").await;
+}
+
+/// The read turn cannot call a tool that writes, and is told how to get write access.
+fn check_read_first_results(turn: &Value) {
+    assert_args(turn, "--tools", "Read,Grep,Glob");
+    let calls = turn["calls"].as_array().unwrap();
+    assert!(
+        err(&calls[0]).starts_with(NEEDS_MARK) && err(&calls[0]).contains("hub_request_write"),
+        "{}",
+        calls[0]
+    );
+    assert!(
+        ok(&calls[1]).contains("Write access requested"),
+        "{}",
+        calls[1]
+    );
 }
 
 /// What each call of `writer_turn` returned to the agent, in the order it made them.
@@ -433,6 +460,11 @@ async fn read_only_turn(api: &Api, root: &Path, code: &str, server_log: &Path) {
 
 fn call(tool: &str, text: &str) -> Value {
     json!({"tool": "hub_mcp_call", "args": {"server": "fake", "tool": tool, "arguments": {"text": text}}})
+}
+
+/// What the next read-only turn of `provider` in this room does.
+fn write_read_first_steps(root: &Path, provider: &str, code: &str, steps: &[Value]) {
+    write_steps(root, &format!("{provider}.read"), code, steps);
 }
 
 /// What the next turn of `provider` in this room does.
@@ -731,7 +763,17 @@ async fn fake_provider() {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
             .collect()
     };
-    let name = format!("{provider}-{}", word_after("in Strix room "));
+    let room = word_after("in Strix room ");
+    // A read-only turn takes its own step list, if the room has one.
+    let read_only = prompt.contains("call hub_request_write")
+        && root
+            .join(format!("steps/{provider}.read-{room}.json"))
+            .exists();
+    let name = if read_only {
+        format!("{provider}.read-{room}")
+    } else {
+        format!("{provider}-{room}")
+    };
 
     // Each step list is taken once. A turn without one only replies.
     let taken = root.join(format!("steps/{name}.taken"));

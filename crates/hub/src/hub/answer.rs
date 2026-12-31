@@ -220,8 +220,8 @@ impl Hub {
                 line.push_str(&format!("; using {}: {}", tool.tool, detail(&what)));
             }
             if let Some((tool, mut command)) = approval {
-                // The arguments of an MCP call stay on its card.
-                if tool == crate::permissions::MCP_TOOL {
+                // The arguments of an MCP call and the text of a skill change stay on their card.
+                if crate::permissions::is_hub_data_action(&tool) {
                     command.truncate(command.find('\n').unwrap_or(command.len()));
                 }
                 line.push_str(&format!(

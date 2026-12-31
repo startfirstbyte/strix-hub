@@ -88,7 +88,8 @@ Where should the change apply?
         },
         ct.clone(),
     ));
-    hub.post_user(
+    // A write turn: a read turn would first check the sign-in of a real Claude Code.
+    hub.post_user_to_write(
         &room.code,
         "Check which setting applies and ask where to change it.",
     )

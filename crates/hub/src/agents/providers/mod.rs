@@ -154,6 +154,8 @@ impl Hub {
 pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
     if job.can_write {
         ""
+    } else if job.can_request_write {
+        "This turn is read-only, because a chat turn starts that way and so does a task whose label writes no code. Leave project files untouched, including .strix/. Changing a skill needs no write access: load it with hub_skill and call hub_skill_edit. If the request needs a file change or a command, do not send a proposal to the Master: call hub_request_write(member_key, reason), say what you will do, and end the turn. The Hub runs the request again with write access.\n"
     } else if job.is_label_read_turn() {
         "Leave project files untouched, including .strix/.\n"
     } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
@@ -201,6 +203,9 @@ fn uses_codex_review(job: &AgentJob) -> bool {
 pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
         return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
+    }
+    if job.can_request_write {
+        return "Use hub_review_diff for Git and pull request diffs. This turn is read-only: for a file change or command, call hub_request_write(member_key, reason) instead of asking for permission or reporting an access limit.";
     }
     if job.is_label_read_turn() {
         return "Use hub_review_diff for Git and pull request diffs. Report any other access limit.";

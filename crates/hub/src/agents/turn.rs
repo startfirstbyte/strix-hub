@@ -89,7 +89,18 @@ async fn run_agent_turn_inner(
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) && !job.can_write {
         bail!("Full access requires a writer");
     }
-    let adapter = providers::prepare_turn(job, eng, &cancel, report).await?;
+    let adapter = match providers::prepare_turn(job, eng, &cancel, report).await {
+        Ok(adapter) => adapter,
+        // For example, Claude Code cannot verify its read profile with an API key.
+        Err(error)
+            if !cancel.is_cancelled() && hub.write_instead_of_reading_first(job.member_id) =>
+        {
+            tracing::warn!(target: super::LOG_TARGET, room = job.room_id, member = job.member_id,
+                %error, "Cannot read first, so the request runs as a write turn");
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(adapter) = adapter {
         let mut usage = TurnUsageRow::begin(hub, job);
         // The adapter reports no token figures yet; the row still records how the run ended.

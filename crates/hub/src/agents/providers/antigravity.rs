@@ -683,6 +683,7 @@ mod tests {
             permission_mode: None,
             turn_access: None,
             can_write: true,
+            can_request_write: false,
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),

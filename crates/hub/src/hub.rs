@@ -29,7 +29,7 @@ mod usage;
 mod worktree;
 
 use briefing::*;
-pub(crate) use master::{hand_off_after_failure, record_failed_turn};
+pub(crate) use master::{TurnMarks, hand_off_after_failure, record_failed_turn};
 pub(crate) use members::{
     RoomMember, find_member, member_by_id, remove_window_members, room_members,
 };
@@ -120,6 +120,9 @@ pub struct Hub {
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
     /// Initial information of the open Strix agent turns is running (`member_id` → `TurnStart`).
     pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
+    /// (member id, message id) of the user requests that a turn with write access must run.
+    /// Kept in memory only: after a restart the request reads first and asks again.
+    pub(crate) write_requests: Mutex<HashSet<(i64, i64)>>,
     pub(crate) full_access_grants: Mutex<HashMap<i64, FullAccessGrant>>,
     pub(crate) mcp_clients: crate::mcp_servers::client::Manager,
     pub(crate) mcp_secrets: std::sync::OnceLock<crate::mcp_servers::Secrets>,
@@ -386,6 +389,7 @@ impl Hub {
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
+            write_requests: Mutex::default(),
             full_access_grants: Mutex::new(HashMap::new()),
             mcp_clients: Default::default(),
             mcp_secrets: std::sync::OnceLock::new(),

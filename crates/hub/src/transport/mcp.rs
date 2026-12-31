@@ -37,9 +37,10 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Mention a provider (Claude, Antigravity, or Codex) to wake its agent. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
 - When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
-- To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on. To save a script in a skill, call hub_skill_script_add.
+- To suggest reusable instructions, call hub_skill_propose. A proposal can attach project files as reference documents. The user reviews and turns the skill on. To save a script in a skill, call hub_skill_script_add. To change an existing skill, load it with hub_skill and call hub_skill_edit, which needs no write access.
 - To suggest an MCP server, call hub_mcp_propose with environment variable names only. The user reviews and adds it in Connections.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
+- A turn that a user message woke can be read-only. When the request needs a file change or a command, call hub_request_write, then end the turn.
 - Only the Master can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
@@ -151,6 +152,19 @@ pub(crate) struct SkillScriptAddReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillEditReq {
+    pub(crate) member_key: String,
+    /// ID of a skill you loaded with hub_skill in this turn
+    pub(crate) skill_id: i64,
+    /// New name, 1 to 80 characters. Omit to keep the current one.
+    pub(crate) name: Option<String>,
+    /// New "When to use" text, 1 to 300 characters. Omit to keep the current one.
+    pub(crate) description: Option<String>,
+    /// The whole new Markdown instructions, up to 32 KB, without the header lines of the hub_skill result and its document and script sections. Omit to keep the current ones.
+    pub(crate) instructions: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct SkillDocumentReq {
     pub(crate) member_key: String,
     /// ID of a skill you loaded with hub_skill in this turn
@@ -209,6 +223,13 @@ pub(crate) struct HandoffReq {
     pub(crate) member_key: String,
     /// Current goal, progress, decisions, next steps, and files, up to 1,500 estimated tokens.
     pub(crate) text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct WriteReq {
+    pub(crate) member_key: String,
+    /// Why the request needs a file change or a command, in one line.
+    pub(crate) reason: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -516,7 +537,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Load the full instructions of a skill that the user turned on, with its reference documents. Large documents are listed for hub_skill_document. Use an ID from the Skills list in hub_read."
+        description = "Load the full instructions of a skill that the user turned on, with its reference documents. Large documents are listed for hub_skill_document. Use an ID from the Skills list in hub_read. To change a loaded skill, call hub_skill_edit."
     )]
     async fn hub_skill(&self, Parameters(r): Parameters<SkillReq>) -> Result<String, String> {
         self.blocking_served(r.member_key, move |h, key| h.load_skill(key, r.skill_id))
@@ -571,6 +592,28 @@ impl HubMcp {
     }
 
     #[tool(
+        description = "Change the name, \"When to use\" description or instructions of a skill that is on. Use it for an existing skill instead of proposing a new one with hub_skill_propose. Load the skill with hub_skill first in the same turn. Send only the fields to change; instructions replace the whole text. Strix shows the user the changes and saves a new revision only if the user allows it. Documents and scripts stay as they are. It works in a read-only turn and needs no write access. Stop on denial."
+    )]
+    async fn hub_skill_edit(
+        &self,
+        Parameters(r): Parameters<SkillEditReq>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        unless_cancelled(&ctx.ct, "hub_skill_edit", async {
+            let change = crate::skills::SkillChange {
+                name: r.name,
+                description: r.description,
+                instructions: r.instructions,
+            };
+            out(self
+                .hub
+                .change_skill(&r.member_key, r.skill_id, change)
+                .await)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. Attach reference documents by passing project-relative paths with forward slashes in documents (up to 10 .md, .txt, .csv or .json files, 64 KB each, 256 KB total). To add a script, call hub_skill_script_add with the ID of the saved skill."
     )]
     async fn hub_skill_propose(
@@ -608,6 +651,17 @@ impl HubMcp {
         Parameters(r): Parameters<HandoffReq>,
     ) -> Result<String, String> {
         self.blocking(move |h| h.save_handoff(&r.member_key, &r.text))
+            .await
+    }
+
+    #[tool(
+        description = "Ask for write access to carry out the user's request. Only a read-only turn that a user message woke can call it, and not after it created a plan with hub_tasks. It needs no approval. Change nothing after the call: say what you will do and end the turn. The Hub then runs the request again with write access."
+    )]
+    async fn hub_request_write(
+        &self,
+        Parameters(r): Parameters<WriteReq>,
+    ) -> Result<String, String> {
+        self.blocking(move |h| h.request_write(&r.member_key, &r.reason))
             .await
     }
 

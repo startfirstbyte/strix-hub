@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::agents::Provider;
 use crate::permissions::{PermissionRequestView, RoomPermissionMode};
+use crate::skills::SkillDocumentInput;
 
 const TEXT: &str = "echo one\necho two\n";
 

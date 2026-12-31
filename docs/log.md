@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-31
+
+- A chat request now starts [read-only and asks for write access](domain/agent-execution.md#turn-scheduling-timeouts-and-retries) only when it needs to change files, so it no longer waits behind another agent. An agent can also [change a skill](domain/permissions.md) after you allow it.
+
 ## 2026-12-29
 
 - When an MCP server fails, **Error output** in **Connections** now shows [what the server wrote](domain/permissions.md#mcp-error-output) before it stopped.

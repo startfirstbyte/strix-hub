@@ -154,26 +154,6 @@ impl Hub {
         }
     }
 
-    /// Fail when this agent already waits for an answer to the same card.
-    pub(super) fn ensure_no_waiting_card(
-        &self,
-        member_id: i64,
-        tool: &str,
-        card: &str,
-    ) -> Result<()> {
-        let waiting: bool = self.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM permission_requests
-             WHERE member_id = ?1 AND tool_name = ?2 AND command = ?3 AND status = 'pending')",
-            rusqlite::params![member_id, tool, card],
-            |row| row.get(0),
-        )?;
-        ensure!(
-            !waiting,
-            "This request is already waiting for approval. Wait for the user's answer instead of asking again."
-        );
-        Ok(())
-    }
-
     async fn review_and_run_script(
         self: &std::sync::Arc<Self>,
         member: Member,
@@ -225,7 +205,6 @@ impl Hub {
         run: &ScriptRun,
     ) -> Result<()> {
         let member_id = member.id;
-        let card = run.card();
         let script_id = run.script.meta.id;
         self.run_blocking(move |h| {
             ensure!(
@@ -233,7 +212,7 @@ impl Hub {
                     .contains(&(member_id, script_id)),
                 ALREADY_RUNNING
             );
-            h.ensure_no_waiting_card(member_id, SKILL_SCRIPT_TOOL, &card)
+            Ok(())
         })
         .await?;
         let request = self
@@ -311,7 +290,10 @@ impl Hub {
         let job = self.agent_job(member.id)?.context("Agent unavailable")?;
         if !job.can_write || self.active_turn_access(member.id) == Some(TurnAccess::Read) {
             self.log_blocked_action(DenialSource::WritePolicy, tool, member.id, member.room_id);
-            bail!("Running or adding a skill script needs a turn with write access.");
+            bail!(self.write_refusal(
+                member.id,
+                "Running or adding a skill script needs a turn with write access."
+            ));
         }
         Ok(job)
     }

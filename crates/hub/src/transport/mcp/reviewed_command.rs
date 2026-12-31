@@ -26,7 +26,15 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
                 id,
                 job.room_id,
             );
-            "Requires an active standard Antigravity Auto writer"
+            let refusal = "Requires an active standard Antigravity Auto writer";
+            // Writing helps only the member that would run this as a writer.
+            if job.provider == Provider::Antigravity
+                && job.permission_mode == Some(RoomPermissionMode::Auto)
+            {
+                hub.write_refusal(id, refusal)
+            } else {
+                refusal.to_owned()
+            }
         }
     );
     Ok(job.folder)

@@ -3230,7 +3230,7 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
     set_turn_access(&h, member, crate::agents::TurnAccess::Read);
     let outcome = waiter.await.unwrap();
     assert!(
-        matches!(outcome, PromptOutcome::Deny(ref msg) if *msg == not_code_label_message()),
+        matches!(outcome, PromptOutcome::Deny(ref msg) if msg == crate::agents::REQUEST_WRITE_HINT),
         "{outcome:?}"
     );
     assert!(h.active_turns.lock().unwrap()[&member].claude_denied);

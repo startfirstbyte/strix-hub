@@ -19,6 +19,7 @@ impl Hub {
         let tx = conn.unchecked_transaction()?;
         let briefing = briefing(self, &tx, &m)?;
         briefing.acknowledge(&tx, m.id, self.has_active_turn(m.id))?;
+        self.keep_requests_to_rerun(&tx, m.id)?;
         tx.commit()?;
         Ok(briefing.text)
     }
@@ -476,6 +477,8 @@ fn append_label_context(hub: &Hub, conn: &Connection, m: &Member, out: &mut Stri
     ));
     if has_code {
         out.push_str("Code write access: enabled for this turn\n");
+    } else if hub.turn_can_request_write(m.id) {
+        out.push_str("Code write access: disabled for this turn, which starts read-only. For a file change or command, call hub_request_write(member_key, reason), then end the turn.\n");
     } else {
         out.push_str("Code write access: disabled for this turn. Notify the Master if project files need changes.\n");
     }
