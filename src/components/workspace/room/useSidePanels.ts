@@ -19,7 +19,7 @@ function slideOf(panel: SidePanel, main: HTMLElement) {
   const splitter = child(".splitter");
   const canvasSplitter = child(".side-panel + .splitter");
   const info = child(".side-panel");
-  const canvas = child(".canvas:not([hidden])");
+  const canvas = child(".canvas:not([hidden]), .pv-panel");
   if (panel === "info") {
     if (!info) return null;
     // Canvas lies over Room info and uncovers it, with its divider.
@@ -40,7 +40,7 @@ function slideOf(panel: SidePanel, main: HTMLElement) {
 export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | null>, onCanvasClosed: () => void) {
   // Restored panels are there from the first frame, so they do not slide in.
   const [panels, setPanels] = useState<SidePanels>(() => ({ opened: parseOpenedPanels(loadSidePanels(code)), closing: null }));
-  useEffect(() => saveSidePanels(code, panels.opened), [code, panels.opened]);
+  useEffect(() => saveSidePanels(code, panels.opened.filter((panel) => panel !== "preview")), [code, panels.opened]);
   const [canvasFull, setCanvasFull] = useState(false);
   const [bothFit, setBothFit] = useState(false);
   const settled = useRef({ panels, canvasFull, shown: shownPanels(panels, bothFit) });
@@ -67,6 +67,11 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
     interrupted.current = null;
 
     const { closing } = panels;
+    // A sliding Canvas is reported by finishClose instead. Closing another panel can also drop Canvas behind it.
+    if (closing !== "canvas" && before.panels.opened.includes("canvas") && !panels.opened.includes("canvas")) {
+      setCanvasFull(false);
+      notifyCanvasClosed();
+    }
     const finishClose = () => {
       if (closing === "canvas") {
         setCanvasFull(false);
@@ -77,7 +82,9 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
     const opening = shown.find((panel) => !before.shown.includes(panel));
     const panel = closing ?? opening;
     // A resized window or an expanded Canvas also changes what shows, but nobody opened or closed a panel.
-    const asked = before.panels !== panels && before.canvasFull === canvasFull;
+    const swapping = (opening === "preview" && before.shown.includes("canvas"))
+      || (opening === "canvas" && before.shown.includes("preview"));
+    const asked = !swapping && before.panels !== panels && before.canvasFull === canvasFull;
     const main = chatPane.current?.parentElement;
     const slide = asked && panel && main ? slideOf(panel, main) : null;
     if (!panel || !slide || !slide.moving[0].animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -109,7 +116,7 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
 
   const open = useCallback((panel: SidePanel) => {
     // An expanded Canvas covers Room info.
-    if (panel === "info") setCanvasFull(false);
+    if (panel !== "canvas") setCanvasFull(false);
     setPanels((current) => openPanel(current, panel));
   }, []);
   const close = useCallback((panel: SidePanel) => {
@@ -119,6 +126,8 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
   const shown = shownPanels(panels, bothFit);
   const infoOpen = shown.includes("info") && !canvasFull;
   const canvasOpen = shown.includes("canvas");
+  const previewOpen = shown.includes("preview");
+  const previewVisible = previewOpen || panels.closing === "preview";
   const infoVisible = infoOpen || panels.closing === "info";
   const canvasVisible = canvasOpen || panels.closing === "canvas";
 
@@ -130,10 +139,10 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
   }
 
   return {
-    infoOpen, infoVisible, canvasOpen, canvasVisible, canvasFull, toggleCanvasFull, open, close,
+    infoOpen, infoVisible, previewOpen, previewVisible, canvasOpen, canvasVisible, canvasFull, toggleCanvasFull, open, close,
     /** Canvas stays mounted behind Room info, so it keeps its page, zoom and comment draft. */
     canvasMounted: canvasVisible || panels.opened.includes("canvas"),
     /** The chat is narrow: Canvas takes the rest, or Room info is open in a small window. */
-    chatCompact: canvasVisible || (infoVisible && !bothFit),
+    chatCompact: canvasVisible || previewVisible || (infoVisible && !bothFit),
   };
 }

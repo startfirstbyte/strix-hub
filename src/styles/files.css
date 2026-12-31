@@ -1,16 +1,44 @@
 /* File */
 .md { line-height: 1.7; }
 .md h1, .md h2, .md h3 { margin: 16px 0 8px; }
-.viewer-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 8px; }
 .snippet { background: var(--sunk); border-radius: 8px; padding: 10px 12px; position: relative; }
 .page { padding: 32px; max-width: 860px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
-/* See file from file chip: line number, highlight the agent line mentioned (#67). */
-.fv-lines { font-size: 13px; line-height: 1.55; }
-.fv-line { display: block; padding-right: 8px; }
-.fv-line.hit { background: var(--accent-soft); }
-.fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }
 
 /* Compact size of every text field in the app; colors and borders come from base.css. */
 .field { padding: 6px 8px; border-radius: 6px; font-size: 13px; }
 .field.field-sm { padding: 4px 8px; border-radius: 6px; font-size: 12px; }
 
+
+/* Room preview */
+.pv-panel { flex: 1; min-width: 360px; display: flex; flex-direction: column; background: var(--surface); }
+.pv-head { display: flex; flex: none; align-items: center; gap: 8px; height: 40px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); }
+.pv-head > svg { flex: none; color: var(--ink-2); }
+.pv-head h2 { min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+.pv-head .grow { flex: 1; }
+.pv-range { flex: none; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; padding: 0 8px; border-radius: 6px; background: var(--accent-soft); color: var(--ink); }
+.pv-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 38px; padding: 3px 8px 3px 12px; background: var(--ground); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.pv-path { flex: 1 1 150px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-left: auto; }
+.pv-zoom { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.pv-body { flex: 1; min-height: 0; overflow: auto; }
+.pv-body, .pv-stage, .pv-body > .md-table, .main:has(> .pv-panel) .scroll { scrollbar-color: var(--line) transparent; }
+.pv-body > .md-table { height: 100%; max-height: none; }
+.pv-code { padding: 8px 0; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; line-height: 1.7; }
+.pv-line { display: grid; grid-template-columns: 52px minmax(0, 1fr); width: max-content; min-width: 100%; }
+.pv-line.hit { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.pv-no { padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
+.pv-text { white-space: pre; padding-right: 16px; }
+.pv-code.is-wrap .pv-line { width: auto; }
+.pv-code.is-wrap .pv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-stage { display: flex; height: 100%; overflow: auto; background-color: var(--ground); background-image: conic-gradient(var(--sunk) 25%, transparent 0 50%, var(--sunk) 0 75%, transparent 0); background-size: 20px 20px; }
+.pv-stage.is-plain { background: var(--surface); }
+.pv-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Auto margins keep the top left reachable when zoomed in. */
+.pv-stage > img { flex: none; margin: auto; max-width: none; }
+/* The chip, card or frame button whose content the panel is showing. */
+.file-chip[aria-pressed="true"], .card-file[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.side-panel ~ .pv-panel { min-width: 320px; }
+.splitter + .pv-panel { border-left: 0; }
+.pv-md { width: 100%; border: none; }
+.pv-body > p { margin: 16px; overflow-wrap: anywhere; }
+.task-file[aria-pressed="true"], .msg-img-btn[aria-pressed="true"] { outline: 2px solid var(--accent); }

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<meta name="strix:group" content="Preview panel">
+<title>Strix — Preview panel · Diagram and table</title>
+<!-- Expand opens a diagram or a table in the preview panel instead of a popup. Run it and use Expand on the table in the chat to switch; 06-Table shows that state. Sample data. -->
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  /* Layout and demo behavior only. Visual values come from kit.css. */
+  .i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body class="room-preview compact-room flat-chat app-shell">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></symbol><symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></symbol><symbol id="i-canvas" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M17 8h1M17 11h1"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></symbol><symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></symbol><symbol id="i-codex" viewBox="0 0 24 24"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></symbol><symbol id="i-graph" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M10 7h7v7"/></symbol><symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 4v16"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol></svg>
+<header class="app-header">
+  <button type="button" class="btn icon-btn-sm nav-toggle" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+  <div class="header-content"><header class="room-head">
+    <div class="room-crumb"><span class="crumb-folder">walker</span><span class="crumb-sep" aria-hidden="true">/</span><h1 class="crumb-title">Walk cycle tuning</h1></div>
+    <div class="header-add"></div>
+    <div class="header-providers"><button type="button" class="compact-pill">Providers <span class="provider-count">2</span><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button></div>
+    <div class="head-actions">
+      <button type="button" class="btn icon-btn-sm" aria-label="Room info" title="Room info" aria-pressed="false"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-branch"/></svg></button>
+      <button type="button" class="btn icon-btn-sm" aria-label="Canvas" title="Canvas"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-canvas"/></svg></button>
+    </div>
+  </header></div>
+  <div class="window-controls">
+    <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
+    <button type="button" class="win-btn is-close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+  </div>
+</header>
+<div class="app-body">
+<nav class="nav chat-sidebar" aria-label="Rooms">
+  <div class="nav-actions">
+    <button type="button" class="btn"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-plus"/></svg><span>New room</span></button>
+    <button type="button" class="btn"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-plug"/></svg><span>Connections</span></button>
+  </div>
+  <div class="nav-groups">
+    <div class="nav-group"><button type="button" class="nav-project" aria-expanded="true">walker<svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item" aria-current="page"><span class="nav-title"><span>Walk cycle tuning</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Foot sliding on slopes</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Export frames</span></span></button></div>
+    </div>
+    <div class="nav-group"><button type="button" class="nav-project" aria-expanded="true">sample-app<svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Security review</span></span></button></div>
+    </div>
+  </div>
+</nav>
+<div class="nav-divider" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+<main class="panel-host">
+  <section class="room with-panel" id="room" aria-label="Room">
+    <div class="chat-shell">
+      <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Messages"><div class="timeline">
+        <div class="me"><div class="bubble"><div class="msg-body">Draw how a frame is built, from input to screen.</div></div><div class="meta">11:00</div></div><article class="provider-reply"><div class="msg-head"><span class="prov-badge c-codex" aria-hidden="true"><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-codex"/></svg></span><b class="c-codex">Codex</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">This is one frame. It loops back to the input.</div></div><div class="md-reply"><div class="md-frame"><div class="md-frame-head"><span class="md-frame-title">Graph · Mermaid</span><span class="md-frame-actions"><button type="button" class="mini-act" data-copy>Copy</button><button type="button" class="mini-act" data-open="graph" aria-pressed="true">Expand</button></span></div><div class="md-graph-scroll"><svg width="360" height="52" viewBox="0 0 360 52" role="img" aria-label="Diagram thumbnail"><rect x="2" y="8" width="88" height="36" style="rx:var(--r)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="46" y="31" text-anchor="middle" font-size="12" fill="var(--ink)">Input</text><rect x="136" y="8" width="88" height="36" style="rx:var(--r)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="180" y="31" text-anchor="middle" font-size="12" fill="var(--ink)">Planner</text><rect x="270" y="8" width="88" height="36" style="rx:var(--r)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="314" y="31" text-anchor="middle" font-size="12" fill="var(--ink)">Pose</text><path d="M90 26H136M224 26H270" stroke="var(--line-strong)" stroke-width="2"/></svg></div></div></div></div><div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">11:02</span></div></article><div class="me"><div class="bubble"><div class="msg-body">And the joint angles at each key pose?</div></div><div class="meta">11:04</div></div><article class="provider-reply"><div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true"><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-claude"/></svg></span><b class="c-claude">Claude</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">All joints at the four key poses, with limits.</div></div><div class="md-reply"><div class="md-frame"><div class="md-frame-head"><span class="md-frame-title">Table · 10 columns × 12 rows</span><span class="md-frame-actions"><button type="button" class="mini-act" data-copy>Copy</button><button type="button" class="mini-act" data-open="table" aria-pressed="false">Expand</button></span></div><div class="md-table-scroll"><table><thead><tr><th>Joint</th><th>Contact</th><th>Down</th><th>Passing</th><th>Up</th><th>Min</th></tr></thead><tbody><tr><td>Hip L</td><td>25°</td><td>20°</td><td>0°</td><td>−10°</td><td>−15°</td></tr><tr><td>Knee L</td><td>3°</td><td>18°</td><td>8°</td><td>2°</td><td>3°</td></tr><tr><td>Ankle L</td><td>0°</td><td>−8°</td><td>5°</td><td>12°</td><td>−20°</td></tr></tbody></table></div></div></div></div><div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">11:06</span></div></article>
+      </div></div>
+      <div class="composer">
+        <form class="chat-composer" id="composer">
+          <label class="sr" for="msg">Message</label>
+          <textarea class="field" id="msg" rows="2" placeholder="Write a message or @mention…">Raise knee R at passing to</textarea>
+          <div class="row chat-composer-actions">
+            <div class="row"><button type="button" class="btn icon-btn" aria-label="Attach files"><svg class="i" width="18" height="18" aria-hidden="true"><use href="#i-clip"/></svg></button><span class="muted small">Default: Codex</span></div>
+            <div class="row chat-composer-submit"><button type="submit" class="pri icon-btn" aria-label="Send"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-send"/></svg></button></div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+  <div class="splitter" id="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize preview" title="Drag to resize, double-click to reset"></div>
+  <aside class="pv-panel" id="preview" aria-label="Expanded diagram or table">
+<div data-view="graph" class="col grow" style="gap:0;min-height:0"><div class="pv-head"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-graph"/></svg><h2 class="cut">Graph · Mermaid</h2><span class="grow"></span><button type="button" class="btn icon-btn-sm" data-close aria-label="Close preview" title="Close preview (Esc)"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="pv-tools"><span class="pv-path" title="From Codex’s reply, 11:02">From Codex’s reply, 11:02</span><span class="pv-actions"><button type="button" class="mini-act" data-zoom="out" aria-label="Zoom out">−</button><span class="pv-zoom" aria-live="polite">100%</span><button type="button" class="mini-act" data-zoom="in" aria-label="Zoom in">+</button><button type="button" class="mini-act" data-zoom="fit" aria-pressed="true">Fit</button><button type="button" class="mini-act" data-zoom="full" aria-pressed="false">100%</button><button type="button" class="mini-act" data-copy>Copy</button></span></div><div class="pv-body"><div class="pv-stage is-plain" tabindex="0" role="region" aria-label="Diagram"><svg width="820" height="610" viewBox="0 0 820 610" role="img" aria-label="Gait pipeline from input to renderer, looping each frame"><defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--line-strong)"/></marker></defs><path d="M240 76H312" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M420 112V192" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M320 76L240 220" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M420 272V352" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M140 272C140 396 220 396 312 396" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M520 396H592" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M700 432V512" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><path d="M600 556H20V76H32" fill="none" stroke="var(--line-strong)" stroke-width="2" marker-end="url(#tip)"/><rect x="40" y="40" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="140" y="72" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Input</text><text x="140" y="96" text-anchor="middle" font-size="14" fill="var(--muted)">speed, slope</text><rect x="320" y="40" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="420" y="72" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Phase clock</text><text x="420" y="96" text-anchor="middle" font-size="14" fill="var(--muted)">0 → 1</text><rect x="320" y="200" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="420" y="232" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Foot planner</text><text x="420" y="256" text-anchor="middle" font-size="14" fill="var(--muted)">stance / swing</text><rect x="40" y="200" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="140" y="232" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Hip offset</text><text x="140" y="256" text-anchor="middle" font-size="14" fill="var(--muted)">two dips</text><rect x="320" y="360" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="420" y="392" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">IK solver</text><text x="420" y="416" text-anchor="middle" font-size="14" fill="var(--muted)">knee limit</text><rect x="600" y="360" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="700" y="392" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Pose</text><text x="700" y="416" text-anchor="middle" font-size="14" fill="var(--muted)">both legs</text><rect x="600" y="520" width="200" height="72" style="rx:var(--r-md)" fill="var(--sunk)" stroke="var(--line-strong)"/><text x="700" y="552" text-anchor="middle" font-size="18" font-weight="600" fill="var(--ink)">Renderer</text><text x="700" y="576" text-anchor="middle" font-size="14" fill="var(--muted)">60 fps</text><text x="40" y="540" font-size="14" fill="var(--muted)">next frame</text></svg></div></div><div class="pv-foot"><span>Mermaid · 7 nodes</span><span>Copy takes the Mermaid source</span></div></div><div data-view="table" class="col grow" style="gap:0;min-height:0" hidden><div class="pv-head"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-table"/></svg><h2 class="cut">Table · 10 columns × 12 rows</h2><span class="grow"></span><button type="button" class="btn icon-btn-sm" data-close aria-label="Close preview" title="Close preview (Esc)"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="pv-tools"><span class="pv-path" title="From Claude’s reply, 11:06">From Claude’s reply, 11:06</span><span class="pv-actions"><button type="button" class="mini-act" data-copy>Copy</button></span></div><div class="pv-body"><div class="md-table-scroll" tabindex="0" role="region" aria-label="Joint angles"><table><thead><tr><th>Joint</th><th>Contact</th><th>Down</th><th>Passing</th><th>Up</th><th>Min</th><th>Max</th><th>Easing</th><th>Driven by</th><th>Note</th></tr></thead><tbody><tr><td>Hip L</td><td>25°</td><td>20°</td><td>0°</td><td>−10°</td><td>−15°</td><td>30°</td><td>Linear</td><td>Foot planner</td><td>Leads the step</td></tr><tr><td>Knee L</td><td>3°</td><td>18°</td><td>8°</td><td>2°</td><td>3°</td><td>135°</td><td>Smooth</td><td>IK solver</td><td>Snaps above 1.2×</td></tr><tr><td>Ankle L</td><td>0°</td><td>−8°</td><td>5°</td><td>12°</td><td>−20°</td><td>18°</td><td>Smooth</td><td>IK solver</td><td>Flat in stance</td></tr><tr><td>Hip R</td><td>−10°</td><td>−5°</td><td>20°</td><td>28°</td><td>−15°</td><td>30°</td><td>Linear</td><td>Foot planner</td><td>Half a cycle behind</td></tr><tr><td>Knee R</td><td>8°</td><td>40°</td><td>62°</td><td>25°</td><td>3°</td><td>135°</td><td>Smooth</td><td>IK solver</td><td>Swing clearance</td></tr><tr><td>Ankle R</td><td>−15°</td><td>−4°</td><td>2°</td><td>4°</td><td>−20°</td><td>18°</td><td>Smooth</td><td>IK solver</td><td>Toe off</td></tr><tr><td>Spine</td><td>4°</td><td>5°</td><td>4°</td><td>3°</td><td>0°</td><td>8°</td><td>Sine</td><td>Hip offset</td><td>Small counter lean</td></tr><tr><td>Shoulder L</td><td>−18°</td><td>−12°</td><td>2°</td><td>15°</td><td>−30°</td><td>30°</td><td>Sine</td><td>Phase clock</td><td>Against hip L</td></tr><tr><td>Shoulder R</td><td>18°</td><td>12°</td><td>−2°</td><td>−15°</td><td>−30°</td><td>30°</td><td>Sine</td><td>Phase clock</td><td>Against hip R</td></tr><tr><td>Elbow L</td><td>12°</td><td>14°</td><td>18°</td><td>24°</td><td>5°</td><td>60°</td><td>Smooth</td><td>Shoulder</td><td>Follows late</td></tr><tr><td>Elbow R</td><td>24°</td><td>20°</td><td>16°</td><td>12°</td><td>5°</td><td>60°</td><td>Smooth</td><td>Shoulder</td><td>Follows late</td></tr><tr><td>Head</td><td>0°</td><td>1°</td><td>0°</td><td>−1°</td><td>−5°</td><td>5°</td><td>Sine</td><td>Spine</td><td>Stays level</td></tr></tbody></table></div></div><div class="pv-foot"><span>Header stays while scrolling; wide tables scroll sideways</span><span>Copy takes Markdown</span></div></div>
+  </aside>
+</main>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const preview = $("#preview"), bar = $("#splitter");
+
+function setOpen(open) {
+  preview.hidden = bar.hidden = !open;
+  if (!open) $$("[data-open], [data-reopen]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+}
+$$("[data-close]").forEach((b) => b.addEventListener("click", () => { setOpen(false); $("#msg").focus(); }));
+preview.addEventListener("keydown", (e) => { if (e.key === "Escape") { setOpen(false); $("#msg").focus(); } });
+
+/* Zoom: "fit" follows the panel width, a number is a share of the image's own size. */
+function layoutZoom(view) {
+  const svg = view.querySelector(".pv-stage > svg");
+  if (!svg || view.hidden || !svg.parentElement.clientWidth) return;
+  const [, , w, h] = svg.getAttribute("viewBox").split(" ").map(Number);
+  const stage = svg.parentElement;
+  const fit = Math.min(1, (stage.clientWidth - 32) / w, (stage.clientHeight - 32) / h);
+  const scale = view.dataset.zoom === "fit" || !view.dataset.zoom ? fit : Number(view.dataset.zoom);
+  svg.style.width = `${Math.round(w * scale)}px`;
+  svg.style.height = `${Math.round(h * scale)}px`;
+  view.querySelector(".pv-zoom").textContent = `${Math.round(scale * 100)}%`;
+  view.dataset.scale = scale;
+  view.querySelector('[data-zoom="fit"]').setAttribute("aria-pressed", String(!view.dataset.zoom || view.dataset.zoom === "fit"));
+  view.querySelector('[data-zoom="full"]')?.setAttribute("aria-pressed", String(view.dataset.zoom === "1"));
+}
+const views = $$("[data-view]").length ? $$("[data-view]") : [preview];
+const layoutAll = () => views.forEach(layoutZoom);
+views.forEach((view) => view.addEventListener("click", (e) => {
+  const action = e.target.closest("button[data-zoom]")?.dataset.zoom;
+  if (!action) return;
+  const now = Number(view.dataset.scale || 1);
+  view.dataset.zoom = action === "fit" ? "fit" : action === "full" ? "1" : String(Math.min(4, Math.max(.25, now + (action === "in" ? .25 : -.25))));
+  layoutZoom(view);
+}));
+new ResizeObserver(layoutAll).observe(preview);
+
+$$("[data-wrap]").forEach((b) => b.addEventListener("click", () => {
+  const on = $(".pv-code").classList.toggle("is-wrap");
+  b.setAttribute("aria-pressed", String(on));
+}));
+$$("[data-copy]").forEach((b) => b.addEventListener("click", () => {
+  b.textContent = "Copied";
+  setTimeout(() => { b.textContent = "Copy"; }, 1200);
+}));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => {
+  $$("[data-mode]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+  $$("[data-pane]").forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.mode; });
+}));
+
+/* A chip or an Expand button swaps the panel's content; the chat keeps its draft and scroll. */
+function show(target) {
+  setOpen(true);
+  $$("[data-view]").forEach((v) => { v.hidden = v.dataset.view !== target; });
+  $$("[data-open]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.open === target)));
+  layoutAll();
+}
+$$("[data-open]").forEach((b) => b.addEventListener("click", () => show(b.dataset.open)));
+$$("[data-reopen]").forEach((b) => b.addEventListener("click", () => { setOpen(true); b.setAttribute("aria-pressed", "true"); layoutAll(); }));
+
+const resize = (width) => {
+  const host = bar.parentElement;
+  const side = $("#info")?.offsetWidth ?? 0;
+  const max = host.clientWidth - 320 - bar.offsetWidth - side;
+  preview.style.setProperty("--pv-width", `${Math.round(Math.max(320, Math.min(max, width)))}px`);
+};
+bar.onpointerdown = (e) => bar.setPointerCapture(e.pointerId);
+bar.onpointermove = (e) => { if (bar.hasPointerCapture(e.pointerId)) resize(preview.getBoundingClientRect().right - e.clientX - bar.offsetWidth / 2); };
+bar.ondblclick = () => preview.style.removeProperty("--pv-width");
+bar.onkeydown = (e) => {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); resize(preview.offsetWidth + (e.key === "ArrowLeft" ? 16 : -16)); }
+};
+$("#composer").onsubmit = (e) => e.preventDefault();
+/* Once now, so a still capture is right, and again when the fonts change the line heights. */
+const settle = () => {
+  layoutAll();
+  $("#scroll").scrollTop = $("#scroll").scrollHeight;
+  $("#msg").focus({ preventScroll: true });
+};
+settle();
+document.fonts.ready.then(settle);
+</script>
+</body>
+</html>

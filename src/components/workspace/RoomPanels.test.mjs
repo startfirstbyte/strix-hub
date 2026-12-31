@@ -11,11 +11,11 @@ const NARROW = 880;
 /** What the default sidebar leaves in a window of 1280px, such as a 2560px screen at 200%. */
 const LAPTOP = 1001;
 /** Left and right edge of each pane in a workspace of 1200px. */
-const EDGES = { room: [0, 420], splitter: [420, 427], "side-panel": [427, 767], canvas: [767, 1200] };
+const EDGES = { room: [0, 420], splitter: [420, 427], "side-panel": [427, 767], canvas: [767, 1200], "pv-panel": [767, 1200] };
 
 const firstClass = (el) => el.className.split(" ")[0];
 
-async function renderRoom(t, startWidth, stored = new Map()) {
+async function renderRoom(t, startWidth, stored = new Map(), messages = []) {
   const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
   document.oninput = null;
   const rootEl = document.getElementById("root");
@@ -55,7 +55,11 @@ async function renderRoom(t, startWidth, stored = new Map()) {
       unobserve() {}
       disconnect() { observers.delete(this.callback); }
     },
-    getComputedStyle: (el) => ({ minWidth: { "side-panel": "340px", canvas: "360px" }[firstClass(el)] ?? "0px" }),
+    getComputedStyle: (el) => ({
+      minWidth: { "side-panel": "340px", canvas: "360px" }[firstClass(el)] ?? "0px",
+      getPropertyValue: () => "",
+    }),
+    DOMParser: class { parseFromString() { return { querySelector: () => null }; } },
     localStorage: {
       getItem: (key) => stored.get(key) ?? null,
       setItem: (key, value) => stored.set(key, value),
@@ -82,6 +86,7 @@ async function renderRoom(t, startWidth, stored = new Map()) {
       if (path === "/rooms/demo/canvas") {
         return Promise.resolve({ version: 1, pages: [{ name: "Home", boards: [{ file: "index.html", width: 100, height: 100 }] }] });
       }
+      if (path.startsWith("/rooms/demo/messages?")) return Promise.resolve(messages);
       if (path.endsWith("/env")) return Promise.resolve(null);
       return Promise.resolve([]);
     },
@@ -90,6 +95,16 @@ async function renderRoom(t, startWidth, stored = new Map()) {
     configFile: false,
     optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, watch: null, ws: false },
+    // Mermaid measures text in a real browser. A fixed drawing is enough for the panel.
+    ssr: { noExternal: ["mermaid"] },
+    plugins: [{
+      name: "mermaid-stub",
+      enforce: "pre",
+      resolveId: (id) => (id === "mermaid" ? "\0mermaid-stub" : null),
+      load: (id) => (id === "\0mermaid-stub"
+        ? `export default { initialize() {}, render: async () => ({ svg: '<svg viewBox="0 0 200 100"></svg>' }) };`
+        : null),
+    }],
   });
   t.after(() => server.close());
   const { default: Room } = await server.ssrLoadModule("/src/components/workspace/Room.tsx");
@@ -239,4 +254,129 @@ test("the open panels are saved for the room and come back without sliding", asy
 test("a stored value that names no panel is ignored", async (t) => {
   const room = await renderRoom(t, WIDE, new Map([["strix.sidePanels.demo", '{"canvasFull":true}']]));
   assert.deepEqual(room.panes(), ["room"]);
+});
+
+test("attachment preview keeps chat usable and restores the same Canvas without saving preview", async (t) => {
+  const stored = new Map();
+  const file = { id: 42, path: "notes.txt", name: "notes.txt", mime: "text/plain", bytes: 10 };
+  const room = await renderRoom(t, WIDE, stored, [
+    { id: 1, kind: "chat", from: "You", body: "Notes", created_at: 1, attachments: [file] },
+  ]);
+  const input = room.chat.querySelector(".composer textarea");
+  const card = room.chat.querySelector(".card-file");
+  await room.click("Open canvas");
+  const canvas = room.canvas();
+  const start = room.slides.length;
+  await act(async () => card.click());
+  assert.deepEqual(room.panes(), ["room", "splitter", "pv-panel", "canvas (hidden)"]);
+  assert.equal(room.chat.parentElement.querySelector(".scrim"), null);
+  assert.equal(card.getAttribute("aria-pressed"), "true");
+  assert.equal(room.chat.querySelector(".composer textarea"), input);
+  assert.ok(input && !input.disabled);
+  assert.equal(stored.get("strix.sidePanels.demo"), '["canvas"]');
+  await room.click("Close preview");
+  assert.deepEqual(room.panes(), ["room", "splitter", "canvas"]);
+  assert.equal(room.canvas(), canvas);
+  assert.equal(room.slides.length, start);
+  assert.equal(card.getAttribute("aria-pressed"), "false");
+});
+
+const reply = [
+  "| File | Note |",
+  "|---|---|",
+  "| [notes.md](/work/notes.md) | plan |",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  A --> B",
+  "```",
+].join("\n");
+
+test("Expand opens a table or diagram in the preview panel, and a chip in a cell opens there too", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map(), [{ id: 1, kind: "chat", from: "Codex", body: reply, created_at: 1 }]);
+  const root = room.chat.parentElement;
+  const expands = () => Array.from(room.chat.querySelectorAll("button")).filter((b) => b.textContent === "Expand");
+  const panel = () => root.querySelector(".pv-panel");
+  const actions = () => Array.from(panel().querySelectorAll(".pv-tools button"), (b) => b.getAttribute("aria-label") ?? b.textContent);
+  // The diagram is drawn after Mermaid loads.
+  for (let i = 0; i < 100 && expands().length < 2; i++) await act(() => new Promise((done) => setTimeout(done, 10)));
+  const [table, graph] = expands();
+  assert.equal(table.getAttribute("aria-haspopup"), null);
+
+  // linkedom tracks no focus, so the last focused element stands in for it.
+  Object.defineProperty(root.ownerDocument, "activeElement", { configurable: true, get: () => room.lastFocused() ?? null });
+  await act(async () => table.click());
+  assert.equal(root.querySelector("dialog"), null);
+  assert.equal(panel().querySelector("h2").textContent, "Table · 2 columns × 1 row");
+  assert.deepEqual(actions(), ["Copy"]);
+  assert.equal(table.getAttribute("aria-pressed"), "true");
+
+  const chip = panel().querySelector("td button.file-chip");
+  chip.focus();
+  await act(async () => chip.click());
+  assert.equal(panel().querySelector("h2").textContent, "notes.md");
+  assert.equal(table.getAttribute("aria-pressed"), "false");
+  await room.click("Close preview");
+  assert.ok(room.lastFocused() === table, "focus returns to what first opened the panel");
+
+  await act(async () => graph.click());
+  assert.equal(root.querySelector("dialog"), null);
+  assert.equal(panel().querySelector("h2").textContent, "Graph · Mermaid");
+  assert.deepEqual(actions(), ["Zoom out", "Zoom in", "Fit", "100%", "Copy"]);
+  assert.equal(panel().querySelector(".pv-zoom").textContent, "100%");
+  assert.equal(graph.getAttribute("aria-pressed"), "true");
+  await room.click("Zoom in");
+  assert.equal(panel().querySelector(".pv-zoom").textContent, "125%");
+});
+
+const notes = { id: 42, path: "notes.txt", name: "notes.txt", mime: "text/plain", bytes: 10 };
+
+test("closing the preview focuses the message box when the button that opened it is gone", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map(), [
+    { id: 1, kind: "chat", from: "You", body: "Notes", created_at: 1, attachments: [notes] },
+  ]);
+  const { ownerDocument } = room.chat;
+  const input = room.chat.querySelector("#msg");
+  const card = room.chat.querySelector(".card-file");
+  // linkedom tracks no focus, so the test says what has it.
+  let active = () => room.lastFocused() ?? null;
+  Object.defineProperty(ownerDocument, "activeElement", { configurable: true, get: () => active() });
+
+  // WebKit leaves the body focused when nothing was.
+  active = () => ownerDocument.body;
+  await act(async () => card.click());
+  let start = room.slides.length;
+  await room.click("Close preview");
+  assert.ok(room.lastFocused() === input, "the body is no place to return to");
+  await act(async () => room.slides[start].onfinish());
+
+  active = () => room.lastFocused() ?? null;
+  await act(async () => card.click());
+  card.remove();
+  start = room.slides.length;
+  await room.click("Close preview");
+  assert.ok(room.lastFocused() === input, "a virtualized row took the button with it");
+});
+
+test("closing a preview that hides Canvas in a narrow window forgets the artboard to show", async (t) => {
+  const room = await renderRoom(t, NARROW, new Map(), [
+    { id: 1, kind: "chat", from: "Codex", body: "See .strix/canvas/Home/missing.html", created_at: 1, attachments: [notes] },
+  ]);
+  // Canvas reports a missing artboard each time it is asked to show it.
+  const report = () => room.canvas().querySelector(".canvas-flash")?.textContent;
+  const settle = () => act(() => new Promise((done) => setTimeout(done, 50)));
+  await act(async () => room.chat.querySelector("button.file-chip").click());
+  await settle();
+  assert.equal(report(), "Home/missing.html is not in the canvas");
+
+  await act(async () => room.chat.querySelector(".card-file").click());
+  assert.deepEqual(room.panes(), ["room", "splitter", "pv-panel", "canvas (hidden)"]);
+  const start = room.slides.length;
+  await room.click("Close preview");
+  await act(async () => room.slides[start].onfinish());
+  assert.deepEqual(room.panes(), ["room"]);
+
+  await room.click("Open canvas");
+  await settle();
+  assert.equal(report(), undefined);
 });

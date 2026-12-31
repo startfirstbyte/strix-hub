@@ -1,6 +1,6 @@
 // Pure rules for the panels beside the chat, without runtime imports so `node --test` can load them directly.
 
-export type SidePanel = "info" | "canvas";
+export type SidePanel = "info" | "canvas" | "preview";
 
 export interface SidePanels {
   /** Panels the user opened, the last opened one at the end. */
@@ -23,7 +23,9 @@ export function parseOpenedPanels(value: unknown): SidePanel[] {
 
 /** Without room for both panels, only the last opened one shows. */
 export function shownPanels({ opened }: SidePanels, bothFit: boolean): readonly SidePanel[] {
-  return bothFit ? opened : opened.slice(-1);
+  if (!bothFit) return opened.slice(-1);
+  const latest = opened.filter((panel) => panel !== "info").at(-1);
+  return opened.filter((panel) => panel === "info" || panel === latest);
 }
 
 export function openPanel(panels: SidePanels, panel: SidePanel): SidePanels {
@@ -34,7 +36,9 @@ export function openPanel(panels: SidePanels, panel: SidePanel): SidePanels {
 /** Closing the only panel that shows also closes the one behind it, so the chat gets its room back. */
 export function closePanel(panels: SidePanels, panel: SidePanel, bothFit: boolean): SidePanels {
   if (!shownPanels(panels, bothFit).includes(panel)) return panels;
-  return { opened: bothFit ? panels.opened.filter((other) => other !== panel) : [], closing: panel };
+  const opened = bothFit ? panels.opened.filter((other) => other !== panel) : [];
+  const swap = panel !== "info" && opened.some((other) => other !== "info");
+  return { opened, closing: swap ? null : panel };
 }
 
 export function finishClosing(panels: SidePanels): SidePanels {

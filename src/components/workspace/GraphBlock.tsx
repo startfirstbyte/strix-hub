@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { graphImage, renderMermaid, zoomLevel, type GraphImage, type ZoomAction } from "../../lib/mermaid";
+import ExpandButton from "./preview/ExpandButton";
 import ExpandDialog from "./ExpandDialog";
 import { CopyButton } from "./markdown/MessageActions";
 
@@ -36,7 +37,6 @@ export default function GraphBlock({ code, fallback }: { code: string; fallback:
   );
   const [expanded, setExpanded] = useState(false);
   const [zoom, changeZoom] = useReducer(zoomLevel, 1);
-  const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -67,9 +67,7 @@ export default function GraphBlock({ code, fallback }: { code: string; fallback:
       <div className="md-frame-head">
         <span>{title}</span>
         <CopyButton text={code} />
-        <button type="button" className="mini-act" ref={trigger} aria-haspopup="dialog"
-          // WebKit does not focus a button on click, so focus it first or the dialog cannot return focus here.
-          onClick={() => { trigger.current?.focus(); setExpanded(true); }}>Expand</button>
+        <ExpandButton item={{ kind: "graph", code, image: render.image }} onDialog={() => setExpanded(true)} />
       </div>
       <Graph image={render.image} label={title} zoom={1} />
       {expanded && (

@@ -42,7 +42,7 @@ function measure(bar: HTMLElement, min: number, remaining: number, limit: number
   // Room info can sit between the chat and Canvas. A pane that does not shrink keeps its width, others keep their minimum.
   let reserved = 0;
   for (let next = chat.nextElementSibling as HTMLElement | null; next; next = next.nextElementSibling as HTMLElement | null) {
-    if (next === bar) continue;
+    if (next === bar || next.hidden) continue;
     const { flexShrink, minWidth } = getComputedStyle(next);
     reserved += flexShrink === "0" ? next.offsetWidth : parseFloat(minWidth) || 0;
   }

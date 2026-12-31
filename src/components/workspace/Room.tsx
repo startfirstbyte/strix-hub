@@ -6,7 +6,9 @@ import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "../shared/Splitter";
 import { useProviderChanges } from "../inspector/useProviderChanges";
-import FileViewer from "../inspector/FileViewer";
+import { OpenFileContext } from "./markdown/inline";
+import PreviewPanel from "./preview/PreviewPanel";
+import { OpenPreviewContext, previewKey, type PreviewItem } from "./preview/previewItem";
 import RoomInfoPanel from "../inspector/RoomInfoPanel";
 import type { CanvasRef } from "../../lib/canvasRef";
 import type { FileRef } from "../../lib/reply";
@@ -31,14 +33,35 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
 }) {
   const [chatWidth, setChatWidth] = useChatWidth();
   const [headerPopover, setHeaderPopover] = useState<HeaderPopover | null>(null);
-  const [file, setFile] = useState<Attachment | null>(null);
-  const [localFile, setLocalFile] = useState<FileRef | null>(null);
+  const [preview, setPreview] = useState<{ item: PreviewItem; serial: number } | null>(null);
+  const trigger = useRef<Element | null>(null);
   const chatPane = useRef<HTMLElement>(null);
   const infoButton = useRef<HTMLButtonElement>(null);
   // A new object per click, so a second click on the same mention selects it again.
   const [revealBoard, setRevealBoard] = useState<CanvasRef | null>(null);
   const side = useSidePanels(code, chatPane, () => setRevealBoard(null));
   const { open: openPanel } = side;
+  const openPreview = useCallback((item: PreviewItem) => {
+    // A chip inside the panel is replaced with its content, so Close returns to what first opened the panel.
+    const focused = document.activeElement;
+    if (!focused?.closest(".pv-panel")) trigger.current = focused;
+    setPreview((current) => ({ item, serial: (current?.serial ?? 0) + 1 }));
+    openPanel("preview");
+  }, [openPanel]);
+  const openFile = useCallback((file: Attachment) => openPreview({ kind: "file", file }), [openPreview]);
+  const openPath = useCallback((file: FileRef) => openPreview({ kind: "local", file }), [openPreview]);
+  const activeKey = side.previewOpen && preview ? previewKey(preview.item) : null;
+  const previewOpener = useMemo(() => ({ activeKey, open: openPreview }), [activeKey, openPreview]);
+  const widePanelVisible = side.canvasVisible || side.previewVisible;
+
+  function closePreview() {
+    side.close("preview");
+    const opener = trigger.current;
+    // A virtualized chat row takes its button with it, and WebKit leaves the body focused when nothing was.
+    if (opener instanceof window.HTMLElement && opener.isConnected && opener !== document.body) opener.focus();
+    else chatPane.current?.querySelector<HTMLElement>("#msg")?.focus({ preventScroll: true });
+  }
+
   const openCanvas = useCallback((ref: CanvasRef) => {
     setRevealBoard({ ...ref });
     openPanel("canvas");
@@ -120,7 +143,7 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
   ];
   let chatPaneStyle: CSSProperties | undefined;
   if (side.canvasFull) chatPaneStyle = { display: "none" };
-  else if (side.canvasVisible) chatPaneStyle = { flexBasis: chatWidth };
+  else if (widePanelVisible) chatPaneStyle = { flexBasis: chatWidth };
   else if (side.chatCompact) chatPaneStyle = { flex: "1 1 0" };
 
   function closeInfo() {
@@ -146,34 +169,41 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <OpenCanvasContext.Provider value={canvasOpener}>
-          <Chat key={code} code={code} members={agents} files={files.data ?? EMPTY_FILES}
-            compact={side.chatCompact} hasFolder={info ? !!info.folder : undefined}
-            permissionMode={permissionModeProps}
-            loadErrors={chatLoadErrors}
-            queued={room.data?.queued ?? EMPTY_QUEUED}
-            onOpenWorktree={worktreeOffer}
-            permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
-            onChatEvent={handleChatEvent}
-            onOpenFile={setFile} onOpenPath={setLocalFile} />
-        </OpenCanvasContext.Provider>
+        <OpenPreviewContext.Provider value={previewOpener}>
+          <OpenCanvasContext.Provider value={canvasOpener}>
+            <Chat key={code} code={code} members={agents} files={files.data ?? EMPTY_FILES}
+              compact={side.chatCompact} hasFolder={info ? !!info.folder : undefined}
+              permissionMode={permissionModeProps}
+              loadErrors={chatLoadErrors}
+              queued={room.data?.queued ?? EMPTY_QUEUED}
+              onOpenWorktree={worktreeOffer}
+              permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
+              onChatEvent={handleChatEvent}
+              onOpenFile={openFile} onOpenPath={openPath} />
+          </OpenCanvasContext.Provider>
+        </OpenPreviewContext.Provider>
       </section>
-      {side.canvasVisible && !side.canvasFull && <Splitter onResize={setChatWidth} />}
+      {widePanelVisible && !side.canvasFull && <Splitter onResize={setChatWidth} />}
       {side.infoVisible && (
         <RoomInfoPanel code={code} env={env.data} error={env.error}
           projectId={env.data?.project_id ?? info?.project_id ?? null}
           onReload={async () => { await env.reload(); }}
           onClose={closeInfo} onMembers={() => setHeaderPopover("providers")} />
       )}
-      {side.infoVisible && side.canvasVisible && <Splitter label="Resize canvas" onResize={setChatWidth} />}
+      {side.infoVisible && widePanelVisible && <Splitter label={side.previewVisible ? "Resize preview" : "Resize canvas"} onResize={setChatWidth} />}
+      {side.previewVisible && preview && (
+        <OpenCanvasContext.Provider value={canvasOpener}>
+          <OpenFileContext.Provider value={openPath}>
+            <PreviewPanel key={preview.serial} item={preview.item} onClose={closePreview} />
+          </OpenFileContext.Provider>
+        </OpenCanvasContext.Provider>
+      )}
       {side.canvasMounted && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={side.canvasFull}
           hidden={!side.canvasVisible} besideInfo={side.infoOpen}
           members={activeAgents} reveal={revealBoard}
           onExpand={side.toggleCanvasFull} onClose={() => side.close("canvas")} />
       )}
-      {file && <FileViewer file={file} onClose={() => setFile(null)} />}
-      {localFile && <FileViewer local={localFile} onClose={() => setLocalFile(null)} />}
     </>
   );
 }

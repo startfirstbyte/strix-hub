@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<meta name="strix:group" content="Preview panel">
+<title>Strix — Preview panel · Code</title>
+<!-- The preview panel sits to the right of the chat. Nothing covers the chat: read the file and type at the same time. Run it to drag the splitter, toggle Wrap, copy, or close. Sample data. -->
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  /* Layout and demo behavior only. Visual values come from kit.css. */
+  .i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body class="room-preview compact-room flat-chat app-shell">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></symbol><symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></symbol><symbol id="i-canvas" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M17 8h1M17 11h1"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></symbol><symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></symbol><symbol id="i-codex" viewBox="0 0 24 24"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></symbol><symbol id="i-graph" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M10 7h7v7"/></symbol><symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 4v16"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol></svg>
+<header class="app-header">
+  <button type="button" class="btn icon-btn-sm nav-toggle" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+  <div class="header-content"><header class="room-head">
+    <div class="room-crumb"><span class="crumb-folder">walker</span><span class="crumb-sep" aria-hidden="true">/</span><h1 class="crumb-title">Walk cycle tuning</h1></div>
+    <div class="header-add"></div>
+    <div class="header-providers"><button type="button" class="compact-pill">Providers <span class="provider-count">2</span><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button></div>
+    <div class="head-actions">
+      <button type="button" class="btn icon-btn-sm" aria-label="Room info" title="Room info" aria-pressed="false"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-branch"/></svg></button>
+      <button type="button" class="btn icon-btn-sm" aria-label="Canvas" title="Canvas"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-canvas"/></svg></button>
+    </div>
+  </header></div>
+  <div class="window-controls">
+    <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
+    <button type="button" class="win-btn is-close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+  </div>
+</header>
+<div class="app-body">
+<nav class="nav chat-sidebar" aria-label="Rooms">
+  <div class="nav-actions">
+    <button type="button" class="btn"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-plus"/></svg><span>New room</span></button>
+    <button type="button" class="btn"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-plug"/></svg><span>Connections</span></button>
+  </div>
+  <div class="nav-groups">
+    <div class="nav-group"><button type="button" class="nav-project" aria-expanded="true">walker<svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item" aria-current="page"><span class="nav-title"><span>Walk cycle tuning</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Foot sliding on slopes</span></span></button></div>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Export frames</span></span></button></div>
+    </div>
+    <div class="nav-group"><button type="button" class="nav-project" aria-expanded="true">sample-app<svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="nav-row"><button type="button" class="nav-item"><span class="nav-title"><span>Security review</span></span></button></div>
+    </div>
+  </div>
+</nav>
+<div class="nav-divider" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+<main class="panel-host">
+  <section class="room with-panel" id="room" aria-label="Room">
+    <div class="chat-shell">
+      <div class="scroll" id="scroll" tabindex="0" role="region" aria-label="Messages"><div class="timeline">
+        <div class="me"><div class="bubble"><div class="msg-body">The feet look like they slide while planted. Can you check the foot path?</div></div><div class="meta">10:02</div></div><article class="provider-reply"><div class="msg-head"><span class="prov-badge c-codex" aria-hidden="true"><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-codex"/></svg></span><b class="c-codex">Codex</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-plan">Plan</span><div class="lead">I’ll read the foot path, then ask Claude to check the stance timing.</div></div></div><div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:03</span></div></article><article class="provider-reply"><div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true"><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-claude"/></svg></span><b class="c-claude">Claude</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">Found it: the planted foot did not move back at the body’s speed.</div></div><div class="md-reply"><ul><li>Fixed in <button type="button" class="file-chip" data-reopen aria-pressed="true" title="Open in the preview panel"><svg class="i" width="13" height="13" aria-hidden="true"><use href="#i-file"/></svg><span class="fc-name">gait.js</span><span class="ln">:12–24</span></button>. Stance now moves linearly; only the swing is eased.</li><li>Hip dip unchanged.</li></ul></div></div><div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:11</span></div></article><div class="me"><div class="bubble"><div class="msg-body">Show me why line 18 multiplies by speed.</div></div><div class="meta">10:14</div></div><article class="provider-reply"><div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true"><svg class="i" width="14" height="14" aria-hidden="true"><use href="#i-claude"/></svg></span><b class="c-claude">Claude</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">Line 18 scales the planted travel by speed, so a slower walk takes a shorter stride and the foot stays put on the ground.</div></div></div><div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:15</span></div></article>
+      </div></div>
+      <div class="composer">
+        <form class="chat-composer" id="composer">
+          <label class="sr" for="msg">Message</label>
+          <textarea class="field" id="msg" rows="2" placeholder="Write a message or @mention…">Looking at line 22: should the eased swing also</textarea>
+          <div class="row chat-composer-actions">
+            <div class="row"><button type="button" class="btn icon-btn" aria-label="Attach files"><svg class="i" width="18" height="18" aria-hidden="true"><use href="#i-clip"/></svg></button><span class="muted small">Default: Codex</span></div>
+            <div class="row chat-composer-submit"><button type="submit" class="pri icon-btn" aria-label="Send"><svg class="i" width="20" height="20" aria-hidden="true"><use href="#i-send"/></svg></button></div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+  <div class="splitter" id="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize preview" title="Drag to resize, double-click to reset"></div>
+  <aside class="pv-panel" id="preview" aria-label="File preview">
+<div class="pv-head"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-file"/></svg><h2 class="cut">gait.js</h2><span class="pv-range">:12–24</span><span class="grow"></span><button type="button" class="btn icon-btn-sm" data-close aria-label="Close preview" title="Close preview (Esc)"><svg class="i" width="16" height="16" aria-hidden="true"><use href="#i-x"/></svg></button></div><div class="pv-tools"><span class="pv-path" title="~/Projects/walker/src/gait.js">~/Projects/walker/src/gait.js</span><span class="pv-actions"><button type="button" class="mini-act" data-wrap aria-pressed="false">Wrap</button><button type="button" class="mini-act" data-copy>Copy</button></span></div><div class="pv-body pv-code" tabindex="0" role="region" aria-label="gait.js, lines 12 to 24 highlighted"><div class="pv-line"><span class="pv-no">1</span><span class="pv-text">// Walk cycle: one stride per full turn of the phase.</span></div><div class="pv-line"><span class="pv-no">2</span><span class="pv-text">import { clamp, lerp, TAU } from "./math.js";</span></div><div class="pv-line"><span class="pv-no">3</span><span class="pv-text">import { solveLeg } from "./ik.js";</span></div><div class="pv-line"><span class="pv-no">4</span><span class="pv-text"> </span></div><div class="pv-line"><span class="pv-no">5</span><span class="pv-text">export const STRIDE = 0.72;</span></div><div class="pv-line"><span class="pv-no">6</span><span class="pv-text">export const LIFT = 0.11;</span></div><div class="pv-line"><span class="pv-no">7</span><span class="pv-text">export const CADENCE = 1.8; // steps per second</span></div><div class="pv-line"><span class="pv-no">8</span><span class="pv-text"> </span></div><div class="pv-line"><span class="pv-no">9</span><span class="pv-text">/** Share of the cycle in which a foot stays on the ground. */</span></div><div class="pv-line"><span class="pv-no">10</span><span class="pv-text">const STANCE = 0.62;</span></div><div class="pv-line"><span class="pv-no">11</span><span class="pv-text"> </span></div><div class="pv-line hit"><span class="pv-no">12</span><span class="pv-text">/** Where a foot is at `phase`, relative to the hip. */</span></div><div class="pv-line hit"><span class="pv-no">13</span><span class="pv-text">export function footPosition(phase, speed = 1) {</span></div><div class="pv-line hit"><span class="pv-no">14</span><span class="pv-text">  const p = ((phase % 1) + 1) % 1;</span></div><div class="pv-line hit"><span class="pv-no">15</span><span class="pv-text">  if (p &lt; STANCE) {</span></div><div class="pv-line hit"><span class="pv-no">16</span><span class="pv-text">    // Planted: the foot moves back exactly as fast as the body moves forward.</span></div><div class="pv-line hit"><span class="pv-no">17</span><span class="pv-text">    const t = p / STANCE;</span></div><div class="pv-line hit"><span class="pv-no">18</span><span class="pv-text">    return { x: lerp(STRIDE / 2, -STRIDE / 2, t) * speed, y: 0 };</span></div><div class="pv-line hit"><span class="pv-no">19</span><span class="pv-text">  }</span></div><div class="pv-line hit"><span class="pv-no">20</span><span class="pv-text">  const t = (p - STANCE) / (1 - STANCE);</span></div><div class="pv-line hit"><span class="pv-no">21</span><span class="pv-text">  const eased = t * t * (3 - 2 * t);</span></div><div class="pv-line hit"><span class="pv-no">22</span><span class="pv-text">  const x = lerp(-STRIDE / 2, STRIDE / 2, eased) * speed;</span></div><div class="pv-line hit"><span class="pv-no">23</span><span class="pv-text">  return { x, y: Math.sin(t * Math.PI) * LIFT * clamp(speed, 0.4, 1.2) };</span></div><div class="pv-line hit"><span class="pv-no">24</span><span class="pv-text">}</span></div><div class="pv-line"><span class="pv-no">25</span><span class="pv-text"> </span></div><div class="pv-line"><span class="pv-no">26</span><span class="pv-text">export function hipOffset(phase) {</span></div><div class="pv-line"><span class="pv-no">27</span><span class="pv-text">  // Two dips per stride, lowest just after each heel strike.</span></div><div class="pv-line"><span class="pv-no">28</span><span class="pv-text">  return { x: 0, y: -Math.abs(Math.cos(phase * TAU)) * 0.025 };</span></div><div class="pv-line"><span class="pv-no">29</span><span class="pv-text">}</span></div><div class="pv-line"><span class="pv-no">30</span><span class="pv-text"> </span></div><div class="pv-line"><span class="pv-no">31</span><span class="pv-text">export function pose(time, speed) {</span></div><div class="pv-line"><span class="pv-no">32</span><span class="pv-text">  const phase = (time * CADENCE) / 2;</span></div><div class="pv-line"><span class="pv-no">33</span><span class="pv-text">  const hip = hipOffset(phase);</span></div><div class="pv-line"><span class="pv-no">34</span><span class="pv-text">  return {</span></div><div class="pv-line"><span class="pv-no">35</span><span class="pv-text">    hip,</span></div><div class="pv-line"><span class="pv-no">36</span><span class="pv-text">    left: solveLeg(hip, footPosition(phase, speed)),</span></div><div class="pv-line"><span class="pv-no">37</span><span class="pv-text">    right: solveLeg(hip, footPosition(phase + 0.5, speed)),</span></div><div class="pv-line"><span class="pv-no">38</span><span class="pv-text">  };</span></div><div class="pv-line"><span class="pv-no">39</span><span class="pv-text">}</span></div></div><div class="pv-foot"><span>Lines 12–24 highlighted</span><span>JavaScript · 39 lines · UTF-8</span></div>
+  </aside>
+</main>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const preview = $("#preview"), bar = $("#splitter");
+
+function setOpen(open) {
+  preview.hidden = bar.hidden = !open;
+  if (!open) $$("[data-open], [data-reopen]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+}
+$$("[data-close]").forEach((b) => b.addEventListener("click", () => { setOpen(false); $("#msg").focus(); }));
+preview.addEventListener("keydown", (e) => { if (e.key === "Escape") { setOpen(false); $("#msg").focus(); } });
+
+/* Zoom: "fit" follows the panel width, a number is a share of the image's own size. */
+function layoutZoom(view) {
+  const svg = view.querySelector(".pv-stage > svg");
+  if (!svg || view.hidden || !svg.parentElement.clientWidth) return;
+  const [, , w, h] = svg.getAttribute("viewBox").split(" ").map(Number);
+  const stage = svg.parentElement;
+  const fit = Math.min(1, (stage.clientWidth - 32) / w, (stage.clientHeight - 32) / h);
+  const scale = view.dataset.zoom === "fit" || !view.dataset.zoom ? fit : Number(view.dataset.zoom);
+  svg.style.width = `${Math.round(w * scale)}px`;
+  svg.style.height = `${Math.round(h * scale)}px`;
+  view.querySelector(".pv-zoom").textContent = `${Math.round(scale * 100)}%`;
+  view.dataset.scale = scale;
+  view.querySelector('[data-zoom="fit"]').setAttribute("aria-pressed", String(!view.dataset.zoom || view.dataset.zoom === "fit"));
+  view.querySelector('[data-zoom="full"]')?.setAttribute("aria-pressed", String(view.dataset.zoom === "1"));
+}
+const views = $$("[data-view]").length ? $$("[data-view]") : [preview];
+const layoutAll = () => views.forEach(layoutZoom);
+views.forEach((view) => view.addEventListener("click", (e) => {
+  const action = e.target.closest("button[data-zoom]")?.dataset.zoom;
+  if (!action) return;
+  const now = Number(view.dataset.scale || 1);
+  view.dataset.zoom = action === "fit" ? "fit" : action === "full" ? "1" : String(Math.min(4, Math.max(.25, now + (action === "in" ? .25 : -.25))));
+  layoutZoom(view);
+}));
+new ResizeObserver(layoutAll).observe(preview);
+
+$$("[data-wrap]").forEach((b) => b.addEventListener("click", () => {
+  const on = $(".pv-code").classList.toggle("is-wrap");
+  b.setAttribute("aria-pressed", String(on));
+}));
+$$("[data-copy]").forEach((b) => b.addEventListener("click", () => {
+  b.textContent = "Copied";
+  setTimeout(() => { b.textContent = "Copy"; }, 1200);
+}));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => {
+  $$("[data-mode]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+  $$("[data-pane]").forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.mode; });
+}));
+
+/* A chip or an Expand button swaps the panel's content; the chat keeps its draft and scroll. */
+function show(target) {
+  setOpen(true);
+  $$("[data-view]").forEach((v) => { v.hidden = v.dataset.view !== target; });
+  $$("[data-open]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.open === target)));
+  layoutAll();
+}
+$$("[data-open]").forEach((b) => b.addEventListener("click", () => show(b.dataset.open)));
+$$("[data-reopen]").forEach((b) => b.addEventListener("click", () => { setOpen(true); b.setAttribute("aria-pressed", "true"); layoutAll(); }));
+
+const resize = (width) => {
+  const host = bar.parentElement;
+  const side = $("#info")?.offsetWidth ?? 0;
+  const max = host.clientWidth - 320 - bar.offsetWidth - side;
+  preview.style.setProperty("--pv-width", `${Math.round(Math.max(320, Math.min(max, width)))}px`);
+};
+bar.onpointerdown = (e) => bar.setPointerCapture(e.pointerId);
+bar.onpointermove = (e) => { if (bar.hasPointerCapture(e.pointerId)) resize(preview.getBoundingClientRect().right - e.clientX - bar.offsetWidth / 2); };
+bar.ondblclick = () => preview.style.removeProperty("--pv-width");
+bar.onkeydown = (e) => {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); resize(preview.offsetWidth + (e.key === "ArrowLeft" ? 16 : -16)); }
+};
+$("#composer").onsubmit = (e) => e.preventDefault();
+/* Once now, so a still capture is right, and again when the fonts change the line heights. */
+const settle = () => {
+  layoutAll();
+  $("#scroll").scrollTop = $("#scroll").scrollHeight;
+  $("#msg").focus({ preventScroll: true });
+};
+settle();
+document.fonts.ready.then(settle);
+</script>
+</body>
+</html>

@@ -28,3 +28,15 @@ test("a stored value keeps only known panels, once each, in order", () => {
   assert.deepEqual(parseOpenedPanels(["canvas", "info", "canvas", "files", 3]), ["canvas", "info"]);
   assert.deepEqual(parseOpenedPanels({ opened: ["info"] }), []);
 });
+
+test("preview and canvas swap instantly while info stays open only when space permits", () => {
+  const preview = openPanel(both, "preview");
+  assert.deepEqual(shownPanels(preview, true), ["info", "preview"]);
+  assert.deepEqual(closePanel(preview, "preview", true), both);
+  const canvas = openPanel(preview, "canvas");
+  assert.deepEqual(shownPanels(canvas, true), ["info", "canvas"]);
+  assert.deepEqual(closePanel(canvas, "canvas", true), { opened: ["info", "preview"], closing: null });
+  assert.deepEqual(shownPanels(preview, false), ["preview"]);
+  assert.deepEqual(closePanel(preview, "preview", false), { opened: [], closing: "preview" });
+  assert.deepEqual(parseOpenedPanels(preview.opened), both.opened);
+});

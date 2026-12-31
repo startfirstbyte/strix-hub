@@ -1,5 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { MarkedToken, Token } from "marked";
+import { usePreviewPressed } from "../preview/previewItem";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, type FileRef } from "../../../lib/reply";
 import { CanvasChip, CanvasPath, CanvasText, OpenCanvasContext, useCanvasTarget } from "./CanvasLink";
@@ -9,6 +10,7 @@ import ExternalLink from "./ExternalLink";
 export const OpenFileContext = createContext<((f: FileRef) => void) | null>(null);
 
 function FileChip({ file, text }: { file: FileRef; text: string }) {
+  const pressed = usePreviewPressed();
   const onOpen = useContext(OpenFileContext);
   const canvas = useCanvasTarget(file.path);
   if (canvas) return <CanvasChip canvasRef={canvas.ref} path={file.path} onOpen={canvas.open} />;
@@ -25,7 +27,12 @@ function FileChip({ file, text }: { file: FileRef; text: string }) {
     return <span className="file-chip off" title={title}>{label}</span>;
   }
   return (
-    <button type="button" className="file-chip" title={`${title}\nClick to view`} onClick={() => onOpen(file)}>
+    <button type="button" aria-pressed={pressed({ kind: "local", file })} className="file-chip" title={`${title}\nClick to view`}
+      onClick={(event) => {
+        // WebKit may skip focus on click, and closing the preview returns focus here.
+        event.currentTarget.focus();
+        onOpen(file);
+      }}>
       {label}
     </button>
   );

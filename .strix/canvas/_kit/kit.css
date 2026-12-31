@@ -1473,3 +1473,38 @@ button.side-row:hover .side-row-main { color: var(--accent); }
 .qp.is-narrow .qp-choice { grid-template-columns: auto minmax(0, 1fr); padding: var(--sp-2); }
 .qp.is-narrow .qp-rec { grid-column: 2; justify-self: start; }
 .qp.is-narrow .qp-foot { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+
+/* --- Preview panel (#107). Sits at the right of the chat; non-modal.
+   Layout: .panel-host > .room.with-panel [+ .side-panel] + .splitter + .pv-panel.
+   The splitter is its only divider, and dragging it resizes the panel from its left edge. --- */
+.pv-panel { flex: 0 1 var(--pv-width, 560px); min-width: 320px; display: flex; flex-direction: column; background: var(--surface); }
+.pv-head { display: flex; flex: none; align-items: center; gap: var(--sp-2); height: 40px; padding: 0 var(--sp-1) 0 var(--sp-3); border-bottom: 1px solid var(--line); }
+.pv-head > svg { flex: none; color: var(--ink-2); }
+.pv-head h2 { min-width: 0; margin: 0; font-size: var(--fs-sm); font-weight: 600; }
+.pv-head .grow { flex: 1; }
+.pv-range { flex: none; font-family: var(--font-mono); font-size: var(--fs-xs); padding: 0 var(--sp-2); border-radius: var(--r-sm); background: var(--accent-soft); color: var(--ink); }
+.pv-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-height: 38px; padding: 3px var(--sp-2) 3px var(--sp-3); background: var(--ground); border-bottom: 1px solid var(--line); font-size: var(--fs-xs); color: var(--muted); }
+.pv-path { flex: 1 1 150px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-left: auto; }
+.pv-zoom { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.pv-body { flex: 1; min-height: 0; overflow: auto; }
+.pv-body, .pv-stage, .pv-body > .md-table-scroll, .panel-host:has(> .pv-panel) .scroll { scrollbar-color: var(--line) transparent; }
+.pv-body > .md-table-scroll { height: 100%; max-height: none; }
+.pv-code { padding: var(--sp-2) 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.7; }
+.pv-line { display: grid; grid-template-columns: 52px minmax(0, 1fr); width: max-content; min-width: 100%; }
+.pv-line.hit { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.pv-no { padding-right: var(--sp-3); text-align: right; color: var(--muted); user-select: none; }
+.pv-text { white-space: pre; padding-right: var(--sp-4); }
+.pv-code.is-wrap .pv-line { width: auto; }
+.pv-code.is-wrap .pv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-md { max-width: calc(72ch + var(--sp-6) * 2); margin-inline: auto; padding: var(--sp-5) var(--sp-6); }
+.pv-md h1 { font-size: var(--fs-xl); }
+.pv-md h2 { margin-top: var(--sp-2); padding-bottom: var(--sp-1); border-bottom: 1px solid var(--line); font-size: var(--fs-lg); }
+.pv-stage { display: flex; height: 100%; overflow: auto; background-color: var(--ground); background-image: conic-gradient(var(--sunk) 25%, transparent 0 50%, var(--sunk) 0 75%, transparent 0); background-size: 20px 20px; }
+.pv-stage.is-plain { background: var(--surface); }
+/* Auto margins center a small image and still let a zoomed one scroll from its top left. */
+.pv-stage > svg { flex: none; margin: auto; padding: var(--sp-4); box-sizing: content-box; }
+.pv-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-1) var(--sp-3); padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--line); font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.pv-note { display: inline-flex; align-items: center; padding: 0 var(--sp-2); border: 1px dashed var(--line-strong); border-radius: var(--r-pill); font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+/* The chip, card or frame button whose content the panel is showing. */
+.file-chip[aria-pressed="true"], .card-file[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
