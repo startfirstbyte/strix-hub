@@ -519,7 +519,7 @@ mod tests {
                     .unwrap();
                 hub.launch_test_agent(&room.code, Provider::Claude, &["Code"])
                     .unwrap();
-                hub.post_user(&room.code, "@Coder start").unwrap();
+                hub.post_user_to_write(&room.code, "@Coder start").unwrap();
                 room.code
             })
             .collect();
@@ -623,7 +623,7 @@ mod tests {
         let member = hub
             .launch_test_agent(&room.code, Provider::Claude, &["Code"])
             .unwrap();
-        hub.post_user(&room.code, "@Coder start").unwrap();
+        hub.post_user_to_write(&room.code, "@Coder start").unwrap();
         hub.conn()
             .execute("UPDATE members SET cli_session_id = NULL", [])
             .unwrap();

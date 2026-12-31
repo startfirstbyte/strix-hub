@@ -1,7 +1,8 @@
 use super::session::session_rollover_limit_for;
+use super::write_request::handled_user_requests;
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
 use crate::hub::answer::{SendNowBlock, send_now_block};
-use crate::hub::{Hub, TurnStart, inbox_mark_in, insert_event, member_by_id};
+use crate::hub::{Hub, TurnMarks, TurnStart, inbox_mark_in, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use crate::projects::git;
 use crate::tasks::retry::MAX_TURN_ATTEMPTS;
@@ -116,6 +117,10 @@ pub(crate) enum ReadRequests {
     ReportUnanswered,
     /// The turn failed, or the user restarted or resumed the agent: the requests wake it again.
     Redeliver,
+    /// The turn succeeded after `hub_request_write`: the requests wake it again to write.
+    RunAgainToWrite,
+    /// A read-first turn failed: the requests wake it again, and that turn writes.
+    RedeliverToWrite,
     /// The turn was stopped for good.
     Drop,
 }
@@ -136,12 +141,26 @@ impl Hub {
             Some(error) => crate::hub::record_failed_turn(&tx, member_id, error, marks.as_ref())?,
             None => false,
         };
-        let succeeded = matches!(requests, ReadRequests::ReportUnanswered);
+        let succeeded = matches!(
+            requests,
+            ReadRequests::ReportUnanswered | ReadRequests::RunAgainToWrite
+        );
+        let to_write = match requests {
+            ReadRequests::RunAgainToWrite | ReadRequests::RedeliverToWrite => {
+                let wakes = marks.as_ref().map_or(&[][..], TurnMarks::wakes);
+                handled_user_requests(&tx, member_id, wakes)?
+            }
+            ReadRequests::ReportUnanswered | ReadRequests::Redeliver | ReadRequests::Drop => {
+                Vec::new()
+            }
+        };
         match requests {
             ReadRequests::ReportUnanswered => {
                 report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
             }
-            ReadRequests::Redeliver => {
+            ReadRequests::Redeliver
+            | ReadRequests::RunAgainToWrite
+            | ReadRequests::RedeliverToWrite => {
                 // A removed member can still have a draining turn. It gets no work back.
                 tx.execute(
                     "UPDATE inbox SET delivered_at = NULL
@@ -175,6 +194,7 @@ impl Hub {
             None => Vec::new(),
         };
         tx.commit()?;
+        self.record_write_requests(member_id, &to_write);
         drop(conn);
         if !woken.is_empty() {
             self.wake_for_user(&woken);
@@ -213,12 +233,12 @@ impl Hub {
         let reopened = resumed.get(&member_id).is_some_and(|t| *t >= started);
         let stopped = cancelled || reopened;
         let error = error.filter(|_| !stopped);
-        let requests = if reopened || error.is_some() {
+        let requests = if reopened {
             ReadRequests::Redeliver
         } else if stopped {
             ReadRequests::Drop
         } else {
-            ReadRequests::ReportUnanswered
+            self.ended_turn_requests(member_id, error.is_some())
         };
         self.finish_agent_turn(member_id, error.as_deref(), requests)?;
         Ok(error)
@@ -743,10 +763,7 @@ pub(crate) fn admit_agent_turn(
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     turn.access = label_turn_access(&conn, &job, &turn)?;
-    if let Some(access) = turn.access {
-        job.can_write = access.can_write();
-        job.turn_access = Some(access);
-    }
+    hub.set_admitted_access(&mut job, &mut turn);
     let holder = writer_lock_holder(&conn, &job, running)?;
     hub.note_lock_holder(member_id, holder);
     if holder.is_some() {

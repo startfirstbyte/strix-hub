@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 #[test]
-fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
+fn a_chat_request_to_write_holds_the_writer_lock_without_a_task() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
@@ -51,9 +51,9 @@ fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     let state = hub.room_full_access_state(&room.code).unwrap().1;
     assert!(state.active);
     assert_eq!(state.eligible_member_ids, vec![codex, claude]);
-    hub.post_user(&room.code, "@Codex make the first edit")
+    hub.post_user_to_write(&room.code, "@Codex make the first edit")
         .unwrap();
-    hub.post_user(&room.code, "@Claude make the second edit")
+    hub.post_user_to_write(&room.code, "@Claude make the second edit")
         .unwrap();
     let mut running = crate::agents::RunningTurns::new();
     let cancel = CancellationToken::new();
@@ -189,8 +189,8 @@ fn changing_mode_cancels_full_access_before_another_launch() {
         .unwrap();
     hub.set_agent_session(writer, "session").unwrap();
     let mut running = crate::agents::RunningTurns::new();
-    // A turn the user woke may write, which Full access needs.
-    hub.post_user(&room.code, "@Codex start").unwrap();
+    // Full access needs a turn that may write, like one that runs a write request.
+    hub.post_user_to_write(&room.code, "@Codex start").unwrap();
     hub.grant_full_access(&room.code).unwrap();
     let cancel = CancellationToken::new();
     let (job, _) = admit_agent_turn(&hub, &mut running, writer, &cancel)
@@ -1683,6 +1683,7 @@ fn non_writers_cannot_edit_on_their_own() {
         permission_mode: None,
         turn_access: None,
         can_write: false,
+        can_request_write: false,
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
@@ -1867,6 +1868,7 @@ fn prompt_test_job() -> AgentJob {
         permission_mode: None,
         turn_access: None,
         can_write: true,
+        can_request_write: false,
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
@@ -2586,6 +2588,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
             TurnAccess::Read
         }),
         can_write,
+        can_request_write: false,
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),

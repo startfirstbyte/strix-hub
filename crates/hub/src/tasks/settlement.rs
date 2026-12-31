@@ -289,6 +289,7 @@ struct TurnSettlement<'a> {
     reply: Option<&'a str>,
     result_msg_id: Option<i64>,
     failure_reason: Option<WaitReason>,
+    write_requested: bool,
 }
 
 fn apply_turn_decision(
@@ -344,7 +345,8 @@ fn apply_turn_decision(
                     Stage::Wait(None)
                 };
                 stage_history::record(tx, ctx.task_id, stage);
-                if ctx.prior_waiting_on.is_none() {
+                // A write request runs the task again, so it needs no reminder to report.
+                if ctx.prior_waiting_on.is_none() && !ctx.write_requested {
                     woken.extend(remind_to_report(tx, ctx)?);
                 }
             }
@@ -596,6 +598,8 @@ struct EndedTurn<'a> {
     /// The tasks the member updated itself during the turn.
     updated_tasks: &'a HashSet<i64>,
     prior_waiting_on: Option<&'a str>,
+    /// The turn asked for write access, so its user requests run again.
+    write_requested: bool,
 }
 
 /// Moves the task that the turn executed, if it still can move, to its next state.
@@ -622,7 +626,8 @@ fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settle
         has_pending_permission,
         mcp_updated_this_task: updated_this_task,
         woken_by_user: ended.turn.woken_by_user,
-        reminded: asked_to_report(tx, &ended.turn.wakes, task_id)?,
+        // A turn that hands its request to a write turn has no outcome to state yet.
+        reminded: !ended.write_requested && asked_to_report(tx, &ended.turn.wakes, task_id)?,
         claude_denied: ended.claude_denied,
         reply: ended.reply,
     });
@@ -639,6 +644,7 @@ fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settle
         reply: ended.reply,
         result_msg_id: ended.result_msg_id,
         failure_reason: ended.error.and_then(WaitReason::from_failure),
+        write_requested: ended.write_requested,
     };
     apply_turn_decision(tx, &ctx, &decision, settled)?;
     // Only a turn that asked may replace the kept question: a side chat turn restores the wait too.
@@ -682,6 +688,7 @@ impl Hub {
     ) -> Result<TaskTurnOutcome> {
         let active = crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
         let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
+        let write_requested = active.as_ref().is_some_and(|turn| turn.write_requested);
         let (reply, result_msg_id) = match reply {
             Some((body, id)) => (Some(body), id),
             None => (None, None),
@@ -740,6 +747,7 @@ impl Hub {
                     claude_denied,
                     updated_tasks: &updated_tasks,
                     prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
+                    write_requested,
                 };
                 settle_exec_task(&tx, &ended, &mut settled)?;
                 settled

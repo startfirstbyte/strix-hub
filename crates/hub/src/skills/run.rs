@@ -311,7 +311,10 @@ impl Hub {
         let job = self.agent_job(member.id)?.context("Agent unavailable")?;
         if !job.can_write || self.active_turn_access(member.id) == Some(TurnAccess::Read) {
             self.log_blocked_action(DenialSource::WritePolicy, tool, member.id, member.room_id);
-            bail!("Running or adding a skill script needs a turn with write access.");
+            bail!(self.write_refusal(
+                member.id,
+                "Running or adding a skill script needs a turn with write access."
+            ));
         }
         Ok(job)
     }

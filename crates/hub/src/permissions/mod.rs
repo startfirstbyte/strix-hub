@@ -56,6 +56,12 @@ pub(crate) const PERMISSION_SETTLE_SECS: i64 = 5;
 /// Claude Code asks the right in the middle of the turn: hold the maximum number of queries and return the refusal (card still open).
 pub(crate) const PERMISSION_PROMPT_WAIT: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
+/// Whether the card of `tool` holds data, not shell text, for an action the Hub runs itself: an MCP
+/// call or a change to a skill. The shell risk check does not apply to it, its first line is all
+/// that leaves the card, and allowing it needs no write access here.
+pub(crate) fn is_hub_data_action(tool: &str) -> bool {
+    tool == MCP_TOOL || tool == crate::skills::SKILL_EDIT_TOOL
+}
 /// The longest a Strix MCP call can take: the approval wait, the slower of a skill script run and
 /// an external MCP server's start plus call, and a margin. Provider MCP timeouts must be at least
 /// this, or the provider gives up and the agent retries while the action is still running.

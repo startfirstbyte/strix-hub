@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { MCP_TOOL, SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
+import { MCP_TOOL, SKILL_EDIT_TOOL, SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
 
 /** Cards of actions the Hub runs itself: their own title, and no rule to save. */
 const HUB_TITLES: Record<string, string | undefined> = {
   [MCP_TOOL]: "Call MCP tool",
   [SKILL_SCRIPT_TOOL]: "Run skill script",
   [SKILL_SCRIPT_ADD_TOOL]: "Save skill script",
+  [SKILL_EDIT_TOOL]: "Save skill changes",
 };
 
 /**
@@ -60,6 +61,9 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
     }
     if (p.tool_name === SKILL_SCRIPT_ADD_TOOL) {
       return "Read the whole script above before you save it. Saving stores this exact text in the skill and doesn't run it. Strix asks again before an agent runs it.";
+    }
+    if (p.tool_name === SKILL_EDIT_TOOL) {
+      return "Read the changes above before you allow them. Allowing saves exactly these changes as a new revision of the skill. Its documents and scripts stay as they are.";
     }
     if (p.tool_name === MCP_TOOL) {
       return "The first line names the server and tool; the rest is everything the call sends. Approval covers this one call.";

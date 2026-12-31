@@ -24,6 +24,11 @@ pub(crate) struct TurnMarks {
 }
 
 impl TurnMarks {
+    /// The wake messages the turn started with.
+    pub(crate) fn wakes(&self) -> &[i64] {
+        &self.wakes
+    }
+
     fn from_turn(turn: &TurnStart) -> Self {
         Self {
             wakes: turn.wakes.clone(),

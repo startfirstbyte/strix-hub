@@ -6,11 +6,14 @@
 //! recorded later still reads back exactly as it was. A skill is archived and restored, never
 //! deleted. The user turns a skill on or off. Only skills that are on and not archived are offered
 //! to agents, which load one with `hub_skill` (see [`agent`]). An agent can ask to add
-//! a script, and the user allows or denies each one (see [`add_script`]).
+//! a script (see [`add_script`]) or to change the name, description and instructions (see
+//! [`edit`]), and the user allows or denies each request.
 
 mod add_script;
 mod agent;
+mod diff;
 mod documents;
+mod edit;
 mod project_documents;
 mod run;
 mod scripts;
@@ -23,6 +26,7 @@ pub(crate) use agent::{
     AgentSkill, LoadedSkill, SkillProposal, agent_skills, library_has_skills, tag_message,
 };
 pub(crate) use documents::{SkillDocument, SkillDocumentInput, SkillDocumentMeta};
+pub(crate) use edit::{SKILL_EDIT_TOOL, SkillChange};
 pub(crate) use run::{SCRIPT_TIMEOUT, SKILL_SCRIPT_TOOL};
 pub(crate) use scripts::{SkillScript, SkillScriptInput, SkillScriptMeta};
 
@@ -184,6 +188,42 @@ impl FieldErrors {
     }
 }
 
+/// A draft that saves `current` again with the documents and scripts of its revision.
+fn draft_of(
+    current: &SkillDetail,
+    documents: Vec<SkillDocument>,
+    scripts: Vec<SkillScript>,
+) -> SkillDraft {
+    SkillDraft {
+        name: current.summary.name.clone(),
+        description: current.summary.description.clone(),
+        instructions: current.instructions.clone(),
+        documents: documents
+            .into_iter()
+            .map(|d| SkillDocumentInput {
+                name: d.meta.name,
+                content: d.content,
+            })
+            .collect(),
+        scripts: scripts
+            .into_iter()
+            .map(|s| SkillScriptInput {
+                name: s.meta.name,
+                content: s.content,
+            })
+            .collect(),
+    }
+}
+
+/// Which skills a save may change.
+#[derive(Debug, Clone, Copy)]
+enum Editable {
+    /// The user edits in the desktop app, also while a skill is off.
+    OnOrOff,
+    /// An approved change of an agent. The user can turn the skill off while the card waits.
+    OnlyOn,
+}
+
 /// A draft whose documents and scripts passed their checks, ready to store.
 #[derive(Default)]
 struct CheckedFiles<'a> {
@@ -334,11 +374,20 @@ impl Hub {
     ///
     /// Fails with `SkillNotFound` for an unknown id, and when the skill is archived.
     pub(crate) fn edit_skill(&self, id: i64, edit: &SkillEdit) -> Result<SaveOutcome> {
+        self.save_edit(id, edit, Editable::OnOrOff)
+    }
+
+    /// [`Hub::edit_skill`] for a skill in `editable`. The checks and the save share one
+    /// transaction.
+    fn save_edit(&self, id: i64, edit: &SkillEdit, editable: Editable) -> Result<SaveOutcome> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let current = detail_in(&tx, id)?;
         if current.summary.archived {
             bail!(RESTORE_TO_EDIT);
+        }
+        if matches!(editable, Editable::OnlyOn) && !current.summary.enabled {
+            bail!("Skill #{id} is off, so an agent cannot change it. Nothing was saved.");
         }
         let files = match check_draft(&edit.draft, current.summary.enabled) {
             Ok(files) => files,

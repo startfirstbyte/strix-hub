@@ -10,12 +10,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::agent::{SCRIPT_HASH_CHARS, field_messages};
+use super::diff::changed_lines;
 use super::documents::{self, SkillDocument, fold_name, size_label};
 use super::scripts::{self, SkillScript};
 use super::{
-    LOG_TARGET, RESTORE_TO_EDIT, SKILL_NAME_MAX_CHARS, SaveOutcome, SkillDetail,
-    SkillDocumentInput, SkillDraft, SkillEdit, SkillScriptInput, check_draft, detail_in,
-    project_documents,
+    LOG_TARGET, RESTORE_TO_EDIT, SKILL_NAME_MAX_CHARS, SaveOutcome, SkillDetail, SkillDraft,
+    SkillEdit, SkillScriptInput, check_draft, detail_in, draft_of, project_documents,
 };
 use crate::hub::{Hub, Member, insert_event};
 use crate::permissions::{DenialSource, MAX_INPUT_JSON_BYTES, is_dangerous, one_line};
@@ -103,30 +103,10 @@ impl ScriptAddition {
 fn changed_part(old: &str, new: &str) -> String {
     let old: Vec<&str> = old.lines().collect();
     let new: Vec<&str> = new.lines().collect();
-    let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let (old, new) = (&old[same_start..], &new[same_start..]);
-    let same_end = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let removed = &old[..old.len() - same_end];
-    let added = &new[..new.len() - same_end];
-    if removed.is_empty() && added.is_empty() {
-        return "Only line endings change.\n\nWhole new script:\n".into();
+    match changed_lines(&old, &new) {
+        Some(part) => format!("Changed part, {part}\nWhole new script:\n"),
+        None => "Only line endings change.\n\nWhole new script:\n".into(),
     }
-    let mut part = format!(
-        "Changed part, from line {} (- current, + new):\n",
-        same_start + 1
-    );
-    for (sign, lines) in [('-', removed), ('+', added)] {
-        for line in lines {
-            part.push_str(&format!("{sign} {line}\n"));
-        }
-    }
-    part.push_str("\nWhole new script:\n");
-    part
 }
 
 /// The draft that keeps everything in `current` and puts `script` in place of the one with the same
@@ -137,31 +117,17 @@ fn draft_with(
     stored: Vec<SkillScript>,
     script: SkillScriptInput,
 ) -> SkillDraft {
-    let mut scripts: Vec<SkillScriptInput> = stored
-        .into_iter()
-        .map(|s| SkillScriptInput {
-            name: s.meta.name,
-            content: s.content,
-        })
-        .collect();
+    let mut draft = draft_of(current, documents, stored);
     let wanted = fold_name(&script.name);
-    match scripts.iter_mut().find(|s| fold_name(&s.name) == wanted) {
+    match draft
+        .scripts
+        .iter_mut()
+        .find(|s| fold_name(&s.name) == wanted)
+    {
         Some(existing) => *existing = script,
-        None => scripts.push(script),
+        None => draft.scripts.push(script),
     }
-    SkillDraft {
-        name: current.summary.name.clone(),
-        description: current.summary.description.clone(),
-        instructions: current.instructions.clone(),
-        documents: documents
-            .into_iter()
-            .map(|d| SkillDocumentInput {
-                name: d.meta.name,
-                content: d.content,
-            })
-            .collect(),
-        scripts,
-    }
+    draft
 }
 
 impl Hub {

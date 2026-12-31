@@ -119,7 +119,7 @@ async fn launched_agents_run_when_woken() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
 
-    hub.post_user(&room.code, "@Claude @Antigravity begin")
+    hub.post_user_to_write(&room.code, "@Claude @Antigravity begin")
         .unwrap();
     wait_for(|| log.exists() && alog.exists()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -231,7 +231,7 @@ async fn failed_turn_reports_and_backs_off() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Claude start").unwrap();
+    hub.post_user_to_write(&room.code, "@Claude start").unwrap();
     wait_for(|| {
         hub.messages(&room.code, 0)
             .unwrap()
@@ -305,7 +305,7 @@ async fn antigravity_agents_run_through_agy() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Antigravity design checkout")
+    hub.post_user_to_write(&room.code, "@Antigravity design checkout")
         .unwrap();
     wait_for(|| hub.agent_job(id).unwrap().unwrap().session.as_deref() == Some("conv-7")).await;
     let seen = std::fs::read_to_string(&log).unwrap();

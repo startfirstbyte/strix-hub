@@ -179,7 +179,7 @@ impl Hub {
         }
         if !caller.writes && !rule.is_some_and(|rule| rule.read_only) {
             self.log_mcp_refusal(DenialSource::WritePolicy, &caller.member);
-            bail!(NEEDS_MARK);
+            bail!(self.write_refusal(caller.member.id, NEEDS_MARK));
         }
         Ok(Admitted {
             full_access: self.holds_full_access(caller.member.room_id, caller.member.id),
@@ -223,7 +223,7 @@ impl Hub {
         }
         if !call.writes && !rule.as_ref().is_some_and(|rule| rule.read_only) {
             self.log_mcp_refusal(DenialSource::WritePolicy, &call.member);
-            bail!(NEEDS_MARK);
+            bail!(self.write_refusal(call.member.id, NEEDS_MARK));
         }
         Ok(rule.map_or(Policy::Ask, |rule| rule.policy))
     }

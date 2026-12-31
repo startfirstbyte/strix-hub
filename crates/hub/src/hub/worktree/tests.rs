@@ -365,7 +365,7 @@ async fn worktree_room_writes_beside_the_project_room() {
         .unwrap();
     let mut running = RunningTurns::new();
     let mut admit = |room: &str| {
-        repo.hub.post_user(room, "edit").unwrap();
+        repo.hub.post_user_to_write(room, "edit").unwrap();
         admit_agent_turn(
             &repo.hub,
             &mut running,
@@ -580,7 +580,7 @@ impl Waiting {
 
     /// Send a message to the room and report whether its turn started.
     fn send(&mut self, room: &str) -> bool {
-        self.repo.hub.post_user(room, "edit").unwrap();
+        self.repo.hub.post_user_to_write(room, "edit").unwrap();
         let member = self.repo.member(room);
         admit_agent_turn(&self.repo.hub, &mut self.running, member, &self.cancel)
             .unwrap()
@@ -630,7 +630,8 @@ fn a_wait_inside_one_room_offers_no_worktree() {
         .hub
         .add_test_member(&writer, "claude_code")
         .unwrap();
-    waiting.repo.hub.post_user(&writer, "also edit").unwrap();
+    let request = waiting.repo.hub.post_user(&writer, "also edit").unwrap();
+    waiting.repo.hub.record_write_requests(second, &[request]);
     {
         let conn = waiting.repo.hub.conn();
         conn.execute(
@@ -698,7 +699,7 @@ async fn worktree_room_waits_for_a_free_slot() {
     let repo = Repo::new();
     let (room, _) = created(&repo).await;
     let member = repo.member(&room.code);
-    repo.hub.post_user(&room.code, "edit").unwrap();
+    repo.hub.post_user_to_write(&room.code, "edit").unwrap();
     // Three write turns of other rooms fill every slot.
     let mut running: RunningTurns = (1..=3).map(|n| (member + n, (room.id + n, true))).collect();
     let cancel = CancellationToken::new();
