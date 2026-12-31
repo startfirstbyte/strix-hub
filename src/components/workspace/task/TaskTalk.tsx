@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from "react";
 import { marked, type MarkedToken, type Token } from "marked";
+import { focusTrigger, usePreviewPressed } from "../preview/previewItem";
 import type { Attachment, Member, Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, splitStatus, type FileRef } from "../../../lib/reply";
@@ -79,6 +80,7 @@ function conciseMessageBody(m: Message, mentionToken: string | null): string {
 }
 
 function TalkFileChip({ file, onOpenPath }: { file: FileRef; onOpenPath: (f: FileRef) => void }) {
+  const pressed = usePreviewPressed();
   const canvas = useCanvasTarget(file.path);
   if (canvas) return <CanvasChip canvasRef={canvas.ref} path={file.path} onOpen={canvas.open} />;
   const label = (
@@ -90,7 +92,11 @@ function TalkFileChip({ file, onOpenPath }: { file: FileRef; onOpenPath: (f: Fil
   );
   if (!file.absolute) return <span className="file-chip off" title={file.path}>{label}</span>;
   return (
-    <button type="button" className="file-chip" title={`${file.path}${file.lines ? `:${file.lines}` : ""}\nClick to view`} onClick={() => onOpenPath(file)}>
+    <button type="button" aria-pressed={pressed({ kind: "local", file })} className="file-chip" title={`${file.path}${file.lines ? `:${file.lines}` : ""}\nClick to view`}
+      onClick={(event) => {
+        focusTrigger(event);
+        onOpenPath(file);
+      }}>
       {label}
     </button>
   );

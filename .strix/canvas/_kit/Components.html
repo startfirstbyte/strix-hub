@@ -327,6 +327,25 @@
   </section>
 
   <section class="sec">
+    <h2>Preview panel · .pv-panel (#107)</h2>
+    <p class="small">Used by <a href="../preview-panel/01-Code.html">preview-panel</a>. It sits at the right in <code>main.panel-host</code>: <code>.room.with-panel</code>, then <code>.side-panel</code> when Room info is open, then <code>.splitter</code> and <code>.pv-panel</code>. The chip or card being previewed takes <code>aria-pressed="true"</code>.</p>
+    <code class="muted xs">.pv-head .pv-range .pv-tools .pv-path .pv-actions .pv-zoom .pv-body .pv-code .pv-line(.hit) .pv-no .pv-text .pv-md .pv-stage(.is-plain) .pv-foot .pv-note</code>
+    <div class="row" style="align-items: stretch; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-3)">
+      <aside class="pv-panel" style="flex: 0 0 420px; border: 1px solid var(--line)" aria-label="Code preview sample">
+        <div class="pv-head"><h2 class="cut">gait.js</h2><span class="pv-range">:2</span><span class="grow"></span><button type="button" class="btn-sm">Close</button></div>
+        <div class="pv-tools"><span class="pv-path">~/Projects/walker/src/gait.js</span><span class="pv-actions"><button type="button" class="mini-act" aria-pressed="false">Wrap</button><button type="button" class="mini-act">Copy</button></span></div>
+        <div class="pv-body pv-code"><div class="pv-line"><span class="pv-no">1</span><span class="pv-text">const STRIDE = 0.72;</span></div><div class="pv-line hit"><span class="pv-no">2</span><span class="pv-text">const LIFT = 0.11;</span></div></div>
+        <div class="pv-foot"><span>.pv-foot</span><span class="pv-note">.pv-note</span></div>
+      </aside>
+      <aside class="pv-panel" style="flex: 0 0 420px; height: 240px; border: 1px solid var(--line)" aria-label="Image preview sample">
+        <div class="pv-head"><h2 class="cut">frame.png</h2><span class="grow"></span><button type="button" class="btn-sm">Close</button></div>
+        <div class="pv-tools"><span class="pv-path">.pv-stage</span><span class="pv-actions"><button type="button" class="mini-act" aria-label="Zoom out">−</button><span class="pv-zoom">100%</span><button type="button" class="mini-act" aria-label="Zoom in">+</button></span></div>
+        <div class="pv-body"><div class="pv-stage"><svg width="96" height="64" viewBox="0 0 96 64" role="img" aria-label="Sample image"><rect width="96" height="64" fill="var(--accent-soft)"/><circle cx="48" cy="32" r="16" fill="var(--accent)"/></svg></div></div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="sec">
     <h2>Overlays</h2>
     <div class="stage">
       <div class="scrim">

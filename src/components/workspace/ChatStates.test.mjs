@@ -791,6 +791,9 @@ test("expanding and closing a table leaves the message formatted", async (t) => 
   await act(async () => read.resolve([{
     id: 1, from: "You", kind: "chat", created_at: 1, body: "| A | B |\n|---|---|\n| a | b |",
   }]));
+  // Outside a room there is no preview panel, so the button announces its dialog.
+  assert.equal(button("Expand").getAttribute("aria-haspopup"), "dialog");
+  assert.equal(button("Expand").getAttribute("aria-pressed"), null);
   await act(async () => button("Expand").click());
   assert.ok(document.querySelector("dialog[open] table"));
   await act(async () => button("Close").click());
