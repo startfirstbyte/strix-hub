@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { usePreviewPressed } from "../preview/previewItem";
+import { focusTrigger, usePreviewPressed } from "../preview/previewItem";
 import { hub, type Attachment, type Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { useCanvasLink } from "../markdown/CanvasLink";
@@ -97,8 +97,7 @@ function AttachmentCard({ file, onOpen }: { file: Attachment; onOpen: (f: Attach
     <button type="button" aria-pressed={openCanvas ? undefined : pressed({ kind: "file", file })} className={file.linked ? "card-file linked-file" : "card-file"}
       title={openCanvas ? "Open in Canvas" : undefined}
       onClick={openCanvas ?? ((event) => {
-        // WebKit may skip focus on click, and closing the preview returns focus here.
-        event.currentTarget.focus();
+        focusTrigger(event);
         onOpen(file);
       })}>
       <span style={{ color: "var(--ink-2)" }}>{openCanvas ? Icon.canvas(18) : Icon.file(18)}</span>
@@ -121,7 +120,7 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
       {images.length === 1 && (
         <button type="button" aria-pressed={pressed({ kind: "file", file: images[0] })} className="msg-img-btn single" title={`${images[0].name} (${formatBytes(images[0].bytes)})`}
           onClick={(event) => {
-            event.currentTarget.focus();
+            focusTrigger(event);
             onOpen(images[0]);
           }}>
           <AttachmentImage key={imageKey(images[0])} file={images[0]} />
@@ -133,7 +132,7 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
           {images.map((img) => (
             <button key={img.id} type="button" aria-pressed={pressed({ kind: "file", file: img })} className="msg-img-btn" title={`${img.name} (${formatBytes(img.bytes)})`}
               onClick={(event) => {
-                event.currentTarget.focus();
+                focusTrigger(event);
                 onOpen(img);
               }}>
               <AttachmentImage key={imageKey(img)} file={img} />

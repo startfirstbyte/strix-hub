@@ -69,6 +69,55 @@ test("the numbered lines of a file are split once and keep the named lines lit",
   assert.deepEqual([...document.querySelectorAll(".pv-line.hit")].map((line) => line.textContent), ["2two", "3three"]);
 });
 
+const footer = () => document.querySelector(".pv-foot:last-child").textContent;
+const manyLines = (count) => "x\n".repeat(count);
+
+for (const [title, text, expected] of [
+  ["a final newline adds no line", "one\ntwo\n", ["1one", "2two"]],
+  ["a final CRLF adds no line", "one\r\ntwo\r\n", ["1one", "2two"]],
+  ["only one final newline is ignored", "one\n\n", ["1one", "2"]],
+  ["an empty file has one line", "", ["1"]],
+]) {
+  test(title, async (t) => {
+    await view(t, { name: "a.txt", path: "/work/a.txt", lines: null }, text);
+    assert.deepEqual([...document.querySelectorAll(".pv-line")].map((line) => line.textContent.trimEnd()), expected);
+    assert.equal(footer(), `${expected.length} ${expected.length === 1 ? "line" : "lines"} · UTF-8`);
+  });
+}
+
+test("a file with replaced characters does not claim to be UTF-8", async (t) => {
+  await view(t, { name: "a.txt", path: "/work/a.txt", lines: null }, "caf\uFFFD");
+  assert.equal(footer(), "1 line · Some characters could not be read as UTF-8");
+});
+
+test("a file of 20,000 lines keeps its line numbers", async (t) => {
+  await view(t, { name: "big.txt", path: "/work/big.txt", lines: null }, manyLines(20_000));
+  assert.equal(document.querySelectorAll(".pv-line").length, 20_000);
+  assert.equal(document.querySelector(".pv-code pre"), null);
+  assert.doesNotMatch(footer(), /Line numbers are off/);
+});
+
+test("a longer file is one block of text without line numbers, and still wraps", async (t) => {
+  const text = manyLines(20_001);
+  await view(t, { name: "big.txt", path: "/work/big.txt", lines: null }, text);
+  const code = document.querySelector(".pv-code");
+  assert.equal(document.querySelector(".pv-line"), null);
+  assert.equal(code.children.length, 1);
+  assert.equal(code.querySelector("pre").textContent, text);
+  assert.equal(code.getAttribute("tabindex"), "0");
+  assert.match(footer(), /Line numbers are off above 20,000 lines.*20001 lines · UTF-8/);
+  await act(async () => document.querySelector(".pv-actions button").click());
+  assert.ok(document.querySelector(".pv-code.is-wrap pre"));
+});
+
+test("a longer file with a named range keeps its numbered lines", async (t) => {
+  await view(t, { name: "big.txt", path: "/work/big.txt", lines: "3" }, manyLines(20_001));
+  assert.equal(document.querySelectorAll(".pv-line").length, 20_001);
+  assert.equal(document.querySelector(".pv-line.hit .pv-no").textContent, "3");
+  assert.equal(document.querySelector(".pv-code pre"), null);
+  assert.doesNotMatch(footer(), /Line numbers are off/);
+});
+
 test("a late read cannot replace the new file and reopening it reloads", async (t) => {
   const slow = Promise.withResolvers();
   const read = t.mock.method(hub, "localFile", (path) =>

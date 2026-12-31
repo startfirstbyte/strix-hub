@@ -35,6 +35,8 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
   const [headerPopover, setHeaderPopover] = useState<HeaderPopover | null>(null);
   const [preview, setPreview] = useState<{ item: PreviewItem; serial: number } | null>(null);
   const trigger = useRef<Element | null>(null);
+  // Set only when the user opens content, so a panel that reappears on its own does not take focus.
+  const focusPreview = useRef(false);
   const chatPane = useRef<HTMLElement>(null);
   const infoButton = useRef<HTMLButtonElement>(null);
   // A new object per click, so a second click on the same mention selects it again.
@@ -45,9 +47,15 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
     // A chip inside the panel is replaced with its content, so Close returns to what first opened the panel.
     const focused = document.activeElement;
     if (!focused?.closest(".pv-panel")) trigger.current = focused;
+    focusPreview.current = true;
     setPreview((current) => ({ item, serial: (current?.serial ?? 0) + 1 }));
     openPanel("preview");
   }, [openPanel]);
+  const focusOpenedPreview = useCallback((panel: HTMLElement | null) => {
+    if (!panel || !focusPreview.current) return;
+    focusPreview.current = false;
+    panel.focus({ preventScroll: true });
+  }, []);
   const openFile = useCallback((file: Attachment) => openPreview({ kind: "file", file }), [openPreview]);
   const openPath = useCallback((file: FileRef) => openPreview({ kind: "local", file }), [openPreview]);
   const activeKey = side.previewOpen && preview ? previewKey(preview.item) : null;
@@ -194,7 +202,7 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
       {side.previewVisible && preview && (
         <OpenCanvasContext.Provider value={canvasOpener}>
           <OpenFileContext.Provider value={openPath}>
-            <PreviewPanel key={preview.serial} item={preview.item} onClose={closePreview} />
+            <PreviewPanel key={preview.serial} panelRef={focusOpenedPreview} item={preview.item} onClose={closePreview} />
           </OpenFileContext.Provider>
         </OpenCanvasContext.Provider>
       )}

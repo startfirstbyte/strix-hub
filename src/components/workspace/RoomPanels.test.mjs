@@ -311,10 +311,14 @@ test("Expand opens a table or diagram in the preview panel, and a chip in a cell
   assert.deepEqual(actions(), ["Copy"]);
   assert.equal(table.getAttribute("aria-pressed"), "true");
 
-  const chip = panel().querySelector("td button.file-chip");
+  assert.ok(room.lastFocused() === panel(), "the opened panel takes focus");
+
+  const tablePanel = panel();
+  const chip = tablePanel.querySelector("td button.file-chip");
   chip.focus();
   await act(async () => chip.click());
   assert.equal(panel().querySelector("h2").textContent, "notes.md");
+  assert.ok(panel() !== tablePanel && room.lastFocused() === panel(), "the new panel keeps the focus");
   assert.equal(table.getAttribute("aria-pressed"), "false");
   await room.click("Close preview");
   assert.ok(room.lastFocused() === table, "focus returns to what first opened the panel");
@@ -330,6 +334,48 @@ test("Expand opens a table or diagram in the preview panel, and a chip in a cell
 });
 
 const notes = { id: 42, path: "notes.txt", name: "notes.txt", mime: "text/plain", bytes: 10 };
+
+const pressEscape = (el, window) => act(async () => el.dispatchEvent(
+  Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" })));
+
+test("the preview takes focus when the user opens it, and Escape returns it to the opening control", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map(), [
+    { id: 1, kind: "chat", from: "You", body: "Notes", created_at: 1, attachments: [notes] },
+  ]);
+  const { ownerDocument } = room.chat;
+  const window = ownerDocument.defaultView;
+  const card = room.chat.querySelector(".card-file");
+  const panel = () => room.chat.parentElement.querySelector(".pv-panel");
+  // linkedom tracks no focus, so the last focused element stands in for it.
+  Object.defineProperty(ownerDocument, "activeElement", { configurable: true, get: () => room.lastFocused() ?? null });
+
+  await act(async () => card.click());
+  assert.ok(room.lastFocused() === panel());
+  assert.equal(panel().getAttribute("tabindex"), "-1");
+
+  const first = panel();
+  await act(async () => card.click());
+  assert.ok(panel() !== first && room.lastFocused() === panel(), "opening the same file again focuses the new panel");
+
+  const start = room.slides.length;
+  await pressEscape(panel(), window);
+  assert.ok(room.lastFocused() === card);
+  await act(async () => room.slides[start].onfinish());
+  assert.equal(panel(), null);
+});
+
+test("a preview that comes back from behind Canvas does not take focus", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map(), [
+    { id: 1, kind: "chat", from: "You", body: "Notes", created_at: 1, attachments: [notes] },
+  ]);
+  const card = room.chat.querySelector(".card-file");
+  await act(async () => card.click());
+  await room.click("Open canvas");
+  card.focus();
+  await room.click("Close canvas");
+  assert.deepEqual(room.panes(), ["room", "splitter", "pv-panel"]);
+  assert.ok(room.lastFocused() === card);
+});
 
 test("closing the preview focuses the message box when the button that opened it is gone", async (t) => {
   const room = await renderRoom(t, WIDE, new Map(), [

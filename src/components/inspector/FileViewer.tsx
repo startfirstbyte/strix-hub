@@ -7,6 +7,9 @@ import ImageStage from "../workspace/preview/ImageStage";
 import MarkdownPreview from "../workspace/preview/MarkdownPreview";
 import PreviewHead from "../workspace/preview/PreviewHead";
 
+/** More numbered rows than this freeze the webview. */
+const MAX_NUMBERED_LINES = 20_000;
+
 interface Loaded {
   text: string | null;
   data_url: string | null;
@@ -33,9 +36,12 @@ function TextView({ text, name, path, lines }: {
   const isMd = /\.(md|markdown|mdx)$/i.test(name);
   const showSource = !isMd || source || !!range;
   const [first, last] = range ?? [];
-  const rows = useMemo(() => text.split("\n"), [text]);
+  // A final newline ends the last line; it does not start another one.
+  const rows = useMemo(() => text.replace(/\r?\n$/, "").split("\n"), [text]);
+  // A named range needs its rows to highlight and scroll to.
+  const plain = !range && rows.length > MAX_NUMBERED_LINES;
   const numberedLines = useMemo(() => {
-    if (!showSource) return null;
+    if (!showSource || plain) return null;
     return rows.map((line, i) => {
       const n = i + 1;
       const hit = first !== undefined && last !== undefined && n >= first && n <= last;
@@ -46,7 +52,7 @@ function TextView({ text, name, path, lines }: {
         </div>
       );
     });
-  }, [rows, first, last, showSource]);
+  }, [rows, first, last, showSource, plain]);
   useEffect(() => { firstHit.current?.scrollIntoView({ block: "center" }); }, [first, showSource]);
 
   return (
@@ -65,11 +71,15 @@ function TextView({ text, name, path, lines }: {
         </div>
       </div>
       {showSource
-        ? <div className={wrap ? "pv-body pv-code is-wrap" : "pv-body pv-code"} tabIndex={0}>{numberedLines}</div>
+        ? <div className={wrap ? "pv-body pv-code is-wrap" : "pv-body pv-code"} tabIndex={0}>{plain ? <pre>{text}</pre> : numberedLines}</div>
         : <MarkdownPreview name={name} text={text} />}
       <div className="pv-foot">
         {first !== undefined && first <= rows.length && <span>Lines {lines} highlighted</span>}
-        <span>{rows.length} {rows.length === 1 ? "line" : "lines"} · UTF-8</span>
+        {plain && showSource && <span>Line numbers are off above {MAX_NUMBERED_LINES.toLocaleString("en-US")} lines</span>}
+        <span>{rows.length} {rows.length === 1 ? "line" : "lines"} · {
+          // The backend replaces bytes it cannot decode with U+FFFD.
+          text.includes("\uFFFD") ? "Some characters could not be read as UTF-8" : "UTF-8"
+        }</span>
       </div>
     </>
   );

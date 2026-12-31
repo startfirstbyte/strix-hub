@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from "react";
-import { usePreviewPressed } from "../preview/previewItem";
+import { focusTrigger, usePreviewPressed } from "../preview/previewItem";
 import type { Attachment } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { useCanvasLink } from "../markdown/CanvasLink";
@@ -33,8 +33,7 @@ export default function TaskFile({ file, summary, onOpenFile }: {
           openCanvas();
           return;
         }
-        // WebKit may skip focus on click, and closing the preview returns focus here.
-        event.currentTarget.focus();
+        focusTrigger(event);
         onOpenFile(file);
       }}
       onKeyDown={summary ? stopSummaryKey : undefined}

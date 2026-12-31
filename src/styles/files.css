@@ -11,6 +11,8 @@
 
 /* Room preview */
 .pv-panel { flex: 1; min-width: 360px; display: flex; flex-direction: column; background: var(--surface); }
+/* Drawn inside: the workspace clips what reaches past the panel. */
+.pv-panel:focus-visible { outline-offset: -3px; }
 .pv-head { display: flex; flex: none; align-items: center; gap: 8px; height: 40px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); }
 .pv-head > svg { flex: none; color: var(--ink-2); }
 .pv-head h2 { min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
@@ -24,12 +26,15 @@
 .pv-body, .pv-stage, .pv-body > .md-table, .main:has(> .pv-panel) .scroll { scrollbar-color: var(--line) transparent; }
 .pv-body > .md-table { height: 100%; max-height: none; }
 .pv-code { padding: 8px 0; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; line-height: 1.7; }
-.pv-line { display: grid; grid-template-columns: 52px minmax(0, 1fr); width: max-content; min-width: 100%; }
+/* A grid per line is quadratic in WebKitGTK and freezes on large files. The height keeps an empty line a full row. */
+.pv-line { display: block; position: relative; padding-left: 52px; min-height: 1.7em; width: max-content; min-width: 100%; }
 .pv-line.hit { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.pv-no { padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
-.pv-text { white-space: pre; padding-right: 16px; }
+.pv-no { position: absolute; left: 0; width: 52px; box-sizing: border-box; padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
+.pv-text { display: block; white-space: pre; padding-right: 16px; }
 .pv-code.is-wrap .pv-line { width: auto; }
 .pv-code.is-wrap .pv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-code pre { margin: 0; padding-left: 12px; font: inherit; white-space: pre; word-break: normal; }
+.pv-code.is-wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pv-stage { display: flex; height: 100%; overflow: auto; background-color: var(--ground); background-image: conic-gradient(var(--sunk) 25%, transparent 0 50%, var(--sunk) 0 75%, transparent 0); background-size: 20px 20px; }
 .pv-stage.is-plain { background: var(--surface); }
 .pv-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

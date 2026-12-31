@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { MarkedToken, Token } from "marked";
-import { usePreviewPressed } from "../preview/previewItem";
+import { focusTrigger, usePreviewPressed } from "../preview/previewItem";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, type FileRef } from "../../../lib/reply";
 import { CanvasChip, CanvasPath, CanvasText, OpenCanvasContext, useCanvasTarget } from "./CanvasLink";
@@ -29,8 +29,7 @@ function FileChip({ file, text }: { file: FileRef; text: string }) {
   return (
     <button type="button" aria-pressed={pressed({ kind: "local", file })} className="file-chip" title={`${title}\nClick to view`}
       onClick={(event) => {
-        // WebKit may skip focus on click, and closing the preview returns focus here.
-        event.currentTarget.focus();
+        focusTrigger(event);
         onOpen(file);
       }}>
       {label}

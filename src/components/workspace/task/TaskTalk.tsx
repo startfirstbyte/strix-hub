@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from "react";
 import { marked, type MarkedToken, type Token } from "marked";
-import { usePreviewPressed } from "../preview/previewItem";
+import { focusTrigger, usePreviewPressed } from "../preview/previewItem";
 import type { Attachment, Member, Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, splitStatus, type FileRef } from "../../../lib/reply";
@@ -94,8 +94,7 @@ function TalkFileChip({ file, onOpenPath }: { file: FileRef; onOpenPath: (f: Fil
   return (
     <button type="button" aria-pressed={pressed({ kind: "local", file })} className="file-chip" title={`${file.path}${file.lines ? `:${file.lines}` : ""}\nClick to view`}
       onClick={(event) => {
-        // WebKit may skip focus on click, and closing the preview returns focus here.
-        event.currentTarget.focus();
+        focusTrigger(event);
         onOpenPath(file);
       }}>
       {label}

@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { Icon } from "../../../lib/icons";
 import { CopyButton } from "../markdown/MessageActions";
 import { TableContent, tableTitle } from "../markdown/TableFrame";
@@ -6,9 +7,11 @@ import ImageStage from "./ImageStage";
 import FileViewer from "../../inspector/FileViewer";
 import type { PreviewItem } from "./previewItem";
 
-export default function PreviewPanel({ item, onClose }: { item: PreviewItem; onClose: () => void }) {
+export default function PreviewPanel({ item, panelRef, onClose }: {
+  item: PreviewItem; panelRef: Ref<HTMLElement>; onClose: () => void;
+}) {
   return (
-    <aside className="pv-panel" aria-label="Preview" onKeyDown={(event) => {
+    <aside ref={panelRef} tabIndex={-1} className="pv-panel" aria-label="Preview" onKeyDown={(event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
         onClose();

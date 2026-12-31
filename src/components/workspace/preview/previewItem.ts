@@ -24,6 +24,11 @@ export const OpenPreviewContext = createContext<{
   open: (item: PreviewItem) => void;
 } | null>(null);
 
+/** WebKit may skip focus on click, and closing the preview or dialog returns focus to the clicked control. */
+export function focusTrigger(event: { currentTarget: HTMLElement }) {
+  event.currentTarget.focus();
+}
+
 export function usePreviewPressed() {
   const preview = useContext(OpenPreviewContext);
   return (item: PreviewItem) => preview ? preview.activeKey === previewKey(item) : undefined;
