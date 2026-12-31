@@ -40,6 +40,8 @@
 .pv-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* Auto margins keep the top left reachable when zoomed in. */
 .pv-stage > img { flex: none; margin: auto; max-width: none; }
+.pv-stage.is-pannable { cursor: grab; }
+.pv-stage.is-panning { cursor: grabbing; user-select: none; }
 /* The chip, card or frame button whose content the panel is showing. */
 .file-chip[aria-pressed="true"], .card-file[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .side-panel ~ .pv-panel { min-width: 320px; }
