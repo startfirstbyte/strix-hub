@@ -72,6 +72,23 @@ enum InTurnStart {
     },
 }
 
+const WAITING_CALL: &str = "This call is already waiting for approval. Wait for the user's answer instead of asking again.";
+const WAITING_SKILL_REQUEST: &str = "This request is already waiting for approval. Wait for the user's answer instead of asking again.";
+
+/// The answer to a second identical request, for the tools whose action only the Hub runs.
+fn waiting_refusal(tool: &str) -> Option<&'static str> {
+    if tool == MCP_TOOL {
+        Some(WAITING_CALL)
+    } else if tool == crate::skills::SKILL_SCRIPT_TOOL
+        || tool == crate::skills::SKILL_SCRIPT_ADD_TOOL
+        || tool == crate::skills::SKILL_EDIT_TOOL
+    {
+        Some(WAITING_SKILL_REQUEST)
+    } else {
+        None
+    }
+}
+
 fn has_waiting_card(
     conn: &rusqlite::Connection,
     member_id: i64,
@@ -140,6 +157,10 @@ impl Hub {
             )
             .await;
         match result {
+            // The skill tools report this instead of a declined card.
+            Ok((PromptOutcome::Deny(refusal), None)) if refusal == WAITING_SKILL_REQUEST => {
+                bail!(refusal)
+            }
             Ok((outcome, id)) => Ok(id.filter(|_| outcome == PromptOutcome::Allow)),
             Err(error) => {
                 if let Err(log_error) = self
@@ -195,9 +216,11 @@ impl Hub {
                 )));
             }
             // Checked under the same lock as the insert, so two identical calls cannot both wait.
-            if tool == MCP_TOOL && has_waiting_card(&conn, member_id, tool, summary)? {
+            if let Some(refusal) = waiting_refusal(tool)
+                && has_waiting_card(&conn, member_id, tool, summary)?
+            {
                 return Ok(LiveApprovalStart::Immediate(PromptOutcome::Deny(
-                    "This call is already waiting for approval. Wait for the user's answer instead of asking again.".into(),
+                    refusal.into(),
                 )));
             }
             let dangerous = !is_hub_data_action(tool) && is_dangerous(tool, summary);

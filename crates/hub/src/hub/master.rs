@@ -42,7 +42,7 @@ impl TurnMarks {
 enum Handoff {
     NotNeeded,
     NoCandidate { label: String },
-    Moved { woken: Vec<i64> },
+    Moved { old: i64, woken: Vec<i64> },
 }
 
 /// A message that waits for the exhausted Master.
@@ -79,10 +79,12 @@ impl Hub {
                 .collect::<rusqlite::Result<_>>()?;
             for room in rooms {
                 let tx = conn.unchecked_transaction()?;
-                if let Handoff::Moved { woken: moved } = move_master(&tx, room, &stopped)? {
+                let handoff = move_master(&tx, room, &stopped)?;
+                tx.commit()?;
+                if let Handoff::Moved { old, woken: moved } = handoff {
+                    self.forget_write_requests(old);
                     woken.extend(moved);
                 }
-                tx.commit()?;
             }
         }
         if !woken.is_empty() {
@@ -154,13 +156,13 @@ pub(crate) fn record_failed_turn(
 }
 
 /// After a failed turn: hand the role on when the failed member is an exhausted Master. Returns
-/// the members to wake.
+/// the members to wake when the role moved.
 pub(crate) fn hand_off_after_failure(
     conn: &Connection,
     member_id: i64,
     newly_exhausted: bool,
     stopped: &HashSet<i64>,
-) -> Result<Vec<i64>> {
+) -> Result<Option<Vec<i64>>> {
     let Some(room_id) = conn
         .query_row(
             "SELECT id FROM rooms WHERE master_member_id = ?1",
@@ -169,10 +171,10 @@ pub(crate) fn hand_off_after_failure(
         )
         .optional()?
     else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     match move_master(conn, room_id, stopped)? {
-        Handoff::Moved { woken } => Ok(woken),
+        Handoff::Moved { woken, .. } => Ok(Some(woken)),
         // Said once for each exhausted period, not on every retry.
         Handoff::NoCandidate { label } if newly_exhausted => {
             insert_event(
@@ -182,9 +184,9 @@ pub(crate) fn hand_off_after_failure(
                     "@{label} reached its usage limit and no other agent can take the Master role. The role moves when one can."
                 ),
             )?;
-            Ok(Vec::new())
+            Ok(None)
         }
-        Handoff::NoCandidate { .. } | Handoff::NotNeeded => Ok(Vec::new()),
+        Handoff::NoCandidate { .. } | Handoff::NotNeeded => Ok(None),
     }
 }
 
@@ -293,7 +295,7 @@ fn move_master(conn: &Connection, room_id: i64, stopped: &HashSet<i64>) -> Resul
     let woken = deliver(conn, room_id, None, message, |m| m.id == new && has_work)?;
     tracing::info!(target: super::LOG_TARGET, room = room_id, previous_member = old,
         member = new, forwarded = waiting.len(), "Moved the Master role after a usage limit");
-    Ok(Handoff::Moved { woken })
+    Ok(Handoff::Moved { old, woken })
 }
 
 /// What only the Master would act on: user requests that woke nobody else, plan reports, and

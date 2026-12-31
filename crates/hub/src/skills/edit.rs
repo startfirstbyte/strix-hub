@@ -205,7 +205,6 @@ impl Hub {
                 let card = proposed.reviewable_card().inspect_err(|_| {
                     h.log_provider_block(asking.id, SKILL_EDIT_TOOL, DenialSource::NotReviewable);
                 })?;
-                h.ensure_no_waiting_card(asking.id, SKILL_EDIT_TOOL, &card)?;
                 Ok((proposed, card))
             })
             .await?;
@@ -224,16 +223,16 @@ impl Hub {
         member: &Member,
         skill_id: i64,
     ) -> Result<(SkillDetail, SkillDraft)> {
-        let loaded = self.loaded_skill_revision(member.id, skill_id);
+        // Before the row is read, so that an id the turn did not load tells the agent nothing.
+        let Some(loaded) = self.loaded_skill_revision(member.id, skill_id) else {
+            bail!("Load skill #{skill_id} with hub_skill in this turn before you change it.");
+        };
         let conn = self.conn();
         let current = detail_in(&conn, skill_id)?;
         ensure!(
             current.summary.enabled && !current.summary.archived,
             "Skill #{skill_id} is off or archived, so you cannot change it. Load a skill that is on with hub_skill."
         );
-        let Some(loaded) = loaded else {
-            bail!("Load skill #{skill_id} with hub_skill in this turn before you change it.");
-        };
         let revision_id = current.summary.revision_id;
         ensure!(
             loaded == revision_id,

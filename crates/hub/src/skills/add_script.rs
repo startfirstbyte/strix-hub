@@ -166,7 +166,6 @@ impl Hub {
                         DenialSource::NotReviewable,
                     );
                 })?;
-                h.ensure_no_waiting_card(asking.id, SKILL_SCRIPT_ADD_TOOL, &card)?;
                 Ok((addition, card))
             })
             .await?;

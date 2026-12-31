@@ -79,14 +79,21 @@ pub(crate) const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 
+const SKILL_EDIT_CALL: &str = "mcp__strix__hub_skill_edit";
+
 /// The input a permission record keeps. Claude Code's own deny and ask rules can block
-/// `hub_mcp_call`, and a record reaches room events and other agents' prompts, so only the server
-/// and tool stay. The arguments are shown on the `McpTool` card of the policy gate alone.
+/// `hub_mcp_call` and `hub_skill_edit`, and a record reaches room events and other agents'
+/// prompts. Only the server and tool of a call stay, and only the skill of an edit: the arguments
+/// and the skill text are shown on the Hub's own card alone.
 pub(crate) fn recorded_input<'a>(tool: &str, input: &'a Value) -> Cow<'a, Value> {
-    if tool.trim() != MCP_CALL_TOOL {
-        return Cow::Borrowed(input);
+    match tool.trim() {
+        MCP_CALL_TOOL => {
+            Cow::Owned(serde_json::json!({"server": input["server"], "tool": input["tool"]}))
+        }
+        SKILL_EDIT_CALL => Cow::Owned(serde_json::json!({"skill_id": input["skill_id"]})),
+        // rules-check: allow rust-5-wildcard-arm Provider tool names are an open set of strings.
+        _ => Cow::Borrowed(input),
     }
-    Cow::Owned(serde_json::json!({"server": input["server"], "tool": input["tool"]}))
 }
 
 /// Room setting applied at the start of each Strix-managed turn.

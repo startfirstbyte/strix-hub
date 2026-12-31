@@ -74,11 +74,17 @@ The briefing, `writer_hint` and `permission_hint` say that this turn is read-onl
 
 Accepted in a turn that is read-only and that a user chat message woke: a read-first turn, or a task turn that C2 made read-only. It needs no approval. It sets `write_requested` on the running turn. When that turn succeeds, the Hub records the member and each user message the turn handled in `Hub::write_requests`, an in-memory set. A second call changes nothing. It is rejected after the turn created a plan with `hub_tasks`, and `hub_tasks` is rejected after it, so the second run cannot plan the same work twice. It posts no event. The result tells the agent to change nothing, say what it will do, and end the turn.
 
-When a turn with `write_requested` succeeds, the user requests it handled become pending again. Admission of a turn that any of those messages woke gives write access, so it waits for the lock as today. The set is keyed by member and message, so it needs no clearing when a member is stopped, removed or replaced: a delivered message never wakes a turn again, and another member starts without a request.
+When a turn with `write_requested` succeeds, the user requests it handled become pending again. Admission of a turn that any of those messages woke gives write access, so it waits for the lock as today. The set is keyed by member and message. After a Master handoff commits, the Hub clears the former Master's entries before releasing the database lock. If the same message returns to that member, it starts read-only again.
+
+The Hub marks requests for another turn by negating their inbox `turn_read_mark` before acknowledging `hub_request_write`. Later reads and turn settlement keep this marker in the transaction that records delivery. On startup the Hub reopens these requests before reporting interruptions, even if the agent already posted a reply. The in-memory write request is lost on restart, so the agent asks again.
+
+Plan creation and write requests both check for conflicts under the database lock before changing state. Only one can succeed in a turn.
 
 ### `hub_skill_edit(member_key, skill_id, name, description, instructions)`
 
-Each of `name`, `description` and `instructions` is optional, and at least one must differ. The agent must load the skill with `hub_skill` in the same turn, and the edit is based on that revision. Documents and scripts stay as they are.
+Each of `name`, `description` and `instructions` is optional, and at least one must differ. The agent must load the skill with `hub_skill` in the same turn, and the edit is based on that revision. Documents and scripts stay as they are. The Hub checks the loaded revision list before looking up the skill. All unloaded IDs receive the same guidance, including unknown IDs.
+
+The Hub checks for an identical pending skill edit, script run or script addition under the same lock it uses to insert the card. If Claude Code intercepts `hub_skill_edit`, its permission record retains only `skill_id` from the input.
 
 The card (`tool_name` `SkillEdit`) shows the old and new name and description and the changed lines of the instructions. It opens in every permission mode, never accepts **Always**, and saves no rule. Read turns are allowed, because no project file changes. Skill instructions are Markdown that nothing executes, so the shell risk check (`is_dangerous`) does not apply, as with `hub_skill_propose`.
 
@@ -139,6 +145,10 @@ The card (`tool_name` `SkillEdit`) shows the old and new name and description an
 | K26 | Card longer than `MAX_INPUT_JSON_BYTES` | | Rejected: make smaller edits | `an_oversized_edit_is_rejected` |
 | K27 | Two agents edit one revision | | The first allowed edit saves, the second is K20 | `a_stale_edit_is_not_saved` |
 | K28 | The read profile of a read-first turn cannot be prepared, as with Claude and an API key | | No failure and no reply. The request runs as a write turn. | `a_read_first_turn_without_a_read_profile_writes` |
+| K29 | Master A hands a request to B and receives it back | Original message ID | A reads first | `a_master_that_gets_the_request_back_reads_first_again` |
+| K30 | Hub stops after a write request, including after a reply | Turn unfinished | Reopen the request on startup | `a_hub_stop_after_a_write_request_keeps_the_request` |
+| K31 | Identical skill action | Card pending | Refuse the duplicate | `an_identical_skill_card_is_not_opened_twice` |
+| K32 | Claude asks or denies a skill edit | | Record only the skill ID | `claude_permission_records_of_a_skill_edit_have_no_skill_text` |
 
 Crossed out: **Retry**, **Mark done** and **Cancel** act on a task, and a write request belongs to a message. Labels changing does not affect a chat turn. Low memory delays every turn before access is computed.
 

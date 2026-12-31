@@ -28,6 +28,20 @@ impl Room {
         Self { hub, room, dir }
     }
 
+    /// A room on a database file, so that `restart` can open it again.
+    fn stored() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = stored_hub(dir.path());
+        let room = legacy_room(&hub, dir.path());
+        Self { hub, room, dir }
+    }
+
+    /// Stop the Hub and start it again, as at app start.
+    fn restart(&mut self) {
+        self.hub = stored_hub(self.dir.path());
+        self.hub.reset_interrupted_turns().unwrap();
+    }
+
     /// A room with one Claude member on `labels`.
     fn with_member(labels: &[&str]) -> (Self, i64) {
         let room = Self::new();
@@ -165,6 +179,11 @@ impl Room {
         }
         id
     }
+}
+
+fn stored_hub(dir: &Path) -> Arc<Hub> {
+    let database = dir.join("strix.db");
+    Arc::new(Hub::new(crate::db::open(&database).unwrap()))
 }
 
 fn assert_reads_first(turn: &Turn) {
@@ -314,9 +333,55 @@ fn a_new_master_starts_without_the_write_request() {
 
     room.finish(&turn, Err(anyhow::anyhow!(RATE_LIMIT)));
 
-    assert_eq!(room.write_requests(), [(claude, request)]);
+    assert!(room.write_requests().is_empty());
     assert!(room.pending(codex, request), "the role moved with the work");
     assert_reads_first(&room.admit(codex));
+}
+
+#[test]
+fn a_master_that_gets_the_request_back_reads_first_again() {
+    let room = Room::new();
+    let claude = room.join(Provider::Claude, &["Code"]);
+    let codex = room.join(Provider::Codex, &["Code"]);
+    let request = room.ask("fix the upload bug");
+    let turn = room.admit(claude);
+    room.finish(&turn, Err(anyhow::anyhow!(RATE_LIMIT)));
+    let second = room.admit(codex);
+    room.hub
+        .conn()
+        .execute(
+            "UPDATE members SET quota_until = NULL, exhausted_until = NULL WHERE id = ?1",
+            [claude],
+        )
+        .unwrap();
+
+    room.finish(&second, Err(anyhow::anyhow!(RATE_LIMIT)));
+
+    assert!(room.pending(claude, request), "the role came back");
+    assert_reads_first(&room.admit(claude));
+}
+
+#[test]
+fn a_handoff_outside_a_turn_forgets_the_write_requests() {
+    let room = Room::new();
+    let claude = room.join(Provider::Claude, &["Code"]);
+    room.join(Provider::Codex, &["Code"]);
+    room.ask("fix the upload bug");
+    let turn = room.admit(claude);
+    room.request_write(&turn);
+    room.succeed(&turn);
+    assert!(!room.write_requests().is_empty());
+    room.hub
+        .conn()
+        .execute(
+            "UPDATE members SET exhausted_until = unixepoch() + 3600 WHERE id = ?1",
+            [claude],
+        )
+        .unwrap();
+
+    room.hub.check_exhausted_masters().unwrap();
+
+    assert!(room.write_requests().is_empty());
 }
 
 #[test]
@@ -509,7 +574,16 @@ fn only_a_user_read_turn_can_request_write() {
         posted,
         "no room event"
     );
-    let plan = room.hub.ensure_may_plan(&turn.job.key).unwrap_err();
+    let task = crate::tasks::TaskSpec {
+        ref_id: None,
+        label: "Code".into(),
+        provider: Some("claude".into()),
+        title: "Fix it".into(),
+        brief: None,
+        after: None,
+    };
+    // Refused where the plan is inserted, under the lock that `request_write` takes.
+    let plan = room.hub.create_tasks(&turn.job.key, &[task]).unwrap_err();
     assert!(
         plan.to_string().contains("Create the plan in that turn"),
         "{plan}"
@@ -602,25 +676,91 @@ fn a_read_first_turn_takes_no_full_access() {
 
 #[test]
 fn a_restart_forgets_write_requests() {
-    let dir = tempfile::tempdir().unwrap();
-    let database = dir.path().join("strix.db");
-    let open = || Arc::new(Hub::new(crate::db::open(&database).unwrap()));
-    let hub = open();
-    let room = legacy_room(&hub, dir.path());
-    let mut room = Room { hub, room, dir };
+    let mut room = Room::stored();
     let claude = room.join(Provider::Claude, &["Code"]);
     let request = room.ask("fix the upload bug");
     let turn = room.admit(claude);
     room.request_write(&turn);
     room.succeed(&turn);
 
-    room.hub = open();
-    room.hub.reset_interrupted_turns().unwrap();
+    room.restart();
 
     assert!(room.pending(claude, request));
     let again = room.admit(claude);
     assert_reads_first(&again);
     room.request_write(&again);
+}
+
+#[test]
+fn a_hub_stop_after_a_write_request_keeps_the_request() {
+    // How far the turn got after `hub_request_write` when the Hub stopped. Each step includes
+    // the ones before it.
+    let steps = ["request", "read", "interim post", "settle", "reply"];
+    for (step, name) in steps.into_iter().enumerate() {
+        for read_before in [true, false] {
+            let case = format!("{name}, read before: {read_before}");
+            let mut room = Room::stored();
+            let claude = room.join(Provider::Claude, &["Code"]);
+            let mut requests = vec![room.ask("fix the upload bug")];
+            let turn = room.admit(claude);
+            if read_before {
+                room.hub.read(&turn.job.key).unwrap();
+            }
+            room.request_write(&turn);
+            if step >= 1 {
+                requests.push(room.ask("and the download bug"));
+                room.hub.read(&turn.job.key).unwrap();
+            }
+            if step >= 2 {
+                room.hub
+                    .post_agent(&turn.job.key, "I need write access.", None)
+                    .unwrap();
+            }
+            if step >= 3 {
+                settle_turn_inbox(
+                    &room.hub,
+                    &turn.job,
+                    &turn.start,
+                    turn.started,
+                    &turn.cancel,
+                    true,
+                );
+            }
+            if step >= 4 {
+                room.hub
+                    .post_reply_since(claude, turn.started, false, &turn.start, "I will fix it.")
+                    .unwrap();
+            }
+
+            room.restart();
+
+            for request in requests {
+                assert!(room.pending(claude, request), "{case}: #{request}");
+            }
+            assert_eq!(room.events("was interrupted"), 0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_hub_stop_after_a_failed_read_profile_keeps_the_request() {
+    let mut room = Room::stored();
+    let claude = room.join(Provider::Claude, &["Code"]);
+    let request = room.ask("fix the upload bug");
+    let turn = room.admit(claude);
+    assert!(room.hub.write_instead_of_reading_first(claude));
+    settle_turn_inbox(
+        &room.hub,
+        &turn.job,
+        &turn.start,
+        turn.started,
+        &turn.cancel,
+        true,
+    );
+
+    room.restart();
+
+    assert!(room.pending(claude, request));
 }
 
 #[test]

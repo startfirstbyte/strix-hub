@@ -464,15 +464,10 @@ impl HubMcp {
         description = "In label-based rooms, only the Master can plan and assign work to providers by label with dependencies (after)."
     )]
     async fn hub_tasks(&self, Parameters(r): Parameters<TasksReq>) -> Result<String, String> {
-        self.blocking(move |h| {
-            h.ensure_may_plan(&r.member_key)?;
-            match r.profile.as_ref() {
-                Some(profile) if r.tasks.is_empty() => {
-                    h.create_profile_tasks(&r.member_key, profile)
-                }
-                Some(_) => Err(anyhow::anyhow!("Provide either tasks or a harness profile")),
-                None => h.create_software_tasks(&r.member_key, &r.tasks),
-            }
+        self.blocking(move |h| match r.profile.as_ref() {
+            Some(profile) if r.tasks.is_empty() => h.create_profile_tasks(&r.member_key, profile),
+            Some(_) => Err(anyhow::anyhow!("Provide either tasks or a harness profile")),
+            None => h.create_software_tasks(&r.member_key, &r.tasks),
         })
         .await
     }

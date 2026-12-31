@@ -337,6 +337,7 @@ impl Hub {
         }
         // Hold the connection across validation, assignment and the atomic insert.
         let conn = self.conn();
+        self.ensure_may_plan(m.id)?;
         let validated = profile
             .map(|profile| ValidatedProfile::new(&conn, profile))
             .transpose()?;

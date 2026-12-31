@@ -3,7 +3,10 @@
 //! A turn that answers a user chat message starts read-only, so it does not wait for the writer
 //! lock. When the request needs a file change or a command, the agent calls `hub_request_write`,
 //! and the Hub runs the request again as a write turn. `Hub::write_requests` holds the member and
-//! message of each such request in memory, so a delivered message never needs clearing.
+//! message of each such request in memory, until the Master role moves off that member.
+//!
+//! The inbox marks of the requests that such a turn takes are negative, so a restart before the
+//! turn ends redelivers them instead of reporting them as interrupted.
 
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, params};
@@ -111,6 +114,7 @@ impl Hub {
                 |row| row.get(0),
             )?;
         ensure!(!planned, REQUEST_REFUSED);
+        keep_for_rerun(&conn, member.id)?;
         if !turn.write_requested {
             turn.write_requested = true;
             tracing::info!(
@@ -124,20 +128,31 @@ impl Hub {
     }
 
     /// Refuse a plan from a turn that asked to write: its request runs again, and that run would
-    /// plan the same work twice.
+    /// plan the same work twice. Call it under the database lock, which `request_write` takes too.
     ///
     /// # Errors
     ///
-    /// Fails for an unknown key, and after `hub_request_write` in the running turn.
-    pub(crate) fn ensure_may_plan(&self, key: &str) -> Result<()> {
-        let member = self.member(key)?;
-        let requested = crate::lock_or_recover(&self.active_turns, "active_turns")
-            .get(&member.id)
-            .is_some_and(|turn| turn.write_requested);
+    /// Fails after `hub_request_write` in the running turn.
+    pub(crate) fn ensure_may_plan(&self, member_id: i64) -> Result<()> {
         ensure!(
-            !requested,
+            !self.asked_to_write(member_id),
             "This request runs again with write access. Create the plan in that turn."
         );
+        Ok(())
+    }
+
+    fn asked_to_write(&self, member_id: i64) -> bool {
+        crate::lock_or_recover(&self.active_turns, "active_turns")
+            .get(&member_id)
+            .is_some_and(|turn| turn.write_requested)
+    }
+
+    /// Keep the requests the running turn has taken, when it asked to write. Call it in the
+    /// transaction that marks them delivered.
+    pub(crate) fn keep_requests_to_rerun(&self, conn: &Connection, member_id: i64) -> Result<()> {
+        if self.asked_to_write(member_id) {
+            keep_for_rerun(conn, member_id)?;
+        }
         Ok(())
     }
 
@@ -190,12 +205,41 @@ impl Hub {
         }
     }
 
+    /// Drop the write requests of a member that lost the Master role. The role can come back to it
+    /// with the same message, which it then reads first again.
+    pub(crate) fn forget_write_requests(&self, member_id: i64) {
+        crate::lock_or_recover(&self.write_requests, "write_requests")
+            .retain(|&(member, _)| member != member_id);
+    }
+
     /// Keep the write requests of one process run. Call it under the database lock, so admission
     /// cannot read the redelivered messages without them.
     pub(crate) fn record_write_requests(&self, member_id: i64, messages: &[i64]) {
         crate::lock_or_recover(&self.write_requests, "write_requests")
             .extend(messages.iter().map(|&message| (member_id, message)));
     }
+}
+
+/// Turn the read marks of the member's requests negative.
+fn keep_for_rerun(conn: &Connection, member_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE inbox SET turn_read_mark = -turn_read_mark
+         WHERE member_id = ?1 AND turn_read_mark > 0",
+        [member_id],
+    )?;
+    Ok(())
+}
+
+/// At Hub start: make the requests that an unfinished turn kept pending again.
+pub(super) fn redeliver_kept_requests(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE inbox SET delivered_at = NULL, turn_read_mark = NULL
+         WHERE turn_read_mark < 0
+           AND EXISTS (SELECT 1 FROM members m
+                       WHERE m.id = inbox.member_id AND m.status != 'removed')",
+        [],
+    )?;
+    Ok(())
 }
 
 /// The user chat messages that a finished turn had in view: those it was woken by, and those it

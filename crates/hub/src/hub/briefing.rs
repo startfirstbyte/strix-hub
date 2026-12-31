@@ -19,6 +19,7 @@ impl Hub {
         let tx = conn.unchecked_transaction()?;
         let briefing = briefing(self, &tx, &m)?;
         briefing.acknowledge(&tx, m.id, self.has_active_turn(m.id))?;
+        self.keep_requests_to_rerun(&tx, m.id)?;
         tx.commit()?;
         Ok(briefing.text)
     }

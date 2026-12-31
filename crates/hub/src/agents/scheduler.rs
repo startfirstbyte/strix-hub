@@ -1,5 +1,5 @@
 use super::session::session_rollover_limit_for;
-use super::write_request::handled_user_requests;
+use super::write_request::{handled_user_requests, redeliver_kept_requests};
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
 use crate::hub::answer::{SendNowBlock, send_now_block};
 use crate::hub::{Hub, TurnMarks, TurnStart, inbox_mark_in, insert_event, member_by_id};
@@ -187,15 +187,19 @@ impl Hub {
                 [member_id],
             )?;
         }
-        let woken = match error {
+        let handed_off = match error {
             Some(_) => {
                 crate::hub::hand_off_after_failure(&tx, member_id, newly_exhausted, &stopped)?
             }
-            None => Vec::new(),
+            None => None,
         };
         tx.commit()?;
         self.record_write_requests(member_id, &to_write);
+        if handed_off.is_some() {
+            self.forget_write_requests(member_id);
+        }
         drop(conn);
+        let woken = handed_off.unwrap_or_default();
         if !woken.is_empty() {
             self.wake_for_user(&woken);
         }
@@ -271,6 +275,8 @@ impl Hub {
         let count = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
+            // Before the report, which is for requests that no other turn runs again.
+            redeliver_kept_requests(&tx)?;
             // Publish once, even if startup is interrupted again. Never replay external writes.
             tx.execute(
                 "INSERT INTO messages(room_id, kind, body)
@@ -509,7 +515,7 @@ pub(crate) fn report_unanswered_requests(
                WHERE a.room_id = m.room_id AND a.member_id = m.id AND a.kind = 'chat'
                  AND a.from_answer_run = 0 AND a.id > i.message_id
                  AND (a.reply_to_id = i.message_id
-                      OR (a.reply_to_id IS NULL AND a.id > i.turn_read_mark))
+                      OR (a.reply_to_id IS NULL AND a.id > abs(i.turn_read_mark)))
                  AND NOT EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = a.id AND substr(a.body, 1, 5) = 'FILE ')
            )
          ORDER BY i.message_id, m.id",
@@ -1116,13 +1122,7 @@ fn settle_turn_inbox(
         .get(&id)
         .is_some_and(|at| *at >= started);
     if succeeded && !cancelled.is_cancelled() && !reopened {
-        if let Err(error) = crate::tasks::settle_inbox_through(
-            &hub.conn(),
-            id,
-            turn.inbox_mark,
-            Some(turn.message_mark),
-            Some(&turn.wakes),
-        ) {
+        if let Err(error) = settle_succeeded_turn(hub, id, turn) {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
         }
     } else if cancelled.is_cancelled()
@@ -1130,6 +1130,23 @@ fn settle_turn_inbox(
     {
         hub.settle_stopped_full_access_turn(job, started, turn);
     }
+}
+
+/// Deliver what a successful turn had in view. One transaction, so that a Hub stop cannot leave a
+/// request delivered that a write turn has to run again.
+fn settle_succeeded_turn(hub: &Hub, member_id: i64, turn: &TurnStart) -> Result<()> {
+    let conn = hub.conn();
+    let tx = conn.unchecked_transaction()?;
+    crate::tasks::settle_inbox_through(
+        &tx,
+        member_id,
+        turn.inbox_mark,
+        Some(turn.message_mark),
+        Some(&turn.wakes),
+    )?;
+    hub.keep_requests_to_rerun(&tx, member_id)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn notify_new_rules(hub: &Hub, job: &AgentJob, rules_before: i64) {

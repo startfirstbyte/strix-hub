@@ -450,13 +450,18 @@ async fn an_edit_needs_a_loaded_skill() {
             turn
         })
         .unwrap();
-    s.assert_refused(change(), "with hub_skill in this turn")
-        .await;
+    // A skill that is not loaded gets one answer, so the tool cannot probe for skills.
+    let refusal = |id: i64| format!("Load skill #{id} with hub_skill in this turn");
+    s.assert_refused(change(), &refusal(s.skill_id)).await;
+    s.hub.set_skill_enabled(s.skill_id, false).unwrap();
+    s.assert_refused(change(), &refusal(s.skill_id)).await;
+    s.hub.archive_skill(s.skill_id).unwrap();
+    s.assert_refused(change(), &refusal(s.skill_id)).await;
     let missing = s.hub.change_skill(&s.agent.key, 999, change()).await;
-    assert_eq!(
-        missing.unwrap_err().to_string(),
-        "Skill #999 does not exist"
-    );
+    let missing = missing.unwrap_err().to_string();
+    assert!(missing.contains(&refusal(999)), "{missing}");
+    s.hub.restore_skill(s.skill_id).unwrap();
+    s.hub.set_skill_enabled(s.skill_id, true).unwrap();
 
     s.load(&s.agent);
     s.user_edits("From the user.");
@@ -666,4 +671,80 @@ async fn saves_and_refusals_are_logged_without_skill_text() {
     for private in ["secret", "Release", "Run the script"] {
         assert!(!log.contains(private), "{private}: {log}");
     }
+}
+
+/// The card check and the insert share one lock, so two identical calls cannot both wait.
+#[tokio::test]
+async fn an_identical_skill_card_is_not_opened_twice() {
+    use crate::skills::{SKILL_SCRIPT_ADD_TOOL, SKILL_SCRIPT_TOOL};
+    for tool in [SKILL_EDIT_TOOL, SKILL_SCRIPT_TOOL, SKILL_SCRIPT_ADD_TOOL] {
+        let s = Session::new();
+        let first = s.hub.provider_approval_id(s.agent.id, tool, "card", None);
+        let second = async {
+            let card = s.waiting_cards(1).await.remove(0);
+            let again = tokio::time::timeout(
+                Duration::from_secs(2),
+                s.hub.provider_approval_id(s.agent.id, tool, "card", None),
+            )
+            .await;
+            let waiting = s.cards().len();
+            s.decide(&card, "once");
+            (again, waiting)
+        };
+        let (first, (again, waiting)) = tokio::join!(first, second);
+
+        assert_eq!(waiting, 1, "{tool}");
+        let again = again
+            .unwrap_or_else(|_| panic!("{tool}: the second call waits"))
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("already waiting"), "{tool}: {again}");
+        assert!(first.unwrap().is_some(), "{tool}");
+    }
+}
+
+/// Claude Code's own rules can block `hub_skill_edit`. What the Hub records of that block reaches
+/// room events and other agents' prompts.
+#[tokio::test]
+async fn claude_permission_records_of_a_skill_edit_have_no_skill_text() {
+    const CALL: &str = "mcp__strix__hub_skill_edit";
+    let s = Session::new();
+    let input = serde_json::json!({"member_key": s.agent.key, "skill_id": s.skill_id,
+        "name": "private-name", "description": "private-description",
+        "instructions": "private-instructions"});
+
+    let (hub, key, asked) = (s.hub.clone(), s.agent.key.clone(), input.clone());
+    let waiting =
+        tokio::spawn(async move { hub.claude_permission(Some(&key), CALL, &asked).await });
+    let card = s.waiting_cards(1).await.remove(0);
+    s.decide(&card, "deny");
+    waiting.await.unwrap();
+
+    // The same block, first reported in the turn's final result.
+    let denial = crate::permissions::Denial {
+        tool_name: CALL.into(),
+        input,
+    };
+    s.hub
+        .add_turn_denials(s.agent.id, std::slice::from_ref(&denial), 0)
+        .unwrap();
+    s.hub
+        .add_permission_requests(s.agent.id, &[denial])
+        .unwrap();
+
+    let records: Vec<String> = {
+        let conn = s.hub.conn();
+        let mut query = conn
+            .prepare(
+                "SELECT command || input_json || rule FROM permission_requests
+                 UNION ALL SELECT body FROM messages WHERE kind = 'event'",
+            )
+            .unwrap();
+        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let records = records.join("\n");
+    assert!(records.contains("skill_id"), "{records}");
+    assert!(!records.contains("private-"), "{records}");
+    assert!(!records.contains(&s.agent.key), "{records}");
 }
