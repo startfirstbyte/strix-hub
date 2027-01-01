@@ -24,6 +24,7 @@ fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
     TaskTurnInput {
         stopped: false,
         revoked: false,
+        mode_restart: false,
         error: None,
         has_pending_permission: false,
         mcp_updated_this_task: false,
@@ -3541,7 +3542,7 @@ fn quota_wait_deduplicates_for_both_new_and_legacy_assignment_messages() {
     }
 }
 
-fn harness_profile(steps: serde_json::Value) -> crate::harness::HarnessProfile {
+pub(crate) fn harness_profile(steps: serde_json::Value) -> crate::harness::HarnessProfile {
     serde_json::from_value(serde_json::json!({"id": "test", "version": 1, "steps": steps})).unwrap()
 }
 

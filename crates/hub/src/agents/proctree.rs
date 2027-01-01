@@ -25,6 +25,9 @@ use super::diagnostics::{ObservedOutput, ProviderProcess};
 /// The main process is out and the job is done: wait for the output note to be read as high as this.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a stopped turn waits for its main process to exit after the kill.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Sets the memory limit in MB, for each process on Windows and for the whole tree on Linux.
 /// `off` or `0` removes it.
 #[cfg(any(windows, target_os = "linux", test))]
@@ -531,6 +534,22 @@ async fn drain(
     }
 }
 
+/// Kill the tree and wait until its main process has exited, for at most [`EXIT_TIMEOUT`], so the
+/// next turn does not share the CLI session and the files with it.
+pub(super) async fn stop(mut child: Child, tree: ProcessTree) {
+    let pid = child.id();
+    drop(tree);
+    // Without a Windows job, dropping the tree kills nothing.
+    if let Err(error) = child.start_kill() {
+        tracing::debug!(pid, %error, "Could not signal a stopped process");
+    }
+    match tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(pid, %error, "Could not wait for a stopped process"),
+        Err(_) => tracing::warn!(pid, "A stopped process has not exited yet"),
+    }
+}
+
 /// Enter `input` into the stdin (if any), waiting for the main output process to maximize `timeout`, while
 /// It's still reading stdout/stderr so it doesn't slide because the tube's full.
 ///
@@ -630,8 +649,9 @@ async fn wait_with(
     let memory_note = tree.memory_limit_note();
     let Some(status) = status else {
         if process.is_some() {
-            tracing::warn!(pid, "Provider process wait timed out");
+            tracing::info!(pid, "Provider process stopped before it exited");
         }
+        stop(child, tree).await;
         return Ok(Finished {
             output: None,
             memory_note,

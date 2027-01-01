@@ -710,8 +710,10 @@ pub(crate) fn label_turn_access(
 ) -> Result<Option<super::TurnAccess>> {
     use super::TurnAccess;
     let Some(task) = turn.exec_task_id else {
-        // A granted permission is useless on a read-only turn, so the retry turn may write.
-        return Ok(Some(if turn.woken_by_user || turn.woken_by_grant {
+        // A granted permission is useless on a read-only turn, so the retry turn may write. So may
+        // the turn that continues a stopped write turn.
+        let writes = turn.woken_by_user || turn.woken_by_grant || turn.woken_to_continue;
+        return Ok(Some(if writes {
             TurnAccess::Write
         } else {
             TurnAccess::Read
@@ -1027,7 +1029,7 @@ fn finish_scheduled_turn(
     result: &Result<Option<String>>,
 ) -> TurnResult {
     let id = job.member_id;
-    hub.finish_full_access_turn(job);
+    hub.begin_settling(job);
     // The process is over: no one gets the right answer in the middle of the turn.
     hub.drop_prompt_waits(id);
     settle_turn_inbox(hub, job, turn, started, cancelled, result.is_ok());

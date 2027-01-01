@@ -39,8 +39,26 @@ A CLI session is a conversation or thread that a member can resume across turns.
 - **Resume** reuses the CLI session and clears the failure cooldown. If Resume fails, verify the saved session ID first.
 - **Restart** starts a new session. Resume and Restart fail for a member that has left the room.
 - **Remove** stops the current turn.
+- A stopped or timed-out turn ends only after its provider process has exited, or 5 seconds after the kill. The member's next turn waits for that. Hub shutdown keeps its own 3-second limit.
+- The Hub saves the ID of a first session as soon as the provider reports it, so a stopped first turn can be resumed. A cancelled turn saves no session ID, so a late report cannot undo a Restart.
+- The size of a stopped turn counts toward the session limit when it can be measured, like that of a timed-out turn.
+- On Linux, the Codex sandbox creates empty `.git`, `.agents`, `.codex` and `.aws` folders in the project to mount over, and a killed process leaves them there. After a write turn with that sandbox stops, times out or fails, the Hub removes those that are empty and did not exist before the turn. [mount_points.rs](../../crates/hub/src/agents/providers/codex/mount_points.rs).
 
 On startup, the Hub returns interrupted turns to the waiting state.[^runner]
+
+## Continue in a New Permission Mode
+
+**Apply now**, and choosing **Auto** while Full access is on, stop a running write turn and continue it in the room's current mode. [Change the Mode During a Turn](permissions.md#change-the-mode-during-a-turn) says when each applies. No provider changes the mode of its running process: the Hub starts a new turn in the same CLI session, or in a new session if none was saved yet.
+
+- User messages that the stopped turn had read become pending again. Its reply or error is discarded and does not count as a failed attempt.
+- An executing task is queued again and wakes the agent. If the agent had already reported on the task in that turn, the task keeps that state. If someone else closed or blocked the task, it does not continue.
+- Without an executing task, or when the task keeps the state that the agent reported, a room event wakes only that agent. Both this event and the message of a queued task tell it to check the result of its last action before repeating it, because the stop can leave that action incomplete.
+- That event gives write access to a turn without an executing task, also after a Hub restart. A turn with an executing task follows the task's label.
+- The continued turn waits for the writer lock, a free slot and memory like any other turn.
+- **Restart** discards the event, and so does moving the Master role after a usage limit, because the user requests move to the new Master.
+- **Resume** during the stop still leads to one continued turn.
+
+[mode_restart.rs](../../crates/hub/src/agents/mode_restart.rs) stops the turn. [settlement.rs](../../crates/hub/src/tasks/settlement.rs) decides what happens to its task.
 
 ## Turn Results and Source Paths
 
@@ -52,6 +70,7 @@ For provider commands, sign-in, and output formats, see the [CLI adapters](../ar
 
 - `failed_turn_sleeps_with_wake_error_instead_of_going_offline` covers a failed turn. [Agent tests](../../crates/hub/src/agents/tests.rs).
 - `scheduler/tests.rs` covers immediate wake-ups, a waiting writer, and read turns beside write turns. [Scheduler tests](../../crates/hub/src/agents/scheduler/tests.rs).
+- `scheduler/tests/mode_restart.rs` covers stopping a turn and continuing it in a new mode. [Mode restart tests](../../crates/hub/src/agents/scheduler/tests/mode_restart.rs).
 - `commands_resume_exact_thread_and_keep_token_out_of_arguments` covers Codex session resume. [Codex adapter tests](../../crates/hub/src/agents/providers/codex/tests.rs).
 
 [^runner]: [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns and settles results. [session.rs](../../crates/hub/src/agents/session.rs) handles session restart and rollover.

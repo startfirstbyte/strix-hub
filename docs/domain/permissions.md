@@ -66,9 +66,9 @@ The Hub captures turn access at admission. The executing task grants write acces
 
 ## Room Permission Mode
 
-The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. Auto and Full access are the only modes. A room created before modes existed has no stored mode and uses its existing provider rules until the user selects one. Each turn takes a snapshot at admission, including on a resumed session.
+The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. Auto and Full access are the only modes. A room created before modes existed has no stored mode and uses its existing provider rules until the user selects one. Each turn takes a snapshot at admission, including on a resumed session. A running turn can move to a new mode only by [stopping and continuing](#change-the-mode-during-a-turn).
 
-A Full access confirmation is stored in Hub memory for all eligible writers in the room. Enabling it requires a key that the desktop app keeps in memory, so a Hub started with `strix serve` cannot enable it. Agents receive a separate token, new at each Hub start, that opens `/mcp` only. An agent that can read the Strix data directory can still read the user token and call other `/api` routes, including approval decisions. A turn stopped by revoking the grant is not run again; send a new message to continue. A task that the turn was executing waits for the user, unless the agent had already set its state. The room's stored mode remains the fallback on revoke or Hub restart. Removing a member cancels that member's running Full access turn. When the last eligible writer leaves, the Hub clears the room grant and posts a room event, so a writer added later needs a new confirmation. Any eligible provider can use a confirmed room grant during a write turn, regardless of member labels. Read turns stay on the room's stored mode. Before launching a Full access process, the Hub rechecks that the room grant and turn are still current.
+A Full access confirmation is stored in Hub memory for all eligible writers in the room. Enabling it requires a key that the desktop app keeps in memory, so a Hub started with `strix serve` cannot enable it. Agents receive a separate token, new at each Hub start, that opens `/mcp` only. An agent that can read the Strix data directory can still read the user token and call other `/api` routes, including approval decisions. The room's stored mode remains the fallback on revoke or Hub restart. Removing a member cancels that member's running Full access turn. When the last eligible writer leaves, the Hub clears the room grant and posts a room event, so a writer added later needs a new confirmation. Any eligible provider can use a confirmed room grant during a write turn, regardless of member labels. Read turns stay on the room's stored mode. Before launching a Full access process, the Hub rechecks that the room grant and turn are still current.
 
 | Choice | Behavior |
 | --- | --- |
@@ -94,6 +94,24 @@ Auto has provider limits that the composer menu does not list. Web search stays 
 Codex approval history records the user decision separately from delivery. A failed RPC write marks delivery failed. A disconnect or Hub restart before confirmation leaves delivery unconfirmed. Strix never retries that decision. A confirmed delivery can still lead to a failed command. If a Codex task turn includes a declined edit or command, Strix marks the final reply as blocked and preserves the provider’s explanation. Explicit task updates retain precedence.
 
 When the user denies a Claude Auto action, the card expires, Strix rejects an incomplete or oversized edit, or Claude reports the denial only in its final result, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
+
+### Change the Mode During a Turn
+
+Saving a mode or granting Full access changes no running turn, except that leaving Full access stops a running Full access turn. Three actions reach a write turn that is already running:
+
+| Action | Effect on the running write turn |
+| --- | --- |
+| **Apply now** | Stops a turn that runs in an earlier mode than the room's current one and continues it in the current mode. It saves no mode and grants nothing. |
+| Choose **Auto** while Full access is on | Saves Auto, ends the grant, and continues a running Full access turn in Auto. |
+| **Revoke Full access** | Ends the grant and stops a running Full access turn. The turn is not run again; send a new message to continue. A task that the turn was executing waits for the user, unless the agent had already set its state. |
+
+- The composer shows **Apply now** only while such a turn runs, with the mode that it still uses. For a turn that began before the room had a stored mode, it says "in the earlier settings". It asks for no confirmation, because the button says that it stops the current step and Full access was confirmed when it was granted.
+- Read turns are never restarted, because Full access does not apply to them. A turn whose result is already being recorded is neither stopped nor restarted.
+- Applying Full access requires the desktop owner key, like granting it. Otherwise an agent that can read the user token could move its own Auto turn to Full access.
+- The continued turn takes the room's mode at its own admission. If Full access ends before that, it runs in the stored mode.
+- A card that waits in the stopped turn expires. A Claude card stays open if the turn began before the room had a stored mode, as after any such turn.
+
+[Turn restart](../../crates/hub/src/agents/mode_restart.rs) · [What the agent continues with](agent-execution.md#continue-in-a-new-permission-mode).
 
 ## Skill Scripts
 

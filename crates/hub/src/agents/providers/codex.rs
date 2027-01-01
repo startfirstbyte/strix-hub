@@ -12,6 +12,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 const RESTRICTED_FEATURE_FLAGS: [&str; 6] = [
     "--disable",
@@ -230,6 +231,7 @@ pub(super) async fn review_turn(
     hub: &std::sync::Arc<Hub>,
     job: &AgentJob,
     rpc: &mut Rpc,
+    cancel: &CancellationToken,
 ) -> Result<Option<String>> {
     let ReviewThread {
         id,
@@ -260,7 +262,8 @@ pub(super) async fn review_turn(
         if let Some(id) = message.get("id") {
             if method.is_empty() {
                 if id.as_u64() == Some(request) {
-                    state.start_response(hub, job, thread, message)?;
+                    hub.save_turn_session(job.member_id, thread, cancel)?;
+                    state.start_response(message)?;
                 }
             } else {
                 state
@@ -276,7 +279,7 @@ pub(super) async fn review_turn(
             "serverRequest/resolved" => state.resolve_request(params),
             "turn/started" => state.turn_id = params["turn"]["id"].as_str().map(str::to_owned),
             "item/started" | "item/completed" => state.item_event(hub, job, method, &message)?,
-            "turn/completed" => return state.complete(hub, job, thread, params),
+            "turn/completed" => return state.complete(hub, job, thread, params, cancel),
             _ => {}
         }
     }
@@ -292,18 +295,11 @@ struct ReviewTurn {
 }
 
 impl ReviewTurn {
-    fn start_response(
-        &mut self,
-        hub: &Hub,
-        job: &AgentJob,
-        thread: &str,
-        message: Value,
-    ) -> Result<()> {
+    fn start_response(&mut self, message: Value) -> Result<()> {
         let response = Rpc::result(message, "turn/start")?;
         if let Some(id) = response["turn"]["id"].as_str() {
             self.turn_id = Some(id.to_owned());
         }
-        hub.set_agent_session(job.member_id, thread)?;
         Ok(())
     }
 
@@ -441,6 +437,7 @@ impl ReviewTurn {
         job: &AgentJob,
         thread: &str,
         params: &Value,
+        cancel: &CancellationToken,
     ) -> Result<Option<String>> {
         if params["turn"]["status"] != "completed" {
             bail!(
@@ -450,12 +447,12 @@ impl ReviewTurn {
                     .unwrap_or("Codex did not complete the turn")
             );
         }
-        hub.set_agent_session(job.member_id, thread)?;
+        hub.save_turn_session(job.member_id, thread, cancel)?;
         let opened = json!({"type":"thread.started","thread_id":thread});
         let mut events = serde_json::to_vec(&opened)?;
         events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
         if let Some(size) = session_size(hub, job, &events) {
-            hub.note_session_size(job.member_id, size)?;
+            hub.note_session_size_if_current(job.member_id, thread, size)?;
         }
         // A completed RPC turn can still describe a declined action in ordinary prose.
         if self.declined
@@ -539,7 +536,9 @@ fn codex_approval(
 }
 
 mod discovery;
+mod mount_points;
 pub(crate) use discovery::*;
+pub(in crate::agents) use mount_points::MountPoints;
 
 pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
     let mut cmd = command(program);
@@ -714,6 +713,16 @@ fn events(stdout: &[u8]) -> impl Iterator<Item = Value> + '_ {
     stdout
         .split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice(line).ok())
+}
+
+/// The session ID in one line of output, which `codex exec` reports as its turn starts.
+pub(crate) fn reported_session(line: &[u8]) -> Option<String> {
+    let event = events(line).next()?;
+    (event["type"] == "thread.started")
+        .then(|| event["thread_id"].as_str())
+        .flatten()
+        .filter(|id| !id.is_empty())
+        .map(String::from)
 }
 
 pub(crate) fn parse_output(

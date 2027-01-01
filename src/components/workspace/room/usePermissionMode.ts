@@ -2,11 +2,11 @@ import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-q
 import { hub, type RoomDetail } from "../../../lib/api";
 
 type PermissionModeAction =
-  | { kind: "set"; mode: "auto" }
+  | { kind: "set"; mode: "auto"; continueTurn: boolean }
   | { kind: "grant" }
   | { kind: "revoke" };
 
-/** Saves the room permission mode or room-wide Full access grant. Pending and error state outlive the Room that started the save. */
+/** Saves the room permission mode or room-wide Full access grant, and applies it to a running turn. Pending and error state outlive the Room that started the save. */
 export function usePermissionMode(code: string, roomKey: string[], reloadRoom: () => Promise<unknown>) {
   const client = useQueryClient();
   const mutationKey = ["room", code, "permission-mode"];
@@ -22,7 +22,7 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
       if (action.kind === "revoke") {
         return hub.clearFullAccess(code);
       }
-      return hub.setPermissionMode(code, action.mode);
+      return hub.setPermissionMode(code, action.mode, { continueTurn: action.continueTurn });
     },
     retry: false,
     onSuccess: async (saved, action) => {
@@ -36,11 +36,29 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
       void reloadRoom();
     },
   });
+  // Its own key: applying does not hold back a message, which joins the continued turn.
+  const applyKey = [...mutationKey, "apply"];
+  const applyFilter = { mutationKey: applyKey, exact: true };
+  const apply = useMutation({
+    mutationKey: applyKey,
+    mutationFn: () => hub.applyPermissionMode(code),
+    retry: false,
+    // Also when nothing was restarted: the turn has ended, so its hint has to go.
+    onSuccess: () => reloadRoom(),
+  });
   const latestSave = useMutationState({ filters: mutationFilter }).at(-1);
+  const latestApply = useMutationState({ filters: applyFilter }).at(-1);
   const isSaving = () => client.isMutating(mutationFilter) > 0;
+  const applyFailed = latestApply?.status === "error";
+  // A later mode change makes an earlier failure to apply obsolete.
+  const applyErrorIsCurrent = applyFailed && latestApply.submittedAt >= (latestSave?.submittedAt ?? 0);
 
-  function change(mode: "auto") {
-    if (!isSaving()) save.mutate({ kind: "set", mode });
+  function change(mode: "auto", continueTurn: boolean) {
+    if (!isSaving()) save.mutate({ kind: "set", mode, continueTurn });
+  }
+
+  function applyNow() {
+    if (!isSaving() && client.isMutating(applyFilter) === 0) apply.mutate();
   }
 
   function grantFullAccess() {
@@ -55,6 +73,9 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
     change,
     grantFullAccess,
     revokeFullAccess,
+    applyNow,
+    applying: latestApply?.status === "pending",
+    applyError: applyErrorIsCurrent ? String(latestApply.error) : null,
     isSaving,
     saving: latestSave?.status === "pending",
     error: latestSave?.status === "error" ? String(latestSave.error) : null,

@@ -59,6 +59,12 @@ export interface RoomDetail {
   base_permission_mode?: RoomPermissionMode | null;
   full_access_session?: boolean;
   full_access_eligible_member_ids?: number[];
+  /** The member whose write turn still runs in an earlier permission mode. */
+  outdated_mode_member_id?: number | null;
+  /** The mode of that turn. `null` with a member means the settings before the room had a mode. */
+  outdated_mode?: RoomPermissionMode | null;
+  /** A Full access turn runs, so ending Full access stops it. */
+  full_access_turn?: boolean;
   members: Member[];
   memory_pause?: MemoryPause | null;
   queued?: QueuedRequest[];

@@ -8,6 +8,7 @@ import { beginSend, onAttachmentDraftEvent } from "./attachmentDrafts";
 import MentionSuggestions from "./MentionSuggestions";
 import ProjectPicker, { SensitiveFileDialog } from "./ProjectPicker";
 import type { useAttachments } from "./useAttachments";
+import PermissionModeHint, { type OutdatedTurn } from "./PermissionModeHint";
 import { useComposerDock } from "./useComposerDock";
 import { useMentions } from "./useMentions";
 
@@ -40,7 +41,7 @@ export default function Composer({
   hasFolder?: boolean;
   master?: Member;
   providers: Member[];
-  permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
+  permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean; outdatedTurn?: OutdatedTurn };
   error: string | null;
   loadErrors: string[];
   queued: ReactNode;
@@ -262,13 +263,8 @@ export default function Composer({
           applyFiles(confirmation.files, confirmation.mention, true);
           setConfirmation(undefined);
         }} />}
-      {permissionMode?.error ? (
-        <div className="composer-hint err" role="alert">
-          {permissionMode.error}
-        </div>
-      ) : (
-        permissionMode?.working && <div className="composer-hint">Permission mode changes apply to the next turn.</div>
-      )}
+      {permissionMode && <PermissionModeHint error={permissionMode.error} working={permissionMode.working}
+        fullAccessTurn={permissionMode.fullAccessTurn} outdatedTurn={permissionMode.outdatedTurn} />}
     </div>
   );
 }

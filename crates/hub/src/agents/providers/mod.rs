@@ -281,6 +281,16 @@ pub(super) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<S
     }
 }
 
+/// The session ID that a line of a running turn reports, if any. Strix chooses Claude Code's ID
+/// before the turn.
+pub(super) fn reported_session(provider: Provider, line: &[u8]) -> Option<String> {
+    match provider {
+        Provider::Claude => None,
+        Provider::Antigravity => antigravity::reported_session(line),
+        Provider::Codex => codex::reported_session(line),
+    }
+}
+
 /// The usage the provider reported at the end of a run, if any.
 pub(super) fn reported_usage(job: &AgentJob, stdout: &[u8]) -> Option<super::turn_usage::Reported> {
     match job.provider {
@@ -452,9 +462,10 @@ impl ReviewAdapter {
         hub: &std::sync::Arc<Hub>,
         job: &AgentJob,
         rpc: &mut review_rpc::Rpc,
+        cancel: &CancellationToken,
     ) -> Result<Option<String>> {
         match self {
-            Self::Codex => codex::review_turn(hub, job, rpc).await,
+            Self::Codex => codex::review_turn(hub, job, rpc, cancel).await,
         }
     }
 }

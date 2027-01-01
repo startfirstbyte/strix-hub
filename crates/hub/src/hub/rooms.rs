@@ -69,18 +69,22 @@ impl Hub {
 
     /// Snapshot for `GET /rooms/{code}` read under a single database connection lock.
     pub(crate) fn room_detail(&self, code: &str) -> Result<serde_json::Value> {
-        let (mut room, access, mut members, queued) = {
+        let (mut room, access, outdated, full_access_turn, mut members, queued) = {
             let conn = self.conn();
             let (room, access) = self.room_full_access_state_in(&conn, code)?;
+            let outdated = self
+                .outdated_mode_member(&conn, room.id, access.mode_of(&room))?
+                .map(|member| (member, self.active_permission_mode(member)));
             let members = self.members_in(&conn, code)?;
+            let full_access_turn = members
+                .iter()
+                .any(|member| self.holds_full_access(room.id, member.id));
             let queued = self.queued_requests_in(&conn, code)?;
-            (room, access, members, queued)
+            (room, access, outdated, full_access_turn, members, queued)
         };
         room.check_folder_missing();
         let base_permission_mode = room.permission_mode;
-        if access.active {
-            room.permission_mode = Some(RoomPermissionMode::FullAccess);
-        }
+        room.permission_mode = access.mode_of(&room);
         for member in &mut members {
             member.activity = self.activity_view(member.id);
         }
@@ -89,6 +93,12 @@ impl Hub {
             "base_permission_mode": base_permission_mode,
             "full_access_session": access.active,
             "full_access_eligible_member_ids": access.eligible_member_ids,
+            // The member whose write turn still runs in an earlier mode, and that mode. A null mode
+            // with a member is a turn from before the room had a stored mode.
+            "outdated_mode_member_id": outdated.map(|(member, _)| member),
+            "outdated_mode": outdated.and_then(|(_, mode)| mode),
+            // Whether ending Full access stops a turn.
+            "full_access_turn": full_access_turn,
             "members": members,
             "queued": queued,
             // null = enough RAM; the value is that Strix is pausing to open the new turn.
@@ -297,13 +307,24 @@ impl Hub {
         if mode == RoomPermissionMode::FullAccess {
             bail!("Full access requires confirmation");
         }
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let conn = self.conn();
+        let room = Self::save_room_permission_mode(&conn, code, mode)?;
+        self.revoke_room_full_access(room);
+        Ok(())
+    }
+
+    /// Store the room's mode and return the room ID. The caller ends the Full access grant under
+    /// the same connection lock.
+    pub(crate) fn save_room_permission_mode(
+        conn: &Connection,
+        code: &str,
+        mode: RoomPermissionMode,
+    ) -> Result<i64> {
+        let tx = conn.unchecked_transaction()?;
         Self::change_room_permission_mode(&tx, code, mode)?;
         let room = room_id(&tx, code)?;
         tx.commit()?;
-        self.revoke_room_full_access(room);
-        Ok(())
+        Ok(room)
     }
 
     fn change_room_permission_mode(

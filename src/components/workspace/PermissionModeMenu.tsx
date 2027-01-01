@@ -9,7 +9,7 @@ const PERMISSION_MODES = [
 
 type MenuMode = (typeof PERMISSION_MODES)[number]["value"];
 
-function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
+export function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
   switch (mode) {
     case "auto":
       return "Auto";
@@ -23,6 +23,8 @@ function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
 export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
   fullAccessSession?: boolean;
+  /** A Full access turn runs: Auto continues it, Revoke stops it. */
+  fullAccessTurn?: boolean;
   fullAccessWriters?: Pick<Member, "label">[];
   saving: boolean;
   working: boolean;
@@ -38,6 +40,7 @@ export interface PermissionModeMenuProps {
 export default function PermissionModeMenu({
   value,
   fullAccessSession,
+  fullAccessTurn,
   fullAccessWriters = [],
   saving,
   onSelect,
@@ -97,6 +100,11 @@ export default function PermissionModeMenu({
       return "No eligible writer is available for Full access.";
     }
     return undefined;
+  }
+
+  function describeMode(mode: MenuMode, description: string): string {
+    if (mode === "auto" && fullAccessTurn) return "Stops the current step and continues in Auto.";
+    return unavailableReason(mode) ?? description;
   }
 
   function selectMode(mode: MenuMode) {
@@ -200,9 +208,13 @@ export default function PermissionModeMenu({
                     {newRoom ? " when the room opens." : " until revoke or restart."}
                   </span>
                   {onRevokeFullAccess && (
-                    <button type="button" className="btn small" role="menuitem" tabIndex={-1} onClick={() => { close(); onRevokeFullAccess(); }}>
+                    <button type="button" className="btn small" role="menuitem" tabIndex={-1}
+                      aria-describedby={fullAccessTurn ? "revoke-full-access-note" : undefined} onClick={() => { close(); onRevokeFullAccess(); }}>
                       Revoke Full access
                     </button>
+                  )}
+                  {onRevokeFullAccess && fullAccessTurn && (
+                    <span id="revoke-full-access-note">Stops the running turn.</span>
                   )}
                 </div>
               )}
@@ -218,7 +230,7 @@ export default function PermissionModeMenu({
                     <span className="permission-mode-name">
                       {modeLabel}{value === mode && <span aria-hidden="true">✓</span>}
                     </span>
-                    <span>{unavailable || description}</span>
+                    <span>{describeMode(mode, description)}</span>
                   </button>
                 );
               })}

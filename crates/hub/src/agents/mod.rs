@@ -20,6 +20,10 @@ pub(crate) use cli::{
 #[cfg(test)]
 use cli::{parse_agy_models_auth, parse_claude_auth_status, parse_model_list};
 pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
+pub(crate) use mode_restart::{
+    CHECK_LAST_ACTION, discard_continue_notices, is_continue_notice, post_continue_notice,
+    reopen_read_requests,
+};
 pub(crate) use prompts::prompt;
 pub(crate) use providers::agy_project_starts_programs;
 pub(crate) use providers::initial_cli_session;
@@ -51,6 +55,7 @@ mod jobs;
 pub mod login;
 mod mcp;
 pub mod memguard;
+mod mode_restart;
 pub mod proctree;
 mod prompts;
 mod providers;

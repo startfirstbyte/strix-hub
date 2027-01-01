@@ -194,6 +194,9 @@ impl Hub {
             if matches!(state, UpdateState::Blocked | UpdateState::Cancelled) && owner_id != m.id {
                 self.cancel_task_turn(owner_id, task_id);
             }
+            if owner_id != m.id {
+                self.forget_own_update(owner_id, task_id);
+            }
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
             // also under `conn` (self-keyed conn -> marker) so as not to go about between the two steps.
             crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
@@ -424,8 +427,10 @@ impl Hub {
             match change {
                 TaskChange::Cancel => {
                     self.cancel_task_turn(member_id, task_id);
+                    self.forget_own_update(member_id, task_id);
                 }
-                TaskChange::Retry | TaskChange::Done => {}
+                TaskChange::Done => self.forget_own_update(member_id, task_id),
+                TaskChange::Retry => {}
             }
             woken
         };

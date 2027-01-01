@@ -13,6 +13,7 @@ use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{WaitingOn, short_summary};
 use crate::{
     activity::{DoneTool, MAX_RECENT},
+    agents::{CHECK_LAST_ACTION, post_continue_notice},
     harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
     permissions::{RoomPermissionMode, awaits_decision, has_pending_for_task},
@@ -25,6 +26,8 @@ pub(crate) struct TaskTurnInput<'a> {
     pub(crate) stopped: bool,
     /// Revoking Full access stopped the turn, so nothing may run it again by itself.
     pub(crate) revoked: bool,
+    /// Apply now stopped the turn, and the member continues it.
+    pub(crate) mode_restart: bool,
     /// The fault of the turn (if any).
     pub(crate) error: Option<&'a str>,
     /// The agent also requested permission pending approval.
@@ -88,7 +91,12 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
         };
     }
     if input.stopped {
-        return TaskTurnDecision::Requeue;
+        // The continue notice wakes the agent, so the state it reported can stay.
+        return if input.mode_restart && input.mcp_updated_this_task {
+            TaskTurnDecision::KeepTaskState
+        } else {
+            TaskTurnDecision::Requeue
+        };
     }
     if let Some(err) = input.error {
         return TaskTurnDecision::Fail {
@@ -162,6 +170,17 @@ impl Hub {
             && let Some(token) = crate::lock_or_recover(&self.agent_runs, "agent_runs").get(&member)
         {
             token.cancel();
+        }
+    }
+
+    /// Someone else decided the task after the assignee reported on it, so its own report no longer
+    /// counts when its turn ends. Call it under the connection lock.
+    pub(super) fn forget_own_update(&self, member: i64, task: i64) {
+        if let Some(updated) =
+            crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
+                .get_mut(&member)
+        {
+            updated.remove(&task);
         }
     }
 
@@ -290,6 +309,7 @@ struct TurnSettlement<'a> {
     result_msg_id: Option<i64>,
     failure_reason: Option<WaitReason>,
     write_requested: bool,
+    mode_restart: bool,
 }
 
 fn apply_turn_decision(
@@ -407,10 +427,14 @@ fn wake_requeued_task(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i
     if has_wake {
         return Ok(Vec::new());
     }
-    let body = format!(
+    let mut body = format!(
         "Resuming task #{} for @{} ({}): {}",
         ctx.task_id, ctx.member_label, ctx.label_name, ctx.title
     );
+    if ctx.mode_restart {
+        body.push_str("\n\n");
+        body.push_str(CHECK_LAST_ACTION);
+    }
     let msg_id = insert_message(
         tx,
         ctx.room_id,
@@ -591,6 +615,8 @@ struct EndedTurn<'a> {
     stopped: bool,
     /// Revoking Full access stopped it, so nothing may run it again by itself.
     revoked: bool,
+    /// Apply now stopped it, so the member continues it.
+    mode_restart: bool,
     error: Option<&'a str>,
     reply: Option<&'a str>,
     result_msg_id: Option<i64>,
@@ -600,6 +626,18 @@ struct EndedTurn<'a> {
     prior_waiting_on: Option<&'a str>,
     /// The turn asked for write access, so its user requests run again.
     write_requested: bool,
+}
+
+/// Whether a notice has to wake the member to continue a turn that Apply now stopped. A requeued
+/// task wakes it by itself, and a task that someone else closed or moved does not continue.
+fn needs_continue_notice(tx: &Connection, ended: &EndedTurn<'_>) -> Result<bool> {
+    if !ended.mode_restart {
+        return Ok(false);
+    }
+    let Some(task) = ended.turn.exec_task_id else {
+        return Ok(true);
+    };
+    Ok(ended.updated_tasks.contains(&task) && load_turn_task(tx, task, ended.member_id)?.is_some())
 }
 
 /// Moves the task that the turn executed, if it still can move, to its next state.
@@ -622,6 +660,7 @@ fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settle
     let decision = decide_task_turn(&TaskTurnInput {
         stopped: ended.stopped,
         revoked: ended.revoked,
+        mode_restart: ended.mode_restart,
         error: ended.error,
         has_pending_permission,
         mcp_updated_this_task: updated_this_task,
@@ -645,6 +684,7 @@ fn settle_exec_task(tx: &Connection, ended: &EndedTurn<'_>, settled: &mut Settle
         result_msg_id: ended.result_msg_id,
         failure_reason: ended.error.and_then(WaitReason::from_failure),
         write_requested: ended.write_requested,
+        mode_restart: ended.mode_restart,
     };
     apply_turn_decision(tx, &ctx, &decision, settled)?;
     // Only a turn that asked may replace the kept question: a side chat turn restores the wait too.
@@ -686,9 +726,6 @@ impl Hub {
         reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
     ) -> Result<TaskTurnOutcome> {
-        let active = crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
-        let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
-        let write_requested = active.as_ref().is_some_and(|turn| turn.write_requested);
         let (reply, result_msg_id) = match reply {
             Some((body, id)) => (Some(body), id),
             None => (None, None),
@@ -709,6 +746,13 @@ impl Hub {
                 && !reopened
                 && turn.permission_mode == Some(RoomPermissionMode::FullAccess);
             let conn = self.conn();
+            // Under `conn`, so a Restart either clears `mode_restart` before this or finds the
+            // continue notice in the inbox.
+            let active =
+                crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
+            let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
+            let write_requested = active.as_ref().is_some_and(|turn| turn.write_requested);
+            let mode_restart = active.as_ref().is_some_and(|turn| turn.mode_restart);
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
             let updated_tasks =
                 crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
@@ -741,6 +785,7 @@ impl Hub {
                     turn,
                     stopped,
                     revoked,
+                    mode_restart,
                     error,
                     reply,
                     result_msg_id,
@@ -749,6 +794,10 @@ impl Hub {
                     prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
                     write_requested,
                 };
+                if needs_continue_notice(&tx, &ended)? {
+                    let woken = post_continue_notice(&tx, room_id, member_id, &member_label)?;
+                    settled.woken.extend(woken);
+                }
                 settle_exec_task(&tx, &ended, &mut settled)?;
                 settled
                     .woken

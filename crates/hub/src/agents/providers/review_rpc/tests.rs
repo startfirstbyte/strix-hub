@@ -375,8 +375,13 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
+        let cancel = CancellationToken::new();
         let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(codex::review_turn(&hub, &job, &mut client), provider, user)
+            tokio::join!(
+                codex::review_turn(&hub, &job, &mut client, &cancel),
+                provider,
+                user
+            )
         })
         .await
         .unwrap();

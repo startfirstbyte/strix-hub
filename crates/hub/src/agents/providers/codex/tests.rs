@@ -563,6 +563,108 @@ async fn fake_cli_turn_preserves_reply_session_and_resumes() {
 }
 
 #[test]
+fn a_cancelled_app_server_turn_does_not_undo_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, job, _) = fixture(dir.path());
+    let completed = json!({"turn":{"status":"completed"}});
+    let cancel = CancellationToken::new();
+    ReviewTurn::default()
+        .complete(&hub, &job, "thread-1", &completed, &cancel)
+        .unwrap();
+    assert_eq!(
+        hub.saved_session(job.member_id).unwrap().as_deref(),
+        Some("thread-1")
+    );
+
+    crate::lock_or_recover(&hub.agent_runs, "agent_runs").insert(job.member_id, cancel.clone());
+    hub.restart_agent(job.member_id).unwrap();
+    ReviewTurn::default()
+        .complete(&hub, &job, "thread-1", &completed, &cancel)
+        .unwrap();
+    assert_eq!(hub.saved_session(job.member_id).unwrap(), None);
+}
+
+/// A killed sandbox cannot remove the empty folders it mounted over in the project.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stopped_turn_removes_only_the_folders_its_sandbox_left() {
+    use std::os::unix::fs::PermissionsExt;
+    crate::keep_debug_callsites_enabled();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, mut job, mut eng) = fixture(dir.path());
+    let hub = std::sync::Arc::new(hub);
+    let project = dir.path().join("project");
+    let cli = dir.path().join("fake-codex");
+    let script = "#!/bin/sh\nmkdir -p .git .agents .codex .aws\ntouch .codex/config.toml ready\n[ -e finish ] && exit 1\nexec sleep 30\n";
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eng.codex = Some(cli);
+    job.folder = project.clone();
+
+    // (mode, whether the turn can write, whether it is stopped, folders that stay)
+    let auto = Some(RoomPermissionMode::Auto);
+    let all = vec![".agents", ".aws", ".codex", ".git"];
+    for (mode, can_write, stopped, left) in [
+        (None, true, true, vec![".aws", ".codex"]),
+        (auto, true, true, vec![".aws", ".codex"]),
+        (None, true, false, vec![".aws", ".codex"]),
+        (None, false, true, all),
+    ] {
+        let case = format!("{mode:?}, can_write={can_write}, stopped={stopped}");
+        // The user's own empty `.aws` was there before the turn.
+        std::fs::create_dir_all(project.join(".aws")).unwrap();
+        if !stopped {
+            std::fs::write(project.join("finish"), "").unwrap();
+        }
+        job.permission_mode = mode;
+        job.can_write = can_write;
+        let cancel = CancellationToken::new();
+        let stop_when_ready = async {
+            while stopped && !project.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if stopped {
+                cancel.cancel();
+            }
+        };
+        let (result, ()) = tokio::join!(
+            crate::agents::run_agent_turn(&hub, &eng, &job, cancel.clone()),
+            stop_when_ready
+        );
+        assert!(result.is_err(), "{case}");
+        let mut found: Vec<_> = std::fs::read_dir(&project)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        found.sort();
+        assert_eq!(found, left, "{case}");
+        std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    let member = format!("member={}", job.member_id);
+    let lines = |text: &str| -> Vec<&str> { log.lines().filter(|l| l.contains(text)).collect() };
+    let removed = lines("Removed an empty folder of the Codex sandbox");
+    let kept = lines("Kept a folder created during a Codex turn");
+    assert_eq!((removed.len(), kept.len()), (6, 3), "{log}");
+    for line in removed.iter().chain(&kept) {
+        assert!(
+            line.contains(&member) && line.contains("folder=Some("),
+            "{line}"
+        );
+        assert!(!line.contains(project.to_str().unwrap()), "{line}");
+    }
+}
+
+#[test]
 fn codex_can_be_master_in_a_three_provider_room() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, _, _) = fixture(dir.path());

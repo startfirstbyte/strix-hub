@@ -70,12 +70,16 @@ export const permissionsApi = {
   setPermissionMode: (
     code: string,
     permissionMode: RoomPermissionMode,
-    options?: { confirmFullAccess?: boolean },
+    options?: { confirmFullAccess?: boolean; continueTurn?: boolean },
   ) =>
     call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, {
       permission_mode: permissionMode,
       ...(options?.confirmFullAccess ? { confirm_full_access: true } : {}),
+      ...(options?.continueTurn ? { continue_turn: true } : {}),
     }),
+  /** Restarts the write turn that still runs in an earlier mode. `restarted` is false when none does. */
+  applyPermissionMode: (code: string) =>
+    call<{ restarted: boolean }>("POST", `/rooms/${enc(code)}/permission-mode/apply`),
   clearFullAccess: (code: string) =>
     call<{ permission_mode: RoomPermissionMode | null }>("DELETE", `/rooms/${enc(code)}/permission-mode`),
   permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),

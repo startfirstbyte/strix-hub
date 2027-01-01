@@ -21,7 +21,7 @@ pub(crate) use question::forget_room as forget_room_questions;
 pub(crate) use settlement::TaskTurnOutcome;
 pub(crate) use status::cancel_tasks_at_v17;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use dispatch::{
     block_after_expired_permission, deliver_assignment, dispatch_and_report, on_member_added,
