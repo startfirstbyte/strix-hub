@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hub, type Attachment } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import type { FileRef } from "../../lib/reply";
 import { CopyButton } from "../workspace/markdown/MessageActions";
 import ImageStage from "../workspace/preview/ImageStage";
 import MarkdownPreview from "../workspace/preview/MarkdownPreview";
+import OpenFolderButton from "../workspace/preview/OpenFolderButton";
 import PreviewHead from "../workspace/preview/PreviewHead";
 
 /** More numbered rows than this freeze the webview. */
@@ -26,8 +27,14 @@ function lineRange(lines: string | null | undefined): [number, number] | null {
   return [a, m[2] ? Number(m[2]) : a];
 }
 
-function TextView({ text, name, path, lines }: {
-  text: string; name: string; path: string; lines?: string | null;
+/** Joins an attachment path, which is relative to the room folder, using the folder's separator. */
+function pathInFolder(folder: string, relative: string): string {
+  const joined = `${folder.replace(/[\\/]+$/, "")}/${relative}`;
+  return folder.includes("\\") ? joined.replaceAll("/", "\\") : joined;
+}
+
+function TextView({ text, name, path, lines, actions }: {
+  text: string; name: string; path: string; lines?: string | null; actions?: ReactNode;
 }) {
   const [source, setSource] = useState(false);
   const [wrap, setWrap] = useState(false);
@@ -68,6 +75,7 @@ function TextView({ text, name, path, lines }: {
           )}
           {showSource && <button type="button" className="mini-act" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap</button>}
           <CopyButton text={text} />
+          {actions}
         </div>
       </div>
       {showSource
@@ -86,8 +94,8 @@ function TextView({ text, name, path, lines }: {
 }
 
 /** Room keys the viewer by click so even reopening the same file reads a fresh copy. */
-export default function FileViewer({ file, local, onClose }: {
-  file?: Attachment; local?: FileRef; onClose: () => void;
+export default function FileViewer({ file, local, folder, onClose }: {
+  file?: Attachment; local?: FileRef; folder?: string | null; onClose: () => void;
 }) {
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,17 +117,26 @@ export default function FileViewer({ file, local, onClose }: {
   const name = file?.name ?? local?.name ?? "";
   const path = file ? `${file.path}${file.from ? `, ${file.from}` : ""}` : (data?.path ?? localPath ?? "");
   const image = (file?.mime ?? data?.mime ?? "").startsWith("image/");
+  const revealPath = file
+    ? (folder ? pathInFolder(folder, file.path) : null)
+    : (data?.path ?? localPath ?? null);
+  const openFolder = (className: string) => revealPath !== null && <OpenFolderButton path={revealPath} className={className} />;
+  const loaded = data !== null || error !== null;
   return (
     <>
       <PreviewHead icon={image ? Icon.image(16) : Icon.file(16)} name={name} lines={local?.lines} onClose={onClose} />
       {data?.truncated && <div className="pv-foot">Showing the first 2 MB of this file.</div>}
-      {image && data?.data_url ? <ImageStage src={data.data_url} name={name} path={path} />
-        : data?.text != null ? <TextView text={data.text} path={path} name={name} lines={local?.lines} />
+      {image && data?.data_url ? <ImageStage src={data.data_url} name={name} path={path} actions={openFolder("mini-act")} />
+        : data?.text != null ? <TextView text={data.text} path={path} name={name} lines={local?.lines} actions={openFolder("mini-act")} />
         : <>
-          <div className="pv-tools"><span className="pv-path" title={path}>{path}</span></div>
+          <div className="pv-tools">
+            <span className="pv-path" title={path}>{path}</span>
+            <span className="pv-actions">{openFolder("mini-act")}</span>
+          </div>
           <div className="pv-body">
             {error !== null ? <p className="err">{error}</p>
-              : <p className="muted">{data ? "This file type can't be previewed. Open it from the project folder." : "Loading…"}</p>}
+              : <p className="muted">{data ? "This file type can't be previewed." : "Loading…"}</p>}
+            {loaded && revealPath !== null && <p>{openFolder("btn btn-sm")}</p>}
           </div>
         </>}
     </>
