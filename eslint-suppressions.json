@@ -1,17 +1,2 @@
 {
-  "src/components/inspector/ModelEffortControls.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/Skills.tsx": {
-    "complexity": {
-      "count": 2
-    }
-  },
-  "src/components/workspace/skills/SkillEditor.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  }
 }
