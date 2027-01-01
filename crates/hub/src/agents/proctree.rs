@@ -7,6 +7,9 @@
 //! the main process still runs also the descendants that moved to a group of their own, including
 //! those whose parent already exited: Linux keeps them below the main process, and macOS records
 //! them while it runs. If the Hub process is killed, the tree keeps running.
+//!
+//! On Linux, the tree also runs in a systemd scope that limits its total memory. All scopes
+//! together have a limit too.
 
 use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
@@ -22,17 +25,18 @@ use super::diagnostics::{ObservedOutput, ProviderProcess};
 /// The main process is out and the job is done: wait for the output note to be read as high as this.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Set the memory ceiling for each process, calculated in MB; `off` or `0` is zero.
-#[cfg(any(windows, test))]
+/// Sets the memory limit in MB, for each process on Windows and for the whole tree on Linux.
+/// `off` or `0` removes it.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
 
 /// Default width: wide for CLI to run with node, `cargo build`, unclogged linker,
 /// It's just blocking the abnormal process.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
 
 /// Read the value of [`MEM_LIMIT_ENV`]; `None` is not a placement.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
     let v = value.map(str::trim).unwrap_or("");
     if v.is_empty() {
@@ -59,6 +63,8 @@ pub struct ProcessTree {
     job: Option<win::Job>,
     #[cfg(unix)]
     _group: ProcessGroup,
+    #[cfg(target_os = "linux")]
+    scope: Option<scope::Scope>,
 }
 
 impl ProcessTree {
@@ -82,6 +88,35 @@ impl ProcessTree {
                 job.limit_mb.unwrap_or_default()
             ));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(scope) = &self.scope
+            && let Some(kill) = scope.memory_kill()
+        {
+            return Some(match kill {
+                scope::MemoryKill::Tree => format!(
+                    "This turn reached the {} MB memory limit and a process was killed. Set {MEM_LIMIT_ENV} to change the limit or `off` to disable it",
+                    scope.limit_mb
+                ),
+                scope::MemoryKill::Shared => "A process in this turn was killed because all agents together reached their memory limit or the machine ran out of memory. Run fewer agents at once".to_owned(),
+            });
+        }
+        None
+    }
+
+    /// Explanation for a main process that someone other than Strix killed. Its scope may already
+    /// be gone, so the memory limit is only a likely cause.
+    fn killed_note(&self, status: std::process::ExitStatus) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(scope) = &self.scope
+            && std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL)
+        {
+            return Some(format!(
+                "The process was killed, possibly for reaching its {} MB memory limit or the limit for all agents together. Set {MEM_LIMIT_ENV} to change the limit or `off` to disable it",
+                scope.limit_mb
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = status;
         None
     }
 }
@@ -99,12 +134,23 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
         cmd.process_group(0);
         #[cfg(target_os = "linux")]
         adopt_orphans(cmd);
+        #[cfg(target_os = "linux")]
+        let (child, scope) = match parse_mem_limit(std::env::var(MEM_LIMIT_ENV).ok().as_deref()) {
+            Some(tree_mb) => scope::spawn(cmd, &scope::Limits::new(tree_mb))?,
+            None => (cmd.spawn()?, None),
+        };
+        #[cfg(not(target_os = "linux"))]
         let child = cmd.spawn()?;
         let pid = child
             .id()
             .ok_or_else(|| std::io::Error::other("spawned process has no PID"))?;
         let group = ProcessGroup::new(pid as libc::pid_t);
-        Ok((child, ProcessTree { _group: group }))
+        let tree = ProcessTree {
+            _group: group,
+            #[cfg(target_os = "linux")]
+            scope,
+        };
+        Ok((child, tree))
     }
 }
 
@@ -591,6 +637,7 @@ async fn wait_with(
         });
     };
     let status = status?;
+    let memory_note = memory_note.or_else(|| tree.killed_note(status));
     if let Some(process) = process {
         process.exited(status);
     }
@@ -619,6 +666,8 @@ async fn wait_with(
     })
 }
 
+#[cfg(target_os = "linux")]
+mod scope;
 #[cfg(target_os = "macos")]
 mod watch;
 #[cfg(windows)]
