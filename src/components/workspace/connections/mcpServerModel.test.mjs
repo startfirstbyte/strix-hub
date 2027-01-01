@@ -147,3 +147,10 @@ test("the test project defaults to the last viewed room's, unless the user picke
   assert.equal(selectedProject(projects, rooms, 9, null).id, 2);
   assert.equal(selectedProject([], [], null, "b"), null);
 });
+
+test("the first variable problem is the one reported, and every named row is still in the draft", () => {
+  const env = [{ key: 0, name: "A", value: "" }, { key: 1, name: "1B", value: "v" }];
+  const { draft, errors } = draftFrom({ ...formValues(), name: "ok", command: "c", env });
+  assert.deepEqual(errors, { env: "Enter a value for A." });
+  assert.deepEqual(draft.env, { A: "", "1B": "v" });
+});

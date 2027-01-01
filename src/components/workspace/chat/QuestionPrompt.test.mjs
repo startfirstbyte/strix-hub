@@ -332,3 +332,138 @@ test("a gate or review wait has no question panel", async (t) => {
   assert.match(card.textContent, /You need to answer\. Short note/);
   assert.equal(card.querySelector("[data-show-question]"), null);
 });
+
+const bothWaiting = () => [
+  waiting(3, 1, { text: WITH_CHOICES, message_id: 5 }),
+  waiting(4, 2, { text: WITH_CHOICES, message_id: 6 }),
+];
+
+test("modified keys, Shift+Enter and keys from a dialog are left alone", async (t) => {
+  const { say } = await renderChat(t, [waiting(3, 1, { text: WITH_CHOICES, message_id: 5 })]);
+  await click(choices()[0]);
+  const dialog = document.createElement("dialog");
+  const inner = document.createElement("button");
+  dialog.append(inner);
+  panel().append(dialog);
+  t.after(() => dialog.remove());
+
+  for (const [element, key, fields] of [
+    [panel(), "2", { ctrlKey: true }],
+    [panel(), "2", { metaKey: true }],
+    [panel(), "2", { altKey: true }],
+    [panel(), "Escape", { ctrlKey: true }],
+    [input(), "Enter", { shiftKey: true }],
+    [input(), "Enter", { metaKey: true }],
+    [inner, "Escape", {}],
+    [inner, "2", {}],
+    [panel(), "0", {}],
+    [panel(), "3", {}],
+    [panel(), "Enter", {}],
+    [input(), "1", {}],
+  ]) {
+    const event = await press(element, key, fields);
+    assert.equal(event.defaultPrevented, false, `${key} ${JSON.stringify(fields)}`);
+  }
+  assert.deepEqual(checked(), ["true", "false"]);
+  assert.equal(say.mock.callCount(), 0);
+
+  // A held Enter is taken from the control but does not send again.
+  assert.equal((await press(input(), "Enter", { repeat: true })).defaultPrevented, true);
+  assert.equal(say.mock.callCount(), 0);
+});
+
+test("Escape stays inside the panel, and digits wait while an answer is being sent", async (t) => {
+  const { say } = await renderChat(t, [waiting(3, 1, { text: WITH_CHOICES, message_id: 5 })]);
+  say.mock.mockImplementation(() => new Promise(() => {}));
+  const outside = [];
+  const listen = (event) => outside.push(event.key);
+  document.addEventListener("keydown", listen);
+  t.after(() => document.removeEventListener("keydown", listen));
+
+  await type(input(), "Later");
+  await click(sendButton());
+  assert.equal((await press(panel(), "1")).defaultPrevented, false);
+  const escape = await press(panel(), "Escape");
+  assert.equal(escape.defaultPrevented, true);
+  assert.ok(panel(), "a question being answered is not dismissed");
+  assert.deepEqual(outside, ["1"]);
+  assert.deepEqual(checked(), ["false", "false"]);
+});
+
+test("a failed send focuses the answer again and keeps it until it is edited", async (t) => {
+  const { say } = await renderChat(t, [waiting(3, 1, { text: WITH_CHOICES, message_id: 5 })]);
+  say.mock.mockImplementation(async () => { throw new Error("Hub disconnected"); });
+
+  await click(choices()[1]);
+  active = choices()[1];
+  await press(choices()[1], "Enter");
+  assert.equal(focused.at(-1), choices()[1]);
+  assert.equal(input().getAttribute("aria-invalid"), "true");
+  assert.equal(input().className, "qp-input is-err");
+  assert.equal(panel().getAttribute("aria-busy"), "false");
+
+  // Clearing the field keeps the picked choice and drops the error.
+  await type(input(), "   ");
+  assert.equal(panel().querySelector('[role="alert"]'), null);
+  assert.equal(input().className, "qp-input");
+  assert.equal(input().getAttribute("aria-invalid"), "false");
+  assert.deepEqual(checked(), ["false", "true"]);
+  assert.equal(sendButton().disabled, false);
+});
+
+test("focus is not taken back from a user who moved on while sending", async (t) => {
+  const { say } = await renderChat(t, bothWaiting());
+  const post = Promise.withResolvers();
+  say.mock.mockImplementation(() => post.promise);
+
+  await type(input(), "Yes");
+  active = input();
+  await press(input(), "Enter");
+  active = document.querySelector("#msg");
+  focused.length = 0;
+  await act(async () => post.resolve({ id: 9 }));
+
+  assert.match(panel().querySelector(".qp-task").textContent, /#4: Task 4/);
+  assert.equal(focused.length, 0);
+});
+
+test("after an answer or a dismissal the focus stays on the panel for the next question", async (t) => {
+  await renderChat(t, bothWaiting());
+
+  await type(input(), "Yes");
+  active = input();
+  await press(input(), "Enter");
+  assert.equal(focused.at(-1), panel());
+  assert.match(panel().querySelector(".qp-task").textContent, /#4: Task 4/);
+});
+
+test("the dismiss button moves focus on only when the panel had it", async (t) => {
+  await renderChat(t, bothWaiting());
+
+  await click(labelled("Dismiss question"));
+  assert.equal(focused.length, 0);
+  assert.match(panel().querySelector(".qp-task").textContent, /#4: Task 4/);
+
+  active = labelled("Dismiss question");
+  await click(labelled("Dismiss question"));
+  assert.equal(panel(), null);
+  assert.equal(focused.length, 1, "focus goes back to the task");
+});
+
+test("the pager stops at both ends and the key hints follow the choices", async (t) => {
+  await renderChat(t, [
+    waiting(3, 1, { text: WITH_CHOICES, message_id: 5 }),
+    waiting(4, 2, { text: "ASK How many weeks?", message_id: 6 }),
+  ]);
+  const count = () => panel().querySelector(".qp-pager-count").textContent;
+  const hints = () => Array.from(panel().querySelector(".qp-keys").children, (hint) => hint.textContent);
+
+  assert.deepEqual(hints(), ["1–2 pick a choice", "Enter send", "Esc dismiss"]);
+  await click(labelled("Previous waiting task"));
+  assert.equal(count(), "1 of 2");
+  await click(labelled("Next waiting task"));
+  await click(labelled("Next waiting task"));
+  assert.equal(count(), "2 of 2");
+  assert.equal(labelled("Next waiting task").getAttribute("aria-disabled"), "true");
+  assert.deepEqual(hints(), ["Enter send", "Esc dismiss"]);
+});

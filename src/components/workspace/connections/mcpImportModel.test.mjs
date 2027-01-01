@@ -50,3 +50,20 @@ test("only replacement inherits the existing server's shared setting", () => {
   const [renamed] = planImport(entries, [{ name: "copy", selected: true }, choices[1]], servers);
   assert.equal(renamed.draft.shared, false);
 });
+
+test("each row names the first problem with its name, and only selected servers count as duplicates", () => {
+  const servers = [{ name: "locked", id: 3, trust: "credential_store_unavailable", digest: "a" }];
+  const entries = parse({ a: local, b: local, bad: { url: "" } });
+  const errors = (choices) => planImport(entries, choices, servers).map((row) => row.error);
+  const pick = (name, selected = true, replaceDigest) => ({ name, selected, replaceDigest });
+
+  assert.deepEqual(errors([pick("locked", true, "a"), pick("gone", true, "z"), pick("c")]),
+    ["Name in use. Skip or rename this entry.", "Server removed. Review the name again.", ""]);
+  assert.match(errors([pick("No", true, "z"), pick("c"), pick("d")])[0], /^Rename using/);
+  assert.deepEqual(errors([pick("same"), pick("same", false), pick("same")]), ["", "Duplicate name in the selection.", "Duplicate name in the selection."]);
+  assert.deepEqual(errors([pick("same"), pick("same"), pick("c")]),
+    ["Duplicate name in the selection.", "Duplicate name in the selection.", ""]);
+  const [first] = planImport(entries, [pick("locked"), pick("b"), pick("c")], servers);
+  assert.equal(first.target, undefined);
+  assert.equal(first.draft, undefined);
+});
