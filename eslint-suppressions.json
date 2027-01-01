@@ -1,50 +1,5 @@
 {
-  "scripts/rules-check.mjs": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/components/inspector/ModelEffortControls.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/navigator/Nav.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/providers/LabelPopover.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/AgentActivity.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/Canvas.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/MessageMarkdown.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/PermissionModeMenu.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/Room.test.mjs": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/Room.tsx": {
     "complexity": {
       "count": 1
     }
@@ -54,47 +9,7 @@
       "count": 2
     }
   },
-  "src/components/workspace/canvas/useCanvasViewport.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/markdown/inline.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/preview/ImageStage.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/providerLogin.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/room/RoomHeader.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/room/useSidePanels.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/components/workspace/skills/SkillEditor.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/task/TaskRow.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/task/taskStatus.tsx": {
     "complexity": {
       "count": 1
     }

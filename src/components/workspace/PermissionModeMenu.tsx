@@ -37,6 +37,75 @@ export interface PermissionModeMenuProps {
   disabled?: boolean;
 }
 
+const joinNames = (writers: Pick<Member, "label">[]) => writers.map((writer) => writer.label).join(", ");
+
+function FullAccessConfirm({ writers, newRoomFolder, onCancel, onConfirm }: {
+  writers: Pick<Member, "label">[];
+  newRoomFolder: string | null | undefined;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const hasEligibleWriters = writers.length > 0;
+  return (
+    <div className="permission-mode-confirm" role="group" aria-label="Confirm Full access">
+      <div className="permission-mode-title">Confirm Full access</div>
+      {hasEligibleWriters ? (
+        <div className="permission-mode-target">
+          Writers: <strong>{joinNames(writers)}</strong>
+        </div>
+      ) : (
+        <div className="permission-mode-status" role="alert">
+          No eligible writer is available for Full access.
+        </div>
+      )}
+      {typeof newRoomFolder === "string" && (
+        <div className="permission-mode-target">
+          Folder: <strong>{newRoomFolder}</strong>
+        </div>
+      )}
+      <p className="permission-mode-note">
+        {newRoomFolder !== undefined
+          ? "Starts when the room opens. Lasts until you revoke it or Strix restarts."
+          : "Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns."}
+      </p>
+      <div className="permission-mode-actions">
+        <button type="button" className="btn small permission-mode-cancel" onClick={onCancel}>Cancel</button>
+        <button type="button" className="btn small pri" disabled={!hasEligibleWriters} onClick={onConfirm}>
+          Enable Full access
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Who Full access covers while it is on, and the way to end it. */
+function FullAccessStatus({ writers, newRoom, fullAccessTurn, onRevoke }: {
+  writers: Pick<Member, "label">[];
+  newRoom: boolean;
+  fullAccessTurn?: boolean;
+  onRevoke?: () => void;
+}) {
+  const writerNames = joinNames(writers);
+  return (
+    <div className="permission-mode-status is-active" role="status">
+      <span>
+        {newRoom ? "Starts for " : "On for "}
+        {writerNames ? <strong>{writerNames}</strong> : "all writers"}
+        {newRoom ? " when the room opens." : " until revoke or restart."}
+      </span>
+      {onRevoke && (
+        <button type="button" className="btn small" role="menuitem" tabIndex={-1}
+          aria-describedby={fullAccessTurn ? "revoke-full-access-note" : undefined} onClick={onRevoke}>
+          Revoke Full access
+        </button>
+      )}
+      {onRevoke && fullAccessTurn && (
+        <span id="revoke-full-access-note">Stops the running turn.</span>
+      )}
+    </div>
+  );
+}
+
 export default function PermissionModeMenu({
   value,
   fullAccessSession,
@@ -59,8 +128,6 @@ export default function PermissionModeMenu({
   const isLegacy = value === null;
   const label = formatModeLabel(value);
   const hasEligibleWriters = fullAccessWriters.length > 0;
-  const writerNames = fullAccessWriters.map((writer) => writer.label).join(", ");
-  const newRoom = newRoomFolder !== undefined;
   const locked = saving || Boolean(disabled);
 
   useEffect(() => {
@@ -164,34 +231,8 @@ export default function PermissionModeMenu({
             items[next]?.focus();
           }}>
           {confirmingFullAccess ? (
-            <div className="permission-mode-confirm" role="group" aria-label="Confirm Full access">
-              <div className="permission-mode-title">Confirm Full access</div>
-              {hasEligibleWriters ? (
-                <div className="permission-mode-target">
-                  Writers: <strong>{writerNames}</strong>
-                </div>
-              ) : (
-                <div className="permission-mode-status" role="alert">
-                  No eligible writer is available for Full access.
-                </div>
-              )}
-              {typeof newRoomFolder === "string" && (
-                <div className="permission-mode-target">
-                  Folder: <strong>{newRoomFolder}</strong>
-                </div>
-              )}
-              <p className="permission-mode-note">
-                {newRoom
-                  ? "Starts when the room opens. Lasts until you revoke it or Strix restarts."
-                  : "Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns."}
-              </p>
-              <div className="permission-mode-actions">
-                <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
-                <button type="button" className="btn small pri" disabled={!hasEligibleWriters} onClick={confirmGrant}>
-                  Enable Full access
-                </button>
-              </div>
-            </div>
+            <FullAccessConfirm writers={fullAccessWriters} newRoomFolder={newRoomFolder}
+              onCancel={() => setConfirmingFullAccess(false)} onConfirm={confirmGrant} />
           ) : (
             <>
               <div className="permission-mode-title">Permission mode</div>
@@ -201,22 +242,9 @@ export default function PermissionModeMenu({
                 </div>
               )}
               {fullAccessActive && (
-                <div className="permission-mode-status is-active" role="status">
-                  <span>
-                    {newRoom ? "Starts for " : "On for "}
-                    {writerNames ? <strong>{writerNames}</strong> : "all writers"}
-                    {newRoom ? " when the room opens." : " until revoke or restart."}
-                  </span>
-                  {onRevokeFullAccess && (
-                    <button type="button" className="btn small" role="menuitem" tabIndex={-1}
-                      aria-describedby={fullAccessTurn ? "revoke-full-access-note" : undefined} onClick={() => { close(); onRevokeFullAccess(); }}>
-                      Revoke Full access
-                    </button>
-                  )}
-                  {onRevokeFullAccess && fullAccessTurn && (
-                    <span id="revoke-full-access-note">Stops the running turn.</span>
-                  )}
-                </div>
+                <FullAccessStatus writers={fullAccessWriters} newRoom={newRoomFolder !== undefined}
+                  fullAccessTurn={fullAccessTurn}
+                  onRevoke={onRevokeFullAccess && (() => { close(); onRevokeFullAccess(); })} />
               )}
               {PERMISSION_MODES.map(({ value: mode, label: modeLabel, description }) => {
                 const unavailable = unavailableReason(mode);

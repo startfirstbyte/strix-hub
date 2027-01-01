@@ -426,3 +426,51 @@ test("closing a preview that hides Canvas in a narrow window forgets the artboar
   await settle();
   assert.equal(report(), undefined);
 });
+
+test("Room info slides alone when Canvas is closed, and swapping the preview with Canvas does not slide", async (t) => {
+  const room = await renderRoom(t, WIDE, new Map(), [
+    { id: 1, kind: "chat", from: "You", body: "Notes", created_at: 1, attachments: [notes] },
+  ]);
+  await room.click("Open room info");
+  assert.deepEqual(room.moves(0), [["side-panel", "translateX(340px)", "translateX(0)"]]);
+  assert.equal(room.panel().style.marginRight ?? "", "");
+  await room.click("Close room info");
+  assert.deepEqual(room.moves(1), [["side-panel", "translateX(0)", "translateX(340px)"]]);
+  await act(async () => room.slides[1].onfinish());
+  assert.deepEqual(room.panes(), ["room"]);
+
+  await room.click("Open canvas");
+  let start = room.slides.length;
+  await act(async () => room.chat.querySelector(".card-file").click());
+  assert.deepEqual(room.panes(), ["room", "splitter", "pv-panel", "canvas (hidden)"]);
+  await room.click("Open canvas");
+  assert.equal(room.slides.length, start, "neither swap slides");
+  assert.deepEqual(room.panes(), ["room", "splitter", "canvas"]);
+
+  await act(async () => room.chat.querySelector(".card-file").click());
+  await room.click("Close preview");
+  assert.equal(room.slides.length, start, "closing back to Canvas does not slide either");
+
+  await room.click("Close canvas");
+  await act(async () => room.slides[start].onfinish());
+  start = room.slides.length;
+  await act(async () => room.chat.querySelector(".card-file").click());
+  assert.deepEqual(room.moves(start), ["splitter", "pv-panel"]
+    .map((pane) => [pane, "translateX(780px)", "translateX(0)"]));
+});
+
+test("without motion or animation support a panel opens and closes at once", async (t) => {
+  const room = await renderRoom(t, WIDE);
+  const window = room.chat.ownerDocument.defaultView;
+  window.matchMedia = () => ({ matches: true });
+  await room.click("Open canvas");
+  await room.click("Close canvas");
+  assert.equal(room.slides.length, 0);
+  assert.deepEqual(room.panes(), ["room"]);
+
+  window.matchMedia = () => ({ matches: false });
+  window.HTMLElement.prototype.animate = undefined;
+  await room.click("Open canvas");
+  await room.click("Close canvas");
+  assert.deepEqual(room.panes(), ["room"]);
+});

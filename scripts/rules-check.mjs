@@ -171,27 +171,35 @@ export function inlineTestStart(content) {
   return Infinity;
 }
 
+/** True when a Rust line lies in the inline test module that closes its file. */
+const inInlineTest = (entry, testStarts) =>
+  entry.file.endsWith(".rs") && entry.line >= (testStarts.get(entry.file) ?? Infinity);
+
+/** The findings of one added line: a suppression without a reason, then each rule it breaks. */
+function findingsOf(entry, rules) {
+  const findings = [];
+  const allow = ALLOW.exec(entry.text) ?? ALLOW.exec(entry.previous);
+  if (allow && !allow[2]) {
+    findings.push({ ...location(entry), id: "suppression-without-reason", level: "error",
+      message: "`rules-check: allow` needs a reason after the rule id.", rule: SHARED });
+  }
+  const silenced = allow?.[2] ? allow[1] : null;
+  for (const rule of rules) {
+    if (rule.id === silenced || !rule.applies(entry.file) || !rule.test(entry.text)) continue;
+    findings.push({ ...location(entry), id: rule.id, level: rule.level, message: rule.message, rule: rule.rule });
+  }
+  return findings;
+}
+
 /**
  * Returns findings for the added lines. Suppressions without a reason become findings.
  * `testStarts` maps a Rust file to the line where its inline test module starts; Rust rules skip
  * lines from there on, as they skip `tests.rs`.
  */
 export function checkLines(lines, rules = RULES, testStarts = new Map()) {
-  const findings = [];
-  for (const entry of lines) {
-    if (entry.file.endsWith(".rs") && entry.line >= (testStarts.get(entry.file) ?? Infinity)) continue;
-    const allow = ALLOW.exec(entry.text) ?? ALLOW.exec(entry.previous);
-    if (allow && !allow[2]) {
-      findings.push({ ...location(entry), id: "suppression-without-reason", level: "error",
-        message: "`rules-check: allow` needs a reason after the rule id.", rule: SHARED });
-    }
-    for (const rule of rules) {
-      if (!rule.applies(entry.file) || !rule.test(entry.text)) continue;
-      if (allow && allow[1] === rule.id && allow[2]) continue;
-      findings.push({ ...location(entry), id: rule.id, level: rule.level, message: rule.message, rule: rule.rule });
-    }
-  }
-  return findings;
+  return lines
+    .filter((entry) => !inInlineTest(entry, testStarts))
+    .flatMap((entry) => findingsOf(entry, rules));
 }
 
 const location = ({ file, line, text }) => ({ file, line, text: text.trim() });

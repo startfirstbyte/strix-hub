@@ -54,3 +54,32 @@ test("a path with a space keeps its name without the header's trailing tab", () 
   const text = ["--- /dev/null", "+++ b/src/new file.ts\t", "@@ -0,0 +1 @@", '+console.log("x");'].join("\n");
   assert.deepEqual(parseAddedLines(text).map((entry) => entry.file), ["src/new file.ts"]);
 });
+
+test("a suppression for another rule does not silence a finding", () => {
+  const text = diff("src/a.tsx", "+// rules-check: allow ts-6-double-cast not this one", "+<li key={i} />");
+  assert.deepEqual(ids(text), ["ts-12-index-key"]);
+});
+
+test("the added line's own suppression wins over the one above", () => {
+  const text = diff("src/a.tsx",
+    " // rules-check: allow ts-12-index-key static list never reorders",
+    "+<li key={i} /> // rules-check: allow ts-6-double-cast reason");
+  assert.deepEqual(ids(text), ["ts-12-index-key"]);
+});
+
+test("findings name the line and come in order: the bare suppression first, then the rules", () => {
+  const findings = checkLines(parseAddedLines(diff("src/a.tsx",
+    "+   const x = y as unknown as Z; <li key={i} /> // rules-check: allow ts-6-double-cast")));
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.id, f.level]), [
+    ["src/a.tsx", 10, "suppression-without-reason", "error"],
+    ["src/a.tsx", 10, "ts-6-double-cast", "error"],
+    ["src/a.tsx", 10, "ts-12-index-key", "warn"],
+  ]);
+  assert.equal(findings[1].text, "const x = y as unknown as Z; <li key={i} /> // rules-check: allow ts-6-double-cast");
+  assert.ok(findings.every((f) => f.message && f.rule));
+});
+
+test("only Rust files stop at an inline test module", () => {
+  const lines = parseAddedLines(diff("src/a.ts", '+console.log("x");'));
+  assert.deepEqual(checkLines(lines, undefined, new Map([["src/a.ts", 1]])).map((f) => f.id), ["frontend-console"]);
+});

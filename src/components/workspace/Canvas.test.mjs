@@ -431,3 +431,312 @@ test("panning moves the canvas without rendering the artboards again", async (t)
   assert.notEqual(position(), before.position);
   assert.equal(rendered.mock.callCount(), before.renders);
 });
+
+/** Renders the whole panel with the helpers the tests below share. `api` may answer other paths. */
+async function renderPanel(t, { pages, props = {}, api, innerWidth = 1280 }) {
+  let root, client;
+  t.after(async () => {
+    await act(async () => root?.unmount());
+    client?.clear();
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  });
+  const { window, document } = installDom(t);
+  document.oninput = null;
+  window.innerWidth = innerWidth;
+  const timers = [];
+  window.setTimeout = (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length; };
+  window.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+  installTauri(window, async (args) => {
+    if (args.path === "/rooms/demo/canvas") return { version: 1, pages };
+    return api(args);
+  });
+  const { Canvas, createRoot } = await loadCanvas(t);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  const calls = [];
+  const render = (extra = {}) => act(async () => root.render(createElement(QueryClientProvider, { client },
+    createElement(Canvas, {
+      code: "demo", version: 1, full: false, onExpand: () => calls.push("expand"), onClose: () => calls.push("close"),
+      ...props, ...extra,
+    }))));
+  await render();
+  const fire = (node, type, fields = {}) => act(async () => {
+    node.dispatchEvent(Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), fields));
+  });
+  const button = (name) => [...document.querySelectorAll("button")]
+    .find((node) => (node.getAttribute("aria-label") ?? node.textContent.trim()) === name);
+  const type = async (field, text) => {
+    if (field.tagName === "INPUT" && !field.type) field.type = "text";
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, text);
+    await fire(field, "input");
+  };
+  const click = (name) => act(async () => button(name).click());
+  return { window, document, timers, calls, render, fire, button, type, click };
+}
+
+const page = (name, ...files) => ({ name, boards: files.map((file) => ({ file, width: 400, height: 300, modified: 1 })) });
+
+test("the page menu lists every page with its count and switching drops the selection and comment", async (t) => {
+  const p = await renderPanel(t, { pages: [page("Home", "a.html", "b.html"), page("Flow", "c.html")] });
+  const { document } = p;
+  const pages = () => document.querySelector(".canvas-pages > button");
+  const runTitle = () => p.button("Run").getAttribute("title");
+
+  assert.equal(pages().textContent, "Home");
+  assert.equal(pages().getAttribute("aria-expanded"), "false");
+  assert.equal(document.querySelector('[role="menu"]'), null);
+  assert.equal(p.button("b"), undefined, "the list is closed in a narrow window");
+  await p.click("Artboard list");
+  await p.click("b");
+  assert.match(runTitle(), /^Run b\.html/);
+  assert.equal(document.querySelectorAll(".board-wrap")[1].getAttribute("style"), "outline:2px solid var(--accent)");
+  await p.click("Comment");
+  await p.fire(document.querySelector(".shield"), "click", { clientX: 5, clientY: 5 });
+  assert.ok(document.querySelector("textarea"));
+
+  await act(async () => pages().click());
+  assert.equal(pages().getAttribute("aria-expanded"), "true");
+  const items = [...document.querySelectorAll('[role="menuitemradio"]')];
+  assert.deepEqual(items.map((item) => [item.textContent, item.getAttribute("aria-checked")]),
+    [["Home2", "true"], ["Flow1", "false"]]);
+  assert.match(document.querySelector(".canvas-menu-note").textContent, /New page: ask the Designer/);
+  await act(async () => items[1].click());
+  assert.equal(document.querySelector('[role="menu"]'), null);
+  assert.equal(pages().textContent, "Flow");
+  assert.equal(document.querySelector("textarea"), null);
+  assert.match(runTitle(), /^Run c\.html/);
+
+  await act(async () => pages().click());
+  await act(async () => pages().click());
+  assert.equal(document.querySelector('[role="menu"]'), null);
+});
+
+test("an empty canvas offers nothing to run, and the window buttons follow their props", async (t) => {
+  const p = await renderPanel(t, { pages: [] });
+  const { document } = p;
+  assert.equal(document.querySelector(".canvas-pages > button").textContent, "No pages");
+  assert.match(document.querySelector(".canvas-area .empty").textContent, /No designs yet\./);
+  assert.equal(p.button("Run").disabled, true);
+  assert.equal(p.button("Run").getAttribute("title"), "No artboard to run");
+  assert.equal(document.querySelector(".canvas").hidden, false);
+  assert.equal(p.button("Expand canvas").getAttribute("aria-pressed"), "false");
+  await p.click("Expand canvas");
+  await p.click("Close canvas");
+  assert.deepEqual(p.calls, ["expand", "close"]);
+  await p.render({ full: true, hidden: true });
+  assert.equal(p.button("Show chat").getAttribute("aria-pressed"), "true");
+  assert.equal(p.button("Show chat").getAttribute("title"), "Show chat");
+  assert.equal(document.querySelector(".canvas").hidden, true);
+});
+
+test("the artboard list starts open only in a window wide enough for it, and a choice sticks", async (t) => {
+  await t.test("wide window", async (sub) => {
+    const p = await renderPanel(sub, { pages: [page("Home", "a.html")], innerWidth: 1440 });
+    const pressed = () => p.button("Artboard list").getAttribute("aria-pressed");
+    assert.equal(pressed(), "true");
+    assert.equal(p.button("Artboard list").getAttribute("title"), "Hide artboard list");
+    // Room info takes its width, until the user chooses.
+    await p.render({ besideInfo: true });
+    assert.equal(pressed(), "false");
+    assert.equal(p.button("Artboard list").getAttribute("title"), "Show artboard list");
+    await p.click("Artboard list");
+    await p.render({ besideInfo: false });
+    await p.render({ besideInfo: true });
+    assert.equal(pressed(), "true");
+  });
+});
+
+test("a comment is sent once, cleared on success and kept on failure, and the notice times out", async (t) => {
+  const sent = [];
+  let pending = Promise.withResolvers();
+  const p = await renderPanel(t, {
+    pages: [page("Home", "a.html")],
+    api: ({ path, body }) => {
+      sent.push({ path, body });
+      return pending.promise;
+    },
+  });
+  const { document } = p;
+  const notice = () => document.querySelector(".canvas-flash")?.textContent;
+  const box = () => document.querySelector("textarea");
+  const submit = () => p.fire(box().closest("form"), "submit");
+
+  await p.click("Comment");
+  await p.fire(document.querySelector(".shield"), "click", { clientX: 12, clientY: 34 });
+  await p.type(box(), "  ");
+  await submit();
+  assert.equal(sent.length, 0);
+  await p.type(box(), "  Bigger title ");
+  await submit();
+  await submit();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].path, /canvas/);
+  assert.match(JSON.stringify(sent[0].body), /"Bigger title"/);
+  assert.match(JSON.stringify(sent[0].body), /at 12,34/);
+  assert.equal(p.button("Send to Designer").disabled, true);
+
+  await act(async () => pending.reject("Hub is busy"));
+  assert.equal(notice(), "Hub is busy");
+  assert.equal(box().value, "  Bigger title ");
+  assert.equal(p.button("Send to Designer").disabled, false);
+
+  pending = Promise.withResolvers();
+  await submit();
+  await act(async () => pending.resolve({}));
+  assert.equal(box(), null);
+  assert.equal(notice(), "Comment sent to Designer");
+  const timer = p.timers.filter((entry) => entry.ms === 2500).at(-1);
+  assert.equal(timer.cleared, false);
+  await act(async () => timer.callback());
+  assert.equal(notice(), undefined);
+});
+
+test("Ask goes to the design agent, the Master or the first one, and a failure keeps the text", async (t) => {
+  const sent = [];
+  let pending = Promise.withResolvers();
+  const p = await renderPanel(t, {
+    pages: [page("Home", "a.html"), page("Flow", "b.html")],
+    api: ({ body }) => {
+      sent.push(body.text);
+      return pending.promise;
+    },
+  });
+  const { document } = p;
+  const input = () => document.querySelector(".canvas-ask");
+  const send = () => p.fire(input().closest("form"), "submit");
+  const member = (label, extra = {}) => ({ label, status: "waiting", master: false, labels: [], ...extra });
+  const design = [{ name: " Design " }];
+  await p.click("Ask Designer");
+  const placeholder = async (members) => {
+    await p.render({ members });
+    return input().getAttribute("placeholder");
+  };
+  assert.equal(await placeholder(undefined), "Ask Claude");
+  assert.equal(await placeholder([member("Gone", { status: "removed", labels: design })]), "Ask Claude");
+  assert.equal(await placeholder([member("A"), member("B")]), "Ask A");
+  assert.equal(await placeholder([member("A"), member("B", { master: true })]), "Ask B");
+  assert.equal(await placeholder([member("A", { master: true }), member("Code Lead", { labels: design })]), "Ask Code Lead");
+
+  await send();
+  assert.equal(p.button("Send").disabled, true);
+  assert.equal(sent.length, 0);
+  await p.type(input(), " Darker ");
+  assert.equal(p.button("Send").disabled, false);
+  await send();
+  await send();
+  assert.deepEqual(sent, ["@CodeLead [.strix/canvas/Home] Darker"]);
+  assert.equal(p.button("Send").disabled, true);
+  await act(async () => pending.reject("No such room"));
+  assert.equal(document.querySelector(".canvas-flash").textContent, "No such room");
+  assert.equal(input().value, " Darker ");
+
+  // The draft follows the user to another page, so the earlier send does not clear it.
+  pending = Promise.withResolvers();
+  await send();
+  await act(async () => document.querySelector(".canvas-pages > button").click());
+  await act(async () => document.querySelectorAll('[role="menuitemradio"]')[1].click());
+  await act(async () => pending.resolve({}));
+  assert.equal(input().value, " Darker ");
+  assert.equal(document.querySelector(".canvas-flash").textContent, "Sent to Code Lead");
+
+  pending = Promise.withResolvers();
+  await send();
+  assert.equal(sent.at(-1), "@CodeLead [.strix/canvas/Flow] Darker");
+  await act(async () => pending.resolve({}));
+  assert.equal(input(), null);
+  await p.click("Ask Designer");
+  assert.equal(input().value, "");
+});
+
+test("zoom and fit buttons report the scale, and the toolbar does not start a pan", async (t) => {
+  const p = await renderPanel(t, { pages: [page("Home", "a.html")] });
+  const { document } = p;
+  const zoom = () => document.querySelector(".canvas-zoom").textContent;
+  assert.equal(zoom(), "100%");
+  await p.click("Zoom in");
+  assert.equal(zoom(), "125%");
+  await p.click("Zoom out");
+  await p.click("Zoom out");
+  assert.equal(zoom(), "80%");
+  await act(async () => document.querySelector(".canvas-zoom").click());
+  assert.equal(zoom(), "100%");
+
+  const area = document.querySelector(".canvas-area");
+  assert.ok(!area.style.cursor);
+  await p.click("Pan");
+  assert.equal(p.button("Pan").getAttribute("aria-pressed"), "true");
+  assert.equal(p.button("Select").getAttribute("aria-pressed"), "false");
+  assert.match(area.getAttribute("style"), /cursor:\s*grab$/);
+  for (const selector of [".toolbar", ".zoom"]) {
+    await p.fire(document.querySelector(selector), "pointerdown", { clientX: 0, clientY: 0, pointerId: 1 });
+    assert.doesNotMatch(area.getAttribute("style"), /grabbing/, selector);
+  }
+});
+
+test("messages from an artboard resize it, zoom the canvas and close full screen", async (t) => {
+  const p = await renderPanel(t, { pages: [{ name: "Home", boards: [{ file: "a.html", modified: 1 }] }] });
+  const { document, window } = p;
+  const frame = () => document.querySelector(".boards iframe.board");
+  const source = {};
+  const attach = (node, value) => Object.defineProperty(node, "contentWindow", { configurable: true, value });
+  attach(frame(), source);
+  Object.defineProperty(frame(), "offsetWidth", { configurable: true, value: 1440 });
+  frame().getBoundingClientRect = () => ({ left: 100, top: 50, width: 720 });
+  document.querySelector(".canvas-area").getBoundingClientRect = () => ({ left: 0, top: 0 });
+  const post = (data, from = source) => act(async () => {
+    window.dispatchEvent(Object.assign(new window.Event("message"), { data, source: from }));
+  });
+  const height = () => /height:\s*(\d+)px/.exec(frame().getAttribute("style"))[1];
+  const transform = () => document.querySelector(".boards").style.transform;
+  const scale = () => document.querySelector(".canvas-zoom").textContent;
+  const playTitle = () => document.querySelector(".board-btn")?.getAttribute("title");
+
+  assert.equal(height(), "900");
+  for (const ignored of [null, {}, { strixSize: null }, { strixSize: { h: "2000" } }, { strixSize: { h: Infinity } }]) {
+    await post(ignored);
+  }
+  await post({ strixSize: { h: 2000, live: true } }, {});
+  assert.equal(height(), "900");
+  assert.equal(playTitle(), undefined);
+
+  await post({ strixSize: { h: 1200.4, live: true } });
+  assert.equal(height(), "1201");
+  assert.equal(playTitle(), "Play: open full screen and interact");
+  await post({ strixSize: { h: 99_999 } });
+  assert.equal(height(), "4000");
+  assert.equal(playTitle(), "Play: open full screen and interact");
+  await post({ strixSize: { h: 1000, live: false } });
+  assert.equal(playTitle(), "View full screen");
+
+  const start = scale();
+  await post({ strixKey: "+" });
+  assert.notEqual(scale(), start);
+  const zoomed = transform();
+  await post({ strixWheel: { dy: -5, x: "1", y: 2 } });
+  assert.equal(transform(), zoomed, "a wheel with a bad value is dropped");
+  const before = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(zoomed).slice(1).map(Number);
+  await post({ strixWheel: { dy: -10, x: 200, y: 100 } });
+  const after = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(transform()).slice(1).map(Number);
+  // The point under the pointer stays: the frame is drawn at half size, 100px right and 50px down.
+  const k = after[2] / before[2];
+  assert.ok(Math.abs(after[2] / before[2] - Math.exp(0.1)) < 0.001);
+  assert.ok(Math.abs(after[0] - (200 - (200 - before[0]) * k)) < 0.001);
+  assert.ok(Math.abs(after[1] - (100 - (100 - before[1]) * k)) < 0.001);
+
+  await p.click("Run");
+  const full = document.querySelector(".fs-overlay iframe");
+  const fullSource = {};
+  attach(full, fullSource);
+  const held = transform();
+  await post({ strixKey: "+" }, fullSource);
+  await post({ strixSize: { h: 3000 } }, fullSource);
+  assert.equal(transform(), held);
+  assert.ok(document.querySelector(".fs-overlay"));
+  await post({ strixKey: "Escape" }, fullSource);
+  assert.equal(document.querySelector(".fs-overlay"), null);
+
+  await p.click("Run");
+  await post({ strixKey: "Escape" });
+  assert.equal(document.querySelector(".fs-overlay"), null);
+});

@@ -57,11 +57,12 @@ export function isRunning(phase: LoginPhase): boolean {
   return phase.kind !== "idle" && phase.kind !== "success" && phase.kind !== "error";
 }
 
-export function loginReducer(state: LoginState, action: LoginAction): LoginState {
+/** What the running CLI reports. */
+type CliAction = Extract<LoginAction, { type: "output" | "url" | "needs_code" | "needs_input" | "done" }>;
+
+function cliReducer(state: LoginState, action: CliAction): LoginState {
   const { phase } = state;
   switch (action.type) {
-    case "start":
-      return { phase: { kind: "starting" }, url: null, logs: "", notice: null };
     case "output":
       return { ...state, logs: (state.logs + action.text).slice(-8000) };
     case "url":
@@ -77,6 +78,20 @@ export function loginReducer(state: LoginState, action: LoginAction): LoginState
       // Leave Done late after the end.
       if (!isRunning(phase)) return state;
       return { ...state, phase: action.success ? { kind: "success", message: action.message } : { kind: "error", message: action.message } };
+  }
+}
+
+export function loginReducer(state: LoginState, action: LoginAction): LoginState {
+  const { phase } = state;
+  switch (action.type) {
+    case "start":
+      return { phase: { kind: "starting" }, url: null, logs: "", notice: null };
+    case "output":
+    case "url":
+    case "needs_code":
+    case "needs_input":
+    case "done":
+      return cliReducer(state, action);
     case "submit":
       if (phase.kind !== "code") return state;
       return { ...state, phase: { kind: "submitting", optional: phase.optional }, notice: null };

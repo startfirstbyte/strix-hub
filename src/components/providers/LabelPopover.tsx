@@ -39,6 +39,15 @@ function emptyListMessage(name: string): string {
   return "Label already exists.";
 }
 
+/** A new label needs one line of at most 30 characters that no saved label has. */
+function canCreateLabel(name: string, allLabels: Label[]): boolean {
+  return name.length >= 1 &&
+    name.length <= 30 &&
+    !name.includes("\n") &&
+    !name.includes("\r") &&
+    !allLabels.some((l) => sameLabelName(l.name, name));
+}
+
 function popoverClass(compact: boolean, alignLeft: boolean): string {
   if (compact) return "lab-menu";
   return alignLeft ? "label-pop align-left" : "label-pop";
@@ -89,12 +98,7 @@ export default function LabelPopover({
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- React Compiler is not enabled, so the manual memo applies as written.
   }, [candidates, foldedQuery]);
 
-  const canCreate =
-    trimmed.length >= 1 &&
-    trimmed.length <= 30 &&
-    !trimmed.includes("\n") &&
-    !trimmed.includes("\r") &&
-    !allLabels.some((l) => sameLabelName(l.name, trimmed));
+  const canCreate = canCreateLabel(trimmed, allLabels);
 
   const optionCount = suggestions.length + (canCreate ? 1 : 0);
   const clampedIndex = optionCount === 0 ? -1 : Math.min(Math.max(activeIndex, 0), optionCount - 1);
