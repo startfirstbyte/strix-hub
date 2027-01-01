@@ -1894,6 +1894,22 @@ for (const action of ["Load latest", "Discard changes"]) {
   });
 }
 
+test("Load latest on a skill archived meanwhile takes it out of the active list", async (t) => {
+  listReadOnce(t, [activeSkill, secondActiveSkill]);
+  t.mock.method(hub, "skill", async (id) => (id === 1 ? activeSkill : secondActiveSkill));
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: { ...conflictLatest, archived: true } }));
+  const client = newClient(t);
+  await mountSkills(t, client);
+  await click(listButton("Reply style"));
+  await setValue(instructionsBox(), "Draft body");
+  await click(button("Save"));
+
+  await click(button("Load latest"));
+
+  assert.deepEqual(rowNames(), ["Code review"]);
+  assert.deepEqual(client.getQueryData(["skills", false]).map((item) => item.id), [3]);
+});
+
 test("a save moves the skill to the top of the list and counts its files", async (t) => {
   listReadOnce(t, [secondActiveSkill, activeSkill]);
   t.mock.method(hub, "skill", async () => activeSkill);
@@ -2004,7 +2020,7 @@ test("restoring drops the skill from Archived and opens it under Active", async 
   assert.equal(toastText(), "✓ Skill restored");
   assert.equal(button("Active").getAttribute("aria-pressed"), "true");
   assert.equal(button("Archived").getAttribute("aria-pressed"), "false");
-  assert.deepEqual(client.getQueryData(["skills", { archived: true }]) ?? [], []);
+  assert.deepEqual(client.getQueryData(["skills", true]), []);
 });
 
 test("a toast goes away after 1.5 seconds and a newer one restarts the time", async (t) => {
@@ -2025,6 +2041,25 @@ test("a toast goes away after 1.5 seconds and a newer one restarts the time", as
   await click(editorSwitch());
   await wait(900);
   assert.ok(toastText(), "the second toast has its own 1.5 seconds");
+  await wait(900);
+  assert.equal(toastText(), null);
+});
+
+test("a second toast with the same text gets its own 1.5 seconds", async (t) => {
+  listReadOnce(t, [activeSkill, secondActiveSkill]);
+  t.mock.method(hub, "skill", async (id) => (id === 1 ? activeSkill : secondActiveSkill));
+  t.mock.method(hub, "archiveSkill", async (id) => ({
+    ...summaryOf(id === 1 ? activeSkill : secondActiveSkill), archived: true,
+  }));
+  await mountSkills(t, newClient(t));
+  const wait = (ms) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+  await click(button("Archive"));
+  await wait(900);
+  await click(button("Archive"));
+  assert.deepEqual(rowNames(), []);
+  await wait(900);
+  assert.equal(toastText(), "✓ Skill archived", "the second toast has its own 1.5 seconds");
   await wait(900);
   assert.equal(toastText(), null);
 });
