@@ -1,4 +1,6 @@
 //! A dropped process tree must leave nothing of the turn behind on macOS and Linux.
+#[cfg(target_os = "linux")]
+use super::super::{ProcessGroup, ProcessTree, scope};
 use super::super::{spawn, wait};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
@@ -103,4 +105,27 @@ async fn dropping_the_tree_stops_orphans_in_another_group() {
     );
     drop(tree);
     assert_ends(pid).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_main_process_over_the_memory_limit_explains_its_end() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "x=x; while :; do x=$x$x; done"])
+        .kill_on_drop(true);
+    let (child, scope) = scope::spawn(&mut cmd, &scope::Limits::new(64)).unwrap();
+    if scope.is_none() {
+        eprintln!("skipped: no systemd user manager with a memory controller");
+        return;
+    }
+    let group = ProcessGroup::new(child.id().unwrap() as libc::pid_t);
+    let tree = ProcessTree {
+        _group: group,
+        scope,
+    };
+    let done = wait(child, tree, Vec::new(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(!done.output.unwrap().status.success());
+    assert!(done.memory_note.unwrap().contains("64 MB memory limit"));
 }
