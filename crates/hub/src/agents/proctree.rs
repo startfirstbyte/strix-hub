@@ -116,6 +116,7 @@ impl ProcessTree {
             ));
         }
         #[cfg(not(target_os = "linux"))]
+        // rules-check: allow rust-7-discarded-result only Linux reads the status
         let _ = status;
         None
     }

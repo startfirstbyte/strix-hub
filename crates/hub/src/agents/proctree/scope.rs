@@ -134,6 +134,7 @@ pub(super) fn spawn(cmd: &mut Command, limits: &Limits) -> io::Result<(Child, Op
         if child.is_err() {
             // Without a fork nobody else wakes the thread. If only exec failed, the thread has its
             // PID and may have closed the pipe, so an error here means there is nobody to wake.
+            // rules-check: allow rust-7-discarded-result an error means the thread already has its PID
             let _ = failed.write_all(&NO_PROCESS.to_ne_bytes());
         }
         let scope = mover
