@@ -16,6 +16,13 @@ export function formatByteCount(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+/** " · 2 documents" for a list row, or nothing for a skill without any. */
+export function fileCountNote(count: number | undefined, noun: "document" | "script"): string | null {
+  const total = count ?? 0;
+  if (total <= 0) return null;
+  return ` · ${total} ${total === 1 ? noun : `${noun}s`}`;
+}
+
 export function formatSkillDate(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toLocaleDateString(undefined, {
     month: "short",

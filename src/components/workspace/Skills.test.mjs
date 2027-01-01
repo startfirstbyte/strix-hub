@@ -1446,3 +1446,728 @@ test("a created skill stays open in the editor after its first save", async (t) 
   assert.match(editorPane().textContent, /11 B \/ 32 KB/);
   assert.match(editorPane().textContent, /Revision 1/);
 });
+
+// Characterization of the screen and editor states.
+
+const h2 = () => document.querySelector(".editor-head h2").textContent;
+const chips = () => Array.from(document.querySelectorAll(".editor-head .chip"), (chip) => chip.textContent);
+const footNote = () => document.querySelector(".editor-foot-actions .doc-foot-status, .editor-foot-actions > .muted.xs:not([role])");
+const newSkillHint = () => document.querySelector(".editor-foot > span.muted.xs").textContent;
+const editorAlert = () => document.querySelector(".split-detail > .skill-error-bar");
+const savedAt = () => document.querySelector(".editor-head-meta > span.muted.xs");
+const nameBox = () => document.getElementById("skill-name");
+const instructionsBox = () => document.getElementById("skill-instructions");
+const counterOf = (id) => document.getElementById(id).parentElement.querySelector(".field-count");
+const toastText = () => document.querySelector(".toast-dock")?.textContent ?? null;
+const rowNames = () => Array.from(document.querySelectorAll(".split-items .list-item-title"), (item) => item.textContent);
+const currentRow = () => document.querySelector(".split-items [aria-current='true'] .list-item-title")?.textContent ?? null;
+const listNote = () => document.querySelector(".split-list-empty")?.textContent ?? null;
+const detailText = () => editorPane().textContent;
+const searchBox = () => document.querySelector("input[type='search']");
+const addDocumentInput = () => document.querySelector('input[aria-label="Add reference document file"]');
+const hanging = () => new Promise(() => {});
+
+/** Mount the screen on fixed active and archived lists, reading each detail from them. */
+async function mountLibrary(t, active, archived = [], client = newClient(t)) {
+  t.mock.method(hub, "skills", async (wanted) => (wanted ? archived : active));
+  t.mock.method(hub, "skill", async (id) => [...active, ...archived].find((item) => item.id === id));
+  await mountSkills(t, client);
+  return client;
+}
+
+/** Serve the first list read and leave later ones running, so only cache writes change the list. */
+function listReadOnce(t, skills) {
+  const seen = new Set();
+  t.mock.method(hub, "skills", (wanted) => {
+    if (seen.has(wanted)) return hanging();
+    seen.add(wanted);
+    if (typeof skills === "function") return Promise.resolve(skills(wanted));
+    return Promise.resolve(wanted ? [] : skills);
+  });
+}
+
+test("a new skill opens as an empty draft with no switch and no Archive", async (t) => {
+  await mountLibrary(t, [activeSkill]);
+  await click(button("New skill"));
+
+  assert.equal(h2(), "New skill");
+  assert.deepEqual(chips(), ["Draft"]);
+  assert.equal(document.querySelector(".editor-head-meta"), null);
+  assert.doesNotMatch(document.querySelector(".editor-head").textContent, /Read-only/);
+  assert.equal(button("Archive"), undefined);
+  assert.equal(newSkillHint(), "");
+  assert.equal(footNote(), null);
+  assert.equal(button("Save").disabled, false);
+  assert.equal(button("Discard changes").disabled, false);
+  assert.equal(counterOf("skill-name").textContent, "0/80");
+  assert.equal(counterOf("skill-description").textContent, "0/300");
+  assert.equal(counterOf("skill-instructions").textContent, "0 B / 32 KB");
+  assert.equal(descriptionBox().getAttribute("aria-describedby"), "skill-description-help");
+  assert.equal(nameBox().getAttribute("placeholder"), "e.g. Concise status reply");
+  assert.equal(instructionsBox().getAttribute("placeholder"), "Write Markdown instructions for agents…");
+  assert.equal(button("New skill").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(rowNames(), ["Untitled skill", "Reply style"]);
+  assert.equal(currentRow(), "Untitled skill");
+  assert.match(document.querySelector(".split-items li").textContent, /Draft · unsaved/);
+});
+
+test("typing in a new skill marks it unsaved and Discard changes closes the draft", async (t) => {
+  await mountLibrary(t, []);
+  await click(button("New skill"));
+
+  await setValue(descriptionBox(), "Use sometimes.");
+  assert.equal(footNote().className, "doc-foot-status");
+  assert.equal(footNote().textContent, "Unsaved changes");
+  assert.ok(footNote().querySelector(".doc-foot-dot"));
+
+  await click(button("Discard changes"));
+
+  assert.equal(document.getElementById("skill-name"), null);
+  assert.match(detailText(), /No skills yet/);
+  assert.equal(button("New skill").getAttribute("aria-pressed"), null);
+});
+
+test("a picked file makes a new skill unsaved and its preview names the draft", async (t) => {
+  await mountLibrary(t, []);
+  await click(button("New skill"));
+  await pickFiles(addDocumentInput(), [fakeFile("notes.md", "Note")]);
+
+  assert.equal(footNote().textContent, "Unsaved changes");
+  assert.match(detailText(), /Supported: \.md, \.txt, \.csv, \.json/, "a new skill has no next revision to name");
+  await click(document.querySelector('button[aria-label="Preview notes.md"]'));
+  assert.equal(document.querySelector(".doc-preview-foot").textContent, "Read-only previewNew skill · Draft");
+
+  await setValue(nameBox(), "  My skill  ");
+  assert.equal(document.querySelector(".doc-preview-foot").textContent, "Read-only previewMy skill · Draft");
+  await act(async () => {
+    window.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
+  });
+  assert.equal(document.querySelector(".doc-preview"), null);
+});
+
+test("a preview of a saved skill is named after the saved skill, not the draft", async (t) => {
+  t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo stored" }));
+  await mountLibrary(t, [{ ...activeSkill, script_count: 1, scripts: [sampleScripts[0]] }]);
+  await setValue(nameBox(), "Other name");
+  await click(document.querySelector('button[aria-label="Preview check.sh"]'));
+
+  assert.equal(document.querySelector(".doc-preview-foot").textContent, "Read-only previewReply style · Revision 3");
+});
+
+test("a new skill with field errors asks to fix them until each field is edited", async (t) => {
+  t.mock.method(hub, "createSkill", async () => ({
+    status: "invalid",
+    fields: { name: "Bad name", description: "Bad description", instructions: "Bad instructions" },
+  }));
+  await mountLibrary(t, []);
+  await click(button("New skill"));
+  await click(button("Save"));
+
+  assert.equal(newSkillHint(), "Fix the highlighted fields to save.");
+  assert.equal(nameBox().getAttribute("aria-describedby"), "skill-name-err");
+  assert.equal(descriptionBox().getAttribute("aria-describedby"), "skill-description-help skill-description-err");
+  assert.equal(instructionsBox().getAttribute("aria-describedby"), "skill-instructions-err");
+  for (const id of ["skill-name", "skill-description", "skill-instructions"]) {
+    assert.equal(document.getElementById(`${id}-err`).getAttribute("role"), "alert");
+    assert.equal(document.getElementById(id).getAttribute("aria-invalid"), "true");
+    assert.match(document.getElementById(id).className, / field-invalid$/);
+  }
+
+  await setValue(nameBox(), "Good");
+  assert.equal(document.getElementById("skill-name-err"), null);
+  assert.equal(nameBox().getAttribute("aria-invalid"), null);
+  assert.equal(newSkillHint(), "Fix the highlighted fields to save.");
+  await setValue(descriptionBox(), "Good");
+  assert.equal(document.getElementById("skill-description-err"), null);
+  assert.equal(newSkillHint(), "Fix the highlighted fields to save.");
+  await setValue(instructionsBox(), "Good");
+  assert.equal(newSkillHint(), "");
+});
+
+test("a rejected file in a new skill also asks to fix the highlighted fields", async (t) => {
+  await mountLibrary(t, []);
+  await click(button("New skill"));
+  await pickFiles(addScriptInput(), [fakeFile("tool.exe", "x")]);
+
+  assert.equal(newSkillHint(), "Fix the highlighted fields to save.");
+  assert.equal(footNote(), null);
+});
+
+test("Hub document errors count as draft errors and show under Reference documents", async (t) => {
+  t.mock.method(hub, "createSkill", async () => ({ status: "invalid", fields: { documents: ["Too many documents"] } }));
+  await mountLibrary(t, []);
+  await click(button("New skill"));
+  await click(button("Save"));
+
+  assert.equal(document.querySelector("section[aria-labelledby='docs-heading'] .doc-errors").textContent, "Too many documents");
+  assert.equal(scriptErrors(), "");
+  assert.equal(newSkillHint(), "Fix the highlighted fields to save.");
+});
+
+test("the name and instructions counters flag text over the limit", async (t) => {
+  await mountLibrary(t, [activeSkill]);
+
+  await setValue(nameBox(), ` ${"x".repeat(81)} `);
+  assert.equal(counterOf("skill-name").textContent, "81/80");
+  assert.equal(counterOf("skill-name").className, "field-count is-err");
+  assert.equal(nameBox().getAttribute("aria-invalid"), "true");
+  assert.equal(nameBox().className, "field field-invalid");
+  assert.equal(nameBox().getAttribute("aria-describedby"), null);
+  assert.equal(button("Save").disabled, false, "the Hub decides what is too long");
+
+  await setValue(nameBox(), "x".repeat(80));
+  assert.equal(counterOf("skill-name").className, "field-count");
+  assert.equal(nameBox().className, "field");
+
+  await setValue(instructionsBox(), "é".repeat(16385));
+  assert.equal(counterOf("skill-instructions").textContent, "32.0 KB / 32 KB");
+  assert.equal(counterOf("skill-instructions").className, "field-count is-err");
+  assert.equal(instructionsBox().getAttribute("aria-invalid"), "true");
+  assert.equal(instructionsBox().className, "field mono editor-code field-invalid");
+  await setValue(instructionsBox(), "x".repeat(32 * 1024));
+  assert.equal(instructionsBox().getAttribute("aria-invalid"), null);
+  assert.equal(descriptionBox().className, "field field-desc");
+});
+
+test("only real changes to a saved skill count as unsaved", async (t) => {
+  await mountLibrary(t, [activeSkill]);
+  assert.match(savedAt().textContent, /^Saved · /);
+  assert.equal(footNote(), null);
+  assert.deepEqual(chips(), ["Revision 3"]);
+
+  await setValue(nameBox(), "  Reply style  ");
+  await setValue(descriptionBox(), ` ${activeSkill.description} `);
+  assert.equal(button("Save").disabled, true);
+  assert.equal(footNote(), null);
+  assert.ok(savedAt());
+
+  await setValue(instructionsBox(), "Be concise. ");
+  assert.equal(button("Save").disabled, false);
+  assert.equal(button("Discard changes").disabled, false);
+  assert.equal(footNote().className, "doc-foot-status");
+  assert.equal(footNote().textContent, "Unsaved changes");
+  assert.ok(footNote().querySelector(".doc-foot-dot"));
+  assert.equal(savedAt(), null);
+
+  await setValue(nameBox(), "Renamed draft");
+  assert.equal(h2(), "Reply style", "the title follows the saved name");
+});
+
+test("Discard changes puts back the saved text and files and drops the errors", async (t) => {
+  let fail = true;
+  t.mock.method(hub, "editSkill", async () => {
+    if (!fail) return { status: "invalid", fields: { name: "Bad name" } };
+    fail = false;
+    throw new Error("Hub offline");
+  });
+  await mountLibrary(t, [activeSkill]);
+  await setValue(nameBox(), "Draft name");
+  await setValue(instructionsBox(), "Draft body");
+  await pickFiles(addDocumentInput(), [fakeFile("notes.md", "Note"), fakeFile("x.png", "x")]);
+  await click(button("Save"));
+  assert.ok(editorAlert());
+
+  await click(button("Discard changes"));
+
+  assert.equal(editorAlert(), null);
+  assert.equal(nameBox().value, "Reply style");
+  assert.equal(instructionsBox().value, "Be concise.");
+  assert.doesNotMatch(detailText(), /notes\.md/);
+  assert.equal(document.querySelector(".doc-errors"), null);
+  assert.equal(button("Save").disabled, true);
+
+  await setValue(nameBox(), "Draft name");
+  await click(button("Save"));
+  assert.equal(document.getElementById("skill-name-err").textContent, "Bad name");
+  await click(button("Discard changes"));
+  assert.equal(document.getElementById("skill-name-err"), null);
+});
+
+test("a failed save shows the error, keeps the draft, and the next try clears it", async (t) => {
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(hub, "editSkill", () => {
+    calls += 1;
+    return calls < 3 ? Promise.reject(new Error("Hub offline")) : pending.promise;
+  });
+  await mountLibrary(t, [activeSkill]);
+  await setValue(instructionsBox(), "Draft body");
+  await click(button("Save"));
+
+  assert.equal(editorAlert().getAttribute("role"), "alert");
+  assert.equal(editorAlert().className, "row skill-error-bar");
+  assert.equal(editorAlert().querySelector(".small.err").textContent, "Error: Hub offline");
+  assert.equal(instructionsBox().value, "Draft body");
+  assert.equal(button("Save").disabled, false);
+
+  await click(button("Dismiss"));
+  assert.equal(editorAlert(), null);
+
+  await click(button("Save"));
+  assert.ok(editorAlert());
+  await click(button("Save"));
+  assert.equal(editorAlert(), null, "a new try clears the error before it settles");
+});
+
+test("a running save disables the write buttons, ignores another click and sends what was there", async (t) => {
+  const pending = Promise.withResolvers();
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skillDocument", async () => ({ ...sampleDocs[0], content: "stored" }));
+  const edited = t.mock.method(hub, "editSkill", () => pending.promise);
+  await mountLibrary(t, [withDocs]);
+  await setValue(instructionsBox(), "Sent body");
+
+  await click(button("Save"));
+
+  assert.equal(button("Save").disabled, true);
+  assert.equal(button("Discard changes").disabled, true);
+  assert.equal(button("Archive").disabled, true);
+  assert.equal(button("Add document").disabled, true);
+  assert.equal(button("Add script").disabled, true);
+  assert.equal(document.querySelector('button[aria-label="Remove release-template.md"]').disabled, true);
+  assert.equal(nameBox().hasAttribute("readOnly") || Boolean(nameBox().readOnly), false);
+  await click(button("Save"));
+  assert.equal(edited.mock.callCount(), 1);
+  await setValue(instructionsBox(), "Typed while saving");
+
+  await act(async () => pending.resolve({
+    status: "saved",
+    skill: { ...withDocs, revision: 4, revision_id: 40, instructions: "Sent body" },
+  }));
+
+  assert.equal(edited.mock.calls[0].arguments[1].instructions, "Sent body");
+  assert.equal(instructionsBox().value, "Sent body");
+  assert.equal(button("Archive").disabled, false);
+  assert.equal(button("Save").disabled, true);
+});
+
+test("a save that finishes after its editor closed changes nothing", async (t) => {
+  const pending = Promise.withResolvers();
+  t.mock.method(hub, "editSkill", () => pending.promise);
+  await mountLibrary(t, [activeSkill], [archivedSkill]);
+  await setValue(instructionsBox(), "Sent body");
+  await click(button("Save"));
+  await click(button("Archived"));
+
+  await act(async () => pending.resolve({ status: "saved", skill: { ...activeSkill, revision: 4 } }));
+
+  assert.equal(toastText(), null);
+  assert.equal(h2(), "Legacy standup");
+});
+
+test("closing the editor while stored files are read does not send the save", async (t) => {
+  const pending = Promise.withResolvers();
+  t.mock.method(hub, "skillDocument", () => pending.promise);
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: activeSkill }));
+  await mountLibrary(t, [{ ...activeSkill, document_count: 1, documents: [sampleDocs[0]] }], [archivedSkill]);
+  await setValue(instructionsBox(), "Sent body");
+  await click(button("Save"));
+  await click(button("Archived"));
+
+  await act(async () => pending.resolve({ ...sampleDocs[0], content: "stored" }));
+
+  assert.equal(edited.mock.callCount(), 0);
+});
+
+test("a save that cannot read a stored file shows the error and sends nothing", async (t) => {
+  t.mock.method(hub, "skillDocument", async () => {
+    throw new Error("Blob missing");
+  });
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: activeSkill }));
+  await mountLibrary(t, [{ ...activeSkill, document_count: 1, documents: [sampleDocs[0]] }]);
+  await setValue(instructionsBox(), "Sent body");
+
+  await click(button("Save"));
+
+  assert.match(editorAlert().textContent, /Error: Blob missing/);
+  assert.equal(edited.mock.callCount(), 0);
+  assert.equal(button("Save").disabled, false);
+});
+
+const conflictLatest = { ...activeSkill, revision: 4, revision_id: 40, instructions: "Server body." };
+const notice = () => document.querySelector(".split-detail > .notice");
+
+test("a conflict names both kinds of draft file changes and leaves the footer note unmarked", async (t) => {
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: conflictLatest }));
+  await mountLibrary(t, [activeSkill]);
+  await pickFiles(addDocumentInput(), [fakeFile("notes.md", "Note")]);
+  await pickFiles(addScriptInput(), [fakeFile("run.sh", "echo")]);
+
+  await click(button("Save"));
+
+  assert.equal(notice().getAttribute("role"), "alert");
+  assert.equal(
+    notice().querySelector(".small").textContent,
+    "This skill changed since you opened it. It is now revision 4. Your draft is kept. Load latest will discard your unsaved text and draft document and script changes.",
+  );
+  assert.equal(
+    footNote().textContent,
+    "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue.",
+  );
+  assert.equal(footNote().className, "muted xs");
+  assert.equal(footNote().querySelector(".doc-foot-dot"), null);
+  assert.equal(savedAt(), null);
+  assert.equal(h2(), "Reply style");
+  assert.deepEqual(chips(), ["Revision 3"]);
+});
+
+test("a conflict with only text changes says the draft changes are discarded", async (t) => {
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: conflictLatest }));
+  await mountLibrary(t, [activeSkill]);
+  await setValue(instructionsBox(), "Draft body");
+
+  await click(button("Save"));
+
+  assert.match(notice().textContent, /Your draft is kept\. Load latest will discard your unsaved draft changes\./);
+});
+
+test("Copy my draft copies the text and reports success or failure", async (t) => {
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: conflictLatest }));
+  await mountLibrary(t, [activeSkill]);
+  await setValue(nameBox(), "  Draft name  ");
+  await setValue(descriptionBox(), "   ");
+  await setValue(instructionsBox(), " Draft body ");
+  await click(button("Save"));
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => Object.defineProperty(globalThis, "navigator", original));
+  const useClipboard = (clipboard) =>
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard } });
+
+  useClipboard(undefined);
+  await click(button("Copy my draft"));
+  assert.equal(editorAlert().querySelector(".err").textContent, "Clipboard is unavailable in this window.");
+
+  useClipboard({ writeText: async () => Promise.reject(new Error("denied")) });
+  await click(button("Copy my draft"));
+  assert.equal(editorAlert().querySelector(".err").textContent, "Could not copy draft: Error: denied");
+  assert.ok(button("Copy my draft"));
+
+  const copied = [];
+  useClipboard({ writeText: async (value) => void copied.push(value) });
+  await click(button("Copy my draft"));
+  assert.deepEqual(copied, ["Draft name\n\n Draft body "]);
+  assert.equal(editorAlert(), null);
+  assert.ok(button("Draft copied"));
+
+  // Loading the latest and colliding again starts with an uncopied draft.
+  await click(button("Load latest"));
+  assert.equal(notice(), null);
+  await setValue(instructionsBox(), "Second draft");
+  await click(button("Save"));
+  assert.ok(button("Copy my draft"));
+  assert.equal(button("Draft copied"), undefined);
+});
+
+test("the conflict buttons are disabled while an archive runs", async (t) => {
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: conflictLatest }));
+  t.mock.method(hub, "archiveSkill", hanging);
+  await mountLibrary(t, [activeSkill]);
+  await setValue(instructionsBox(), "Draft body");
+  await click(button("Save"));
+  assert.equal(button("Load latest").disabled, false);
+
+  await click(button("Archive"));
+
+  assert.equal(button("Load latest").disabled, true);
+  assert.equal(button("Copy my draft").disabled, true);
+  assert.equal(button("Discard changes").disabled, true);
+});
+
+for (const action of ["Load latest", "Discard changes"]) {
+  test(`${action} during a conflict moves the latest revision to the top of the list`, async (t) => {
+    listReadOnce(t, [secondActiveSkill, activeSkill]);
+    t.mock.method(hub, "skill", async () => activeSkill);
+    t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: { ...conflictLatest, name: "Renamed" } }));
+    const client = newClient(t);
+    await mountSkills(t, client);
+    await click(listButton("Reply style"));
+    await setValue(instructionsBox(), "Draft body");
+    await click(button("Save"));
+
+    await click(button(action));
+
+    assert.deepEqual(rowNames(), ["Renamed", "Code review"]);
+    assert.equal(h2(), "Renamed");
+    assert.equal(client.getQueryData(["skill", 1]).revision, 4);
+    assert.equal(toastText(), null);
+  });
+}
+
+test("a save moves the skill to the top of the list and counts its files", async (t) => {
+  listReadOnce(t, [secondActiveSkill, activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const { document_count: _documents, script_count: _scripts, ...bare } = activeSkill;
+  t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...bare, revision: 4, revision_id: 40, documents: [sampleDocs[0]], scripts: sampleScripts },
+  }));
+  await mountSkills(t, newClient(t));
+  await click(listButton("Reply style"));
+  await setValue(instructionsBox(), "Updated body.");
+
+  await click(button("Save"));
+
+  assert.deepEqual(rowNames(), ["Reply style", "Code review"]);
+  assert.match(listButton("Reply style").textContent, /Revision 4 · 1 document · 2 scripts · edited/);
+  assert.equal(currentRow(), "Reply style");
+});
+
+test("archiving drops the skill from the list, says so and opens the next one", async (t) => {
+  listReadOnce(t, [activeSkill, secondActiveSkill]);
+  t.mock.method(hub, "skill", async (id) => (id === 1 ? activeSkill : secondActiveSkill));
+  const archived = t.mock.method(hub, "archiveSkill", async () => ({
+    ...summaryOf(activeSkill), archived: true, revision: 9, updated_at: 1734800000,
+  }));
+  const client = newClient(t);
+  await mountSkills(t, client);
+  await click(listButton("Reply style"));
+
+  await click(button("Archive"));
+
+  assert.deepEqual(archived.mock.calls[0].arguments, [1]);
+  assert.equal(toastText(), "✓ Skill archived");
+  assert.deepEqual(rowNames(), ["Code review"]);
+  assert.equal(h2(), "Code review");
+  const cached = client.getQueryData(["skill", 1]);
+  assert.deepEqual([cached.archived, cached.revision, cached.updated_at], [true, 3, 1734800000]);
+});
+
+test("a failed or running archive keeps the skill open", async (t) => {
+  const pending = Promise.withResolvers();
+  const archived = t.mock.method(hub, "archiveSkill", () => pending.promise);
+  await mountLibrary(t, [activeSkill]);
+
+  await click(button("Archive"));
+  assert.equal(button("Archive").disabled, true);
+  await click(button("Archive"));
+  assert.equal(archived.mock.callCount(), 1);
+
+  await act(async () => pending.reject(new Error("Hub offline")));
+
+  assert.match(editorAlert().textContent, /Error: Hub offline/);
+  assert.equal(button("Archive").disabled, false);
+  assert.equal(h2(), "Reply style");
+  assert.equal(toastText(), null);
+});
+
+test("an archive that finishes after its editor closed changes nothing", async (t) => {
+  const pending = Promise.withResolvers();
+  t.mock.method(hub, "archiveSkill", () => pending.promise);
+  await mountLibrary(t, [activeSkill], [archivedSkill]);
+  await click(button("Archive"));
+  await click(button("Archived"));
+
+  await act(async () => pending.resolve({ ...summaryOf(activeSkill), archived: true }));
+
+  assert.equal(toastText(), null);
+});
+
+test("an archived skill is marked read-only and a failed restore stays there", async (t) => {
+  const pending = Promise.withResolvers();
+  t.mock.method(hub, "restoreSkill", () => pending.promise);
+  await mountLibrary(t, [], [{ ...archivedSkill, proposed_by: "Codex" }]);
+  await click(button("Archived"));
+
+  assert.deepEqual(chips(), ["Revision 2", "Archived", "Proposed by Codex"]);
+  assert.match(document.querySelector(".editor-head").textContent, /Read-only$/);
+  assert.equal(document.querySelector(".editor-head-meta"), null);
+  assert.equal(nameBox().className, "field field-readonly");
+  assert.equal(descriptionBox().className, "field field-desc field-readonly");
+  assert.equal(instructionsBox().className, "field mono editor-code field-readonly");
+  assert.equal(button("Archive"), undefined);
+  assert.equal(button("Discard changes"), undefined);
+
+  await click(button("Restore"));
+  assert.equal(button("Restore").disabled, true);
+  await act(async () => pending.reject(new Error("Hub offline")));
+
+  assert.match(editorAlert().textContent, /Error: Hub offline/);
+  assert.equal(button("Restore").disabled, false);
+  assert.equal(button("Archived").getAttribute("aria-pressed"), "true");
+});
+
+test("restoring drops the skill from Archived and opens it under Active", async (t) => {
+  let restored = false;
+  listReadOnce(t, (wanted) => (wanted ? [archivedSkill] : [activeSkill]));
+  t.mock.method(hub, "skill", async (id) => (id === 1 ? activeSkill : { ...archivedSkill, archived: !restored }));
+  t.mock.method(hub, "restoreSkill", async () => {
+    restored = true;
+    return { ...summaryOf(archivedSkill), archived: false };
+  });
+  const client = newClient(t);
+  await mountSkills(t, client);
+  await click(button("Archived"));
+
+  await click(button("Restore"));
+
+  assert.equal(toastText(), "✓ Skill restored");
+  assert.equal(button("Active").getAttribute("aria-pressed"), "true");
+  assert.equal(button("Archived").getAttribute("aria-pressed"), "false");
+  assert.deepEqual(client.getQueryData(["skills", { archived: true }]) ?? [], []);
+});
+
+test("a toast goes away after 1.5 seconds and a newer one restarts the time", async (t) => {
+  let current = activeSkill;
+  t.mock.method(hub, "setSkillEnabled", async (_id, enabled) => {
+    current = { ...current, enabled };
+    return summaryOf(current);
+  });
+  t.mock.method(hub, "skills", async () => [current]);
+  t.mock.method(hub, "skill", async () => current);
+  await mountSkills(t, newClient(t));
+  const wait = (ms) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+  await click(listSwitch("Reply style"));
+  assert.equal(document.querySelector(".toast-dock").getAttribute("aria-live"), "polite");
+  assert.equal(document.querySelector(".toast-dock").getAttribute("role"), "status");
+  await wait(900);
+  await click(editorSwitch());
+  await wait(900);
+  assert.ok(toastText(), "the second toast has its own 1.5 seconds");
+  await wait(900);
+  assert.equal(toastText(), null);
+});
+
+test("the next switch request clears the last switch error", async (t) => {
+  let calls = 0;
+  t.mock.method(hub, "setSkillEnabled", () => (++calls === 1 ? Promise.reject(new Error("Hub offline")) : hanging()));
+  await mountLibrary(t, [activeSkill]);
+  await click(listSwitch("Reply style"));
+  assert.ok(document.querySelector(".split-list .skill-error-bar"));
+
+  await click(listSwitch("Reply style"));
+
+  assert.equal(document.querySelector(".split-list .skill-error-bar"), null);
+});
+
+test("switching filters drops the selection and relabels the list", async (t) => {
+  await mountLibrary(t, [activeSkill, secondActiveSkill], [archivedSkill]);
+  const aside = () => document.querySelector("aside.split-list");
+  await click(listButton("Code review"));
+  assert.equal(currentRow(), "Code review");
+  assert.equal(aside().getAttribute("aria-label"), "Skills list");
+  assert.equal(searchBox().getAttribute("placeholder"), "Search skills…");
+  assert.equal(searchBox().getAttribute("aria-label"), "Search skills");
+
+  await click(button("Archived"));
+  assert.equal(aside().getAttribute("aria-label"), "Archived skills list");
+  assert.equal(searchBox().getAttribute("placeholder"), "Search archived…");
+  assert.equal(searchBox().getAttribute("aria-label"), "Search archived skills");
+  assert.equal(currentRow(), "Legacy standup");
+  assert.equal(document.querySelector(".skill-list-row").className, "skill-list-row");
+  assert.equal(document.querySelector(".split-items button[role='switch']"), null);
+
+  await click(button("Active"));
+  assert.equal(currentRow(), "Reply style");
+  assert.equal(document.querySelectorAll(".skill-list-row")[0].className, "skill-list-row");
+  assert.equal(document.querySelectorAll(".skill-list-row")[1].className, "skill-list-row is-off");
+
+  await click(button("Archived"));
+  await click(button("New skill"));
+  assert.equal(button("Active").getAttribute("aria-pressed"), "true");
+  assert.equal(currentRow(), "Untitled skill");
+  await click(listButton("Reply style"));
+  assert.equal(h2(), "Reply style");
+});
+
+test("search ignores case and outer spaces and can match nothing", async (t) => {
+  await mountLibrary(t, [activeSkill, secondActiveSkill]);
+
+  await setValue(searchBox(), "  CODE ");
+  assert.deepEqual(rowNames(), ["Code review"]);
+  assert.equal(listNote(), null);
+  assert.equal(h2(), "Code review", "with no picked skill the first match is shown");
+
+  await setValue(searchBox(), "nothing");
+  assert.equal(listNote(), "No matching skills.");
+  assert.equal(document.querySelector(".split-items"), null);
+  assert.match(detailText(), /^No matching skills\.$/);
+  assert.equal(searchBox().disabled, false);
+
+  await click(button("New skill"));
+  assert.equal(listNote(), null);
+  assert.deepEqual(rowNames(), ["Untitled skill"]);
+});
+
+test("the list and the editor show loading until the list is read", async (t) => {
+  t.mock.method(hub, "skills", hanging);
+  await mountSkills(t, newClient(t));
+
+  assert.equal(listNote(), "Loading skills…");
+  assert.equal(document.querySelector(".split-list-empty").className, "muted small split-list-empty");
+  assert.equal(detailText(), "Loading skills…");
+  assert.equal(searchBox().disabled, true);
+});
+
+test("a failed list read can be retried from the list", async (t) => {
+  let reads = 0;
+  t.mock.method(hub, "skills", async () => {
+    if (++reads === 1) throw new Error("Hub offline");
+    return [activeSkill];
+  });
+  t.mock.method(hub, "skill", async () => activeSkill);
+  await mountSkills(t, newClient(t));
+
+  const failure = document.querySelector(".split-list-empty");
+  assert.equal(failure.getAttribute("role"), "alert");
+  assert.equal(failure.querySelector(".err").textContent, "Could not load skills: Error: Hub offline");
+  assert.equal(editorPane().querySelector(".empty-state").getAttribute("role"), "alert");
+
+  await click(failure.querySelector("button"));
+
+  assert.equal(listNote(), null);
+  assert.equal(h2(), "Reply style");
+});
+
+test("empty lists say so, and the empty library offers a first skill", async (t) => {
+  await mountLibrary(t, [], []);
+
+  assert.equal(listNote(), "No active skills yet.");
+  assert.equal(searchBox().disabled, true);
+  await click(button("Archived"));
+  assert.equal(listNote(), "No archived skills.");
+  assert.equal(detailText(), "No archived skills.");
+
+  await click(button("Active"));
+  await click(editorPane().querySelector(".empty-state button"));
+
+  assert.equal(h2(), "New skill");
+  assert.equal(listNote(), null);
+});
+
+for (const [what, edit] of [
+  ["the name", () => setValue(nameBox(), "Changed")],
+  ["the description", () => setValue(descriptionBox(), "Changed")],
+  ["the instructions", () => setValue(instructionsBox(), "Changed")],
+  ["a file", () => pickFiles(addDocumentInput(), [fakeFile("notes.md", "Note")])],
+]) {
+  test(`changing ${what} keeps the skill open when search hides it`, async (t) => {
+    await mountLibrary(t, [activeSkill, secondActiveSkill]);
+    await edit();
+
+    await setValue(searchBox(), "review");
+
+    assert.equal(h2(), "Reply style");
+    assert.deepEqual(rowNames(), ["Code review"]);
+    assert.equal(currentRow(), null);
+  });
+}
+
+test("a saved skill without a description points its field at the switch hint and any error", async (t) => {
+  const bare = { ...secondActiveSkill, description: "" };
+  t.mock.method(hub, "editSkill", async () => ({ status: "invalid", fields: { description: "Required" } }));
+  await mountLibrary(t, [bare]);
+
+  assert.equal(descriptionBox().getAttribute("aria-describedby"), "skill-description-help skill-switch-hint");
+  assert.equal(editorSwitch().getAttribute("aria-describedby"), "skill-switch-hint");
+  assert.equal(editorSwitch().getAttribute("aria-label"), "Turn on Code review");
+
+  await setValue(nameBox(), "Changed");
+  await click(button("Save"));
+
+  assert.equal(
+    descriptionBox().getAttribute("aria-describedby"),
+    "skill-description-help skill-description-err skill-switch-hint",
+  );
+});
