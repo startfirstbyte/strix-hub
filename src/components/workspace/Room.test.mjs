@@ -411,83 +411,78 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
       master: false, labels: [labels[2]],
     },
   ];
+  const routes = {
+    "GET /rooms/lab": () => ({
+      room: {
+        id: 1, code: "lab", name: "Compact room header", goal: "", mode: "review",
+        permission_mode: null, project: "strix", folder: "/repo/strix",
+        pending_permissions: 0, project_id: 1, pinned: false,
+      },
+      members,
+    }),
+    "GET /labels": () => labels,
+    "POST /labels": (body) => {
+      const created = { id: 99, name: body.name, builtin: false, writes_code: false, instructions: "" };
+      labels = [...labels, created];
+      return created;
+    },
+    "GET /providers": () => [
+      { provider: "claude", path: "/usr/bin/claude", version: "2.0", models: ["sonnet", "opus"], logged_in: true, login_expires_at: null },
+      { provider: "antigravity", path: "/usr/bin/agy", version: "1.0", models: ["gemini-4-neon-high", "gemini-4-neon-low"], logged_in: true, login_expires_at: null },
+      { provider: "codex", path: "/usr/bin/codex", version: "1.0", models: ["gpt-5.4"], logged_in: true, login_expires_at: null },
+    ],
+    "POST /members/11/labels": (body) => {
+      members = members.map((m) => (m.id === 11
+        ? {
+          ...m,
+          labels: labels.filter((l) => body.label_ids.includes(l.id)),
+          ...(body.model !== undefined ? { model: body.model } : {}),
+          ...(body.effort !== undefined ? { effort: body.effort } : {}),
+        }
+        : m));
+      return { ok: true };
+    },
+    "POST /rooms/lab/master": (body) => {
+      members = members.map((m) => ({ ...m, master: m.id === body.member_id }));
+      return { ok: true };
+    },
+    "POST /members/11/resume": () => {
+      members = members.map((m) => (m.id === 11 ? { ...m, status: "waiting" } : m));
+      return { ok: true };
+    },
+    "POST /members/11/restart": () => ({ ok: true }),
+    "POST /members/11/remove": () => {
+      members = members.filter((m) => m.id !== 11);
+      return { ok: true };
+    },
+    "POST /rooms/lab/agents": (body) => {
+      const added = {
+        id: 12,
+        label: body.provider === "claude" ? "Claude" : "Antigravity",
+        app: body.provider === "claude" ? "claude_code" : "antigravity",
+        status: "waiting", launched: true,
+        model: body.model, effort: body.effort, wake_error: null, writer: false,
+        master: false,
+        labels: labels.filter((l) => body.label_ids.includes(l.id)),
+      };
+      members = [...members, added];
+      return { id: added.id };
+    },
+    "GET /rooms/lab/env": () => ({
+      room: "lab", project: "strix", folder: "/repo/strix", project_id: 1,
+      pending_permissions: 0, git: { branch: "main", upstream: null, ahead: 0, behind: 0, dirty: 0, repo: null, checked_at: 1 },
+      members: [], agents: members.length, agents_connected: members.length,
+      prs: [], canvas_version: 0,
+    }),
+  };
   const calls = [];
   window.__TAURI_INTERNALS__ = {
     convertFileSrc: () => "about:blank",
     invoke(command, { method, path, body }) {
       assert.equal(command, "api");
       calls.push({ method, path, body });
-      if (path === "/rooms/lab") {
-        return Promise.resolve({
-          room: {
-            id: 1, code: "lab", name: "Compact room header", goal: "", mode: "review",
-            permission_mode: null, project: "strix", folder: "/repo/strix",
-            pending_permissions: 0, project_id: 1, pinned: false,
-          },
-          members,
-          
-        });
-      }
-      if (path === "/labels" && method === "GET") return Promise.resolve(labels);
-      if (path === "/labels" && method === "POST") {
-        const created = { id: 99, name: body.name, builtin: false, writes_code: false, instructions: "" };
-        labels = [...labels, created];
-        return Promise.resolve(created);
-      }
-      if (path === "/providers") {
-        return Promise.resolve([
-          { provider: "claude", path: "/usr/bin/claude", version: "2.0", models: ["sonnet", "opus"], logged_in: true, login_expires_at: null },
-          { provider: "antigravity", path: "/usr/bin/agy", version: "1.0", models: ["gemini-4-neon-high", "gemini-4-neon-low"], logged_in: true, login_expires_at: null },
-          { provider: "codex", path: "/usr/bin/codex", version: "1.0", models: ["gpt-5.4"], logged_in: true, login_expires_at: null },
-        ]);
-      }
-      if (path === "/members/11/labels" && method === "POST") {
-        members = members.map((m) => (m.id === 11
-          ? {
-            ...m,
-            labels: labels.filter((l) => body.label_ids.includes(l.id)),
-            ...(body.model !== undefined ? { model: body.model } : {}),
-            ...(body.effort !== undefined ? { effort: body.effort } : {}),
-          }
-          : m));
-        return Promise.resolve({ ok: true });
-      }
-      if (path === "/rooms/lab/master" && method === "POST") {
-        members = members.map((m) => ({ ...m, master: m.id === body.member_id }));
-        return Promise.resolve({ ok: true });
-      }
-      if (path === "/members/11/resume" && method === "POST") {
-        members = members.map((m) => (m.id === 11 ? { ...m, status: "waiting" } : m));
-        return Promise.resolve({ ok: true });
-      }
-      if (path === "/members/11/restart" && method === "POST") return Promise.resolve({ ok: true });
-      if (path === "/members/11/remove" && method === "POST") {
-        members = members.filter((m) => m.id !== 11);
-        return Promise.resolve({ ok: true });
-      }
-      if (path === "/rooms/lab/agents" && method === "POST") {
-        const added = {
-          id: 12,
-          label: body.provider === "claude" ? "Claude" : "Antigravity",
-          app: body.provider === "claude" ? "claude_code" : "antigravity",
-          status: "waiting", launched: true,
-          model: body.model, effort: body.effort, wake_error: null, writer: false,
-          master: false,
-          labels: labels.filter((l) => body.label_ids.includes(l.id)),
-        };
-        members = [...members, added];
-        return Promise.resolve({ id: added.id });
-      }
-      if (path.endsWith("/env")) {
-        return Promise.resolve({
-          room: "lab", project: "strix", folder: "/repo/strix", project_id: 1,
-          pending_permissions: 0, git: { branch: "main", upstream: null, ahead: 0, behind: 0, dirty: 0, repo: null, checked_at: 1 },
-          members: [], agents: members.length, agents_connected: members.length,
-          prs: [], canvas_version: 0,
-        });
-      }
-      if (path === "/projects/1/permission-rules") return Promise.resolve([]);
-      return Promise.resolve([]);
+      const route = routes[`${method} ${path}`];
+      return Promise.resolve(route ? route(body) : []);
     },
   };
 

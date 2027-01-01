@@ -64,14 +64,18 @@ function renderLink(href: string, tokens: Token[] | undefined, text: string, key
   return <span key={key}>{children}</span>;
 }
 
+/** Text with inline tokens of its own is a span of them; plain text may name artboards. */
+function renderText(tokens: Token[] | undefined, text: string, key: number): ReactNode {
+  return tokens?.length ? <span key={key}>{inline(tokens)}</span> : <CanvasText key={key} text={text} />;
+}
+
 // Render HTML tokens as React text and route links through linkTarget.
 export function inline(tokens: Token[] | undefined): ReactNode[] {
   return (tokens ?? []).map((tok, i) => {
     const t = tok as MarkedToken;
     switch (t.type) {
       case "text":
-        // rules-check: allow ts-12-index-key tokens of one parsed message never move
-        return t.tokens?.length ? <span key={i}>{inline(t.tokens)}</span> : <CanvasText key={i} text={t.text} />;
+        return renderText(t.tokens, t.text, i);
       case "escape":
         return t.text;
       case "strong":

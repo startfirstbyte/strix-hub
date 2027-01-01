@@ -44,3 +44,25 @@ export function closePanel(panels: SidePanels, panel: SidePanel, bothFit: boolea
 export function finishClosing(panels: SidePanels): SidePanels {
   return panels.closing ? { ...panels, closing: null } : panels;
 }
+
+/** What showed after one change of the panels. */
+export interface ShownState {
+  panels: SidePanels;
+  canvasFull: boolean;
+  shown: readonly SidePanel[];
+}
+
+/** The panel to slide for the change from `before` to `after`, or null when the change is not animated. */
+export function slidingPanel(before: ShownState, after: ShownState): SidePanel | null {
+  const opening = after.shown.find((panel) => !before.shown.includes(panel));
+  // A resized window or an expanded Canvas also changes what shows, but nobody opened or closed a panel.
+  const swapping = (opening === "preview" && before.shown.includes("canvas"))
+    || (opening === "canvas" && before.shown.includes("preview"));
+  const asked = !swapping && before.panels !== after.panels && before.canvasFull === after.canvasFull;
+  return asked ? after.panels.closing ?? opening ?? null : null;
+}
+
+/** True when the change took Canvas away without a slide, so no later step reports it. */
+export function canvasDropped(before: SidePanels, { opened, closing }: SidePanels): boolean {
+  return closing !== "canvas" && before.opened.includes("canvas") && !opened.includes("canvas");
+}

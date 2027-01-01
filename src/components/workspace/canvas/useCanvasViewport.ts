@@ -42,6 +42,22 @@ function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number
   return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
 }
 
+/**
+ * A wheel event inside an artboard, moved to canvas area coordinates. Null when the artboard sent none
+ * or a value is not a number.
+ */
+function wheelInArea(wheel: ReceivedProbeMessage["strixWheel"], frame: HTMLIFrameElement, area: HTMLElement) {
+  if (!wheel || !Number.isFinite(wheel.dy) || !Number.isFinite(wheel.x) || !Number.isFinite(wheel.y)) return null;
+  const fr = frame.getBoundingClientRect();
+  const ar = area.getBoundingClientRect();
+  const ratio = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+  return {
+    deltaY: wheel.dy as number,
+    cx: fr.left - ar.left + (wheel.x as number) * ratio,
+    cy: fr.top - ar.top + (wheel.y as number) * ratio,
+  };
+}
+
 export function useCanvasViewport(boards: CanvasBoard[], page: string | undefined, tool: Tool) {
   // Looking angle: s = ratio (1 = 100%), (x, y) = movement of the artboard layer in the canvas area.
   const [vp, setVp] = useState({ s: 1, x: 0, y: 0 });
@@ -223,6 +239,17 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
 
   // Artboard does not declare size: iframe self-measures content and reports (see src/canvas-probe/probe.js).
   useEffect(() => {
+    const recordSize = (frame: HTMLIFrameElement, size: ReceivedProbeMessage["strixSize"]) => {
+      if (!size || typeof size.h !== "number" || !Number.isFinite(size.h)) return;
+      const key = `${frame.dataset.page}/${frame.dataset.file}`;
+      const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
+      // Keep the old measurements until the new ones come in, so the artboard doesn't get temporarily shortened when the file changes.
+      setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
+      if (typeof size.live === "boolean") {
+        const isLive = size.live;
+        setLive((l) => (l[key] === isLive ? l : { ...l, [key]: isLive }));
+      }
+    };
     const onMessage = (e: MessageEvent) => {
       // Only the field names are asserted: every value is checked before use.
       const data = e.data as ReceivedProbeMessage | null;
@@ -238,12 +265,9 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
         return;
       }
       // Pinch/Ctrl+roll/Ctrl+-,0 occurs in the iframe: the iframe swallows the event so it moves up here.
-      const wheel = data.strixWheel;
-      if (wheel && Number.isFinite(wheel.dy) && Number.isFinite(wheel.x) && Number.isFinite(wheel.y)) {
-        const fr = frame.getBoundingClientRect();
-        const ar = area.getBoundingClientRect();
-        const ratio = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
-        wheelZoom(wheel.dy as number, fr.left - ar.left + (wheel.x as number) * ratio, fr.top - ar.top + (wheel.y as number) * ratio);
+      const wheel = wheelInArea(data.strixWheel, frame, area);
+      if (wheel) {
+        wheelZoom(wheel.deltaY, wheel.cx, wheel.cy);
         return;
       }
       if (data.strixKey === "Escape") {
@@ -254,16 +278,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
         zoomKey(data.strixKey);
         return;
       }
-      const size = data.strixSize;
-      if (!size || typeof size.h !== "number" || !Number.isFinite(size.h)) return;
-      const key = `${frame.dataset.page}/${frame.dataset.file}`;
-      const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
-      // Keep the old measurements until the new ones come in, so the artboard doesn't get temporarily shortened when the file changes.
-      setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
-      if (typeof size.live === "boolean") {
-        const isLive = size.live;
-        setLive((l) => (l[key] === isLive ? l : { ...l, [key]: isLive }));
-      }
+      recordSize(frame, data.strixSize);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

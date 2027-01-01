@@ -44,6 +44,30 @@ function providerStatus({ wait, waiting_for }: TaskView): string {
   return `${status} · retries ${retryTime(wait.retry_at)}`;
 }
 
+/** The tool the agent runs, that it is thinking, or only "Running" when the Hub sends no activity. */
+function runningStatus(member: Member | undefined): ReactNode {
+  const act = member?.activity;
+  if (!act) return "Running";
+  const cur = act.current;
+  const since = cur?.started_at ?? act.started_at;
+  const clock = since !== undefined && <Elapsed key={since} since={since} />;
+  if (!cur) {
+    return (
+      <>
+        <span>Thinking…</span>
+        {clock}
+      </>
+    );
+  }
+  return (
+    <>
+      <span>Running {cur.tool}</span>
+      {(cur.detail || cur.title) && <ToolText run={cur} />}
+      {clock}
+    </>
+  );
+}
+
 export function taskStatus(task: TaskView, member: Member | undefined, links: BlockerLinks) {
   let statusIcon: ReactNode;
   let statusIconClass: string;
@@ -59,33 +83,12 @@ export function taskStatus(task: TaskView, member: Member | undefined, links: Bl
       statusClass = "task-status num";
       statusContent = task.run_seconds > 0 ? `Done · ${duration(task.run_seconds)}` : "Done";
       break;
-    case "running": {
+    case "running":
       statusIcon = Icon.spinner(16);
       statusIconClass = "st-run";
       statusClass = "task-status live";
-      const act = member?.activity;
-      const cur = act?.current;
-      const since = cur?.started_at ?? act?.started_at;
-      if (cur) {
-        statusContent = (
-          <>
-            <span>Running {cur.tool}</span>
-            {(cur.detail || cur.title) && <ToolText run={cur} />}
-            {since !== undefined && <Elapsed key={since} since={since} />}
-          </>
-        );
-      } else if (act) {
-        statusContent = (
-          <>
-            <span>Thinking…</span>
-            {since !== undefined && <Elapsed key={since} since={since} />}
-          </>
-        );
-      } else {
-        statusContent = "Running";
-      }
+      statusContent = runningStatus(member);
       break;
-    }
     case "queued":
     case "todo":
       statusIcon = Icon.dashCircle(16);

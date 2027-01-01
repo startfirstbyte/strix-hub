@@ -6,9 +6,23 @@ const MAX_ZOOM = 4;
 /** Zoom per pixel of Ctrl/Cmd + wheel travel. A pinch arrives as many small steps, a mouse notch as about 100. */
 const WHEEL_RATE = 0.002;
 
+type Size = { width: number; height: number };
+
+/** The scale that shows the whole image, never above 100%. 100% until both sizes are known. */
+function fitScale(size: Size | undefined, box: Size | null): number {
+  if (!size || !box || size.width <= 0 || size.height <= 0) return 1;
+  return Math.min(1, box.width / size.width, box.height / size.height);
+}
+
+// One pixel of slack: a fitted image can exceed the stage by a rounding error.
+function overflows(size: Size | undefined, box: Size | null, scale: number): boolean {
+  if (!size || !box) return false;
+  return size.width * scale > box.width + 1 || size.height * scale > box.height + 1;
+}
+
 export default function ImageStage({ src, name, path, dimensions, actions, plain = false }: {
   src: string; name: string; path: string; actions?: ReactNode; plain?: boolean;
-  dimensions?: { width: number; height: number };
+  dimensions?: Size;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -17,7 +31,7 @@ export default function ImageStage({ src, name, path, dimensions, actions, plain
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [panning, setPanning] = useState(false);
   const [size, setSize] = useState(dimensions);
-  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [box, setBox] = useState<Size | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState<number | null>(null);
   useEffect(() => {
@@ -30,11 +44,9 @@ export default function ImageStage({ src, name, path, dimensions, actions, plain
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const fit = size && box && size.width > 0 && size.height > 0
-    ? Math.min(1, box.width / size.width, box.height / size.height) : 1;
+  const fit = fitScale(size, box);
   const scale = zoom ?? fit;
-  // One pixel of slack: a fitted image can exceed the stage by a rounding error.
-  const pannable = !!size && !!box && (size.width * scale > box.width + 1 || size.height * scale > box.height + 1);
+  const pannable = overflows(size, box, scale);
 
   /** Zooms around `point`, or around the middle of the stage. */
   function zoomTo(next: number, point?: { x: number; y: number }) {
