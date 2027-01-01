@@ -8,6 +8,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Hub, TurnStart, deliver, insert_event, insert_message};
+use crate::agents::{discard_continue_notices, reopen_read_requests};
 use crate::tasks::{LEGACY_PLAN_REPORT_PREFIX, PLAN_REPORT_PREFIX};
 
 /// A limit that resets later than this exhausts a member. A shorter one is waited out.
@@ -68,21 +69,25 @@ impl Hub {
         let mut woken = Vec::new();
         {
             let conn = self.conn();
-            let rooms: Vec<i64> = conn
+            let rooms: Vec<(i64, i64)> = conn
                 .prepare_cached(
-                    "SELECT r.id FROM rooms r JOIN members m ON m.id = r.master_member_id
+                    "SELECT r.id, m.id FROM rooms r JOIN members m ON m.id = r.master_member_id
                      WHERE r.status = 'open'
                        AND (COALESCE(m.quota_until, 0) > unixepoch() + ?1
                             OR COALESCE(m.exhausted_until, 0) > unixepoch())",
                 )?
-                .query_map([SHORT_LIMIT_SECS], |r| r.get(0))?
+                .query_map([SHORT_LIMIT_SECS], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            for room in rooms {
+            for (room, master) in rooms {
                 let tx = conn.unchecked_transaction()?;
+                if self.is_mode_restarting(master) {
+                    reopen_read_requests(&tx, master)?;
+                }
                 let handoff = move_master(&tx, room, &stopped)?;
                 tx.commit()?;
                 if let Handoff::Moved { old, woken: moved } = handoff {
                     self.forget_write_requests(old);
+                    self.forget_mode_restart(old);
                     woken.extend(moved);
                 }
             }
@@ -288,6 +293,8 @@ fn move_master(conn: &Connection, room_id: i64, stopped: &HashSet<i64>) -> Resul
         forward(conn, old, new, item)?;
         notes.push_str(&item.note());
     }
+    // The user requests of a stopped turn moved too, so nothing is left to continue.
+    discard_continue_notices(conn, old)?;
     crate::permissions::expire_room_permissions(conn, old)?;
     let body = format!("@{old_label} reached its usage limit. @{new_label} is now Master.{notes}");
     let message = insert_message(conn, room_id, None, MessageKind::Event, &body, None, None)?;

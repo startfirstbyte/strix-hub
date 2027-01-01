@@ -321,6 +321,14 @@ fn agy_envelope(text: &str) -> Option<Value> {
     })
 }
 
+/// The session ID in one line of output, which agy reports as its turn starts.
+pub(crate) fn reported_session(line: &[u8]) -> Option<String> {
+    last_event(line, |event| event["event"] == "init")?["conversation_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .map(String::from)
+}
+
 /// Results one turn: error (if any) and new Antigravity session id (if any).
 pub(crate) fn parse_output(
     ok: bool,

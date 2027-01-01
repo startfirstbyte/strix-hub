@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod master;
+mod mode_restart;
 mod write_request;
 
 fn hub() -> Arc<Hub> {

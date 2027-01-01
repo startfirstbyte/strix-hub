@@ -38,6 +38,7 @@ fn reads_first(job: &AgentJob, turn: &TurnStart) -> bool {
     turn.exec_task_id.is_none()
         && turn.woken_by_user
         && !turn.woken_by_grant
+        && !turn.woken_to_continue
         // agy starts the project's own programs outside the deny list of a read turn.
         && !(job.provider == Provider::Antigravity && agy_project_starts_programs(&job.folder))
 }

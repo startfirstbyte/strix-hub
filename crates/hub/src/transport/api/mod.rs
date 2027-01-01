@@ -57,6 +57,10 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             "/rooms/{code}/permission-mode",
             post(rooms::set_permission_mode).delete(rooms::clear_full_access),
         )
+        .route(
+            "/rooms/{code}/permission-mode/apply",
+            post(rooms::apply_permission_mode),
+        )
         .route("/rooms/{code}/env", get(rooms::env))
         .route("/rooms/{code}/env/refresh", post(rooms::refresh_env))
         .route("/rooms/{code}/prs", post(rooms::link_pr))

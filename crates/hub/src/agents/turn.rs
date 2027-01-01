@@ -1,6 +1,7 @@
 use super::agy_config::release_turn_rules;
 use super::diagnostics::TurnReport;
-use super::providers::{build_command, final_reply, parse_output, session_size};
+use super::providers::codex::MountPoints;
+use super::providers::{build_command, final_reply, parse_output, reported_session, session_size};
 use super::turn_usage::{TurnEnd, TurnUsageRow};
 use super::{AgentEngine, AgentJob, prompt, turn_mcp_path};
 use super::{proctree, providers, runner};
@@ -37,6 +38,39 @@ impl Hub {
     }
 }
 
+impl Hub {
+    /// The CLI session the member's next turn resumes.
+    pub(super) fn saved_session(&self, member_id: i64) -> Result<Option<String>> {
+        Ok(self.conn().query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [member_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Measure the session of a turn that was stopped or timed out, so that stops do not delay the
+    /// switch to a new session. Nothing is saved once the member has another session.
+    pub(super) fn note_stopped_session_size(&self, job: &AgentJob, session: Option<&str>) {
+        let Some(session) = session else {
+            return;
+        };
+        let job = AgentJob {
+            session: Some(session.to_owned()),
+            ..job.clone()
+        };
+        if let Some(size) = session_size(self, &job, &[])
+            && let Err(error) = self.note_session_size_if_current(job.member_id, session, size)
+        {
+            tracing::warn!(target: super::LOG_TARGET,
+                room = job.room_id,
+                member = job.member_id,
+                %error,
+                "Could not save the session size of a stopped turn",
+            );
+        }
+    }
+}
+
 // Rules may contain credentials or entire commands. Log only their database IDs.
 pub(super) fn rules_summary(job: &AgentJob) -> Vec<i64> {
     job.turn_rules.iter().map(|rule| rule.id).collect()
@@ -52,7 +86,11 @@ pub(crate) async fn run_agent_turn(
     let started = Instant::now();
     let mut report = TurnReport::default();
     tracing::info!(target: super::LOG_TARGET, provider = job.provider.app(), "Agent turn started");
+    let mount_points = MountPoints::missing_before(job);
     let result = run_agent_turn_inner(hub, eng, job, cancel, &mut report).await;
+    if result.is_err() {
+        mount_points.remove_leftovers(job);
+    }
     tracing::info!(target: super::LOG_TARGET,
         provider = job.provider.app(),
         outcome = report.outcome(result.is_ok()),
@@ -189,34 +227,40 @@ async fn run_spawned(
         member_id: job.member_id,
     };
     hub.set_agent_status(job.member_id, MemberStatus::Working, child.id())?;
-    let on_line = |line: &[u8]| hub.note_agent_output(job.member_id, line);
-    let input = prompt(job).into_bytes();
-    let done = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            report.cancelled();
-            usage.finish(TurnEnd::Stopped, &[]);
-            bail!("Cancelled");
-        },
-        r = proctree::wait_provider_lines(child, tree, input, clock.expire_after(eng.timeout), on_line, process) => r?,
+    let mut session = job.session.clone();
+    let on_line = |line: &[u8]| {
+        hub.note_agent_output(job.member_id, line);
+        // Save a first session now: a stopped turn never reaches the end that reports it again.
+        if session.is_none() {
+            session = reported_session(job.provider, line);
+            if let Some(id) = &session
+                && let Err(error) = hub.save_turn_session(job.member_id, id, &cancel)
+            {
+                tracing::warn!(target: super::LOG_TARGET, member = job.member_id, %error, "Could not save the session of a running turn");
+            }
+        }
     };
+    let input = prompt(job).into_bytes();
+    let stop = async {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            () = clock.expire_after(eng.timeout) => {}
+        }
+    };
+    let done = proctree::wait_provider_lines(child, tree, input, stop, on_line, process).await?;
     drop(clock);
+    if cancel.is_cancelled() {
+        report.cancelled();
+        usage.finish(TurnEnd::Stopped, &[]);
+        hub.note_stopped_session_size(job, session.as_deref());
+        bail!("Cancelled");
+    }
     let (out, memory) = match completed_output(done, eng, report) {
         Ok(finished) => finished,
         Err(e) => {
             usage.finish(TurnEnd::TimedOut, &[]);
-            if let Some(session) = job.session.as_deref()
-                && let Some(size) = session_size(hub, job, &[])
-                && hub
-                    .note_session_size_if_current(job.member_id, session, size)
-                    .is_err()
-            {
-                tracing::warn!(target: super::LOG_TARGET,
-                    room = job.room_id,
-                    member = job.member_id,
-                    "Could not save the timed-out session size",
-                );
-            }
+            hub.note_stopped_session_size(job, session.as_deref());
             return Err(e);
         }
     };
@@ -229,7 +273,7 @@ async fn run_spawned(
         TurnEnd::Ok
     };
     usage.finish(end, &out.stdout);
-    save_session_details(hub, job, session, &out.stdout)?;
+    save_session_details(hub, job, session, &out.stdout, &cancel)?;
     provider_reply(job, &out, error, memory)
 }
 
@@ -273,6 +317,7 @@ fn save_session_details(
     job: &AgentJob,
     session: Option<String>,
     stdout: &[u8],
+    cancel: &CancellationToken,
 ) -> Result<()> {
     // Match the session that started this turn before storing a replacement ID.
     if let Some(window) = job.provider.context_window(stdout)
@@ -284,11 +329,12 @@ fn save_session_details(
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not save the context window: {e}", job.label);
     }
-    if let Some(s) = session {
-        hub.set_agent_session(job.member_id, &s)?;
+    if let Some(s) = &session {
+        hub.save_turn_session(job.member_id, s, cancel)?;
     }
-    if let Some(size) = session_size(hub, job, stdout)
-        && let Err(e) = hub.note_session_size(job.member_id, size)
+    if let Some(session) = session.as_ref().or(job.session.as_ref())
+        && let Some(size) = session_size(hub, job, stdout)
+        && let Err(e) = hub.note_session_size_if_current(job.member_id, session, size)
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not save the session size: {e}", job.label);
     }
@@ -340,7 +386,14 @@ mod tests {
         let job = hub.agent_job(id).unwrap().unwrap();
         assert!(job.session.is_none());
         let output = br#"{"type":"result","modelUsage":{"claude-opus":{"contextWindow":1000000}}}"#;
-        save_session_details(&hub, &job, Some("new-session".into()), output).unwrap();
+        save_session_details(
+            &hub,
+            &job,
+            Some("new-session".into()),
+            output,
+            &CancellationToken::new(),
+        )
+        .unwrap();
 
         assert_eq!(
             hub.member(&job.key).unwrap().session_context_window,
@@ -412,6 +465,128 @@ mod tests {
                 initial + growth.max(AGY_TURN_TOKENS)
             };
             assert_eq!(stored, expected);
+        }
+    }
+
+    #[cfg(unix)]
+    fn first_turn(provider: Provider) -> (Hub, AgentJob, AgentEngine, tempfile::TempDir) {
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let room = hub
+            .create_room("", "Work", folder.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_test_agent(&room.code, provider, &["Code"])
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        assert!(job.session.is_none());
+        let eng = AgentEngine {
+            claude: None,
+            antigravity: None,
+            codex: None,
+            claude_mcp: folder.path().join("mcp.json"),
+            timeout: std::time::Duration::from_secs(60),
+        };
+        (hub, job, eng, folder)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_first_turn_keeps_its_session() {
+        for (provider, first_line) in [
+            (
+                Provider::Antigravity,
+                r#"{"event":"init","conversation_id":"first"}"#,
+            ),
+            (
+                Provider::Codex,
+                r#"{"type":"thread.started","thread_id":"first"}"#,
+            ),
+        ] {
+            let (hub, job, eng, folder) = first_turn(provider);
+            let mut cmd = crate::agents::command(std::path::Path::new("/bin/sh"));
+            cmd.current_dir(folder.path())
+                .args(["-c", "echo \"$1\"; echo $$ > pid; exec sleep 30", "sh"])
+                .arg(first_line);
+            let cancel = CancellationToken::new();
+            let mut started = false;
+            let mut report = TurnReport::default();
+            let turn = run_spawned(
+                &hub,
+                &eng,
+                &job,
+                cmd,
+                cancel.clone(),
+                &mut started,
+                &mut report,
+            );
+            let stop_after_init = async {
+                while hub.saved_session(job.member_id).unwrap().is_none() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                while !folder.path().join("pid").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                cancel.cancel();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                tokio::join!(turn, stop_after_init)
+            })
+            .await
+            .unwrap();
+
+            assert!(result.unwrap_err().to_string().contains("Cancelled"));
+            assert_eq!(
+                hub.saved_session(job.member_id).unwrap().as_deref(),
+                Some("first")
+            );
+            // The stopped work counts towards the switch to a new session.
+            if provider == Provider::Antigravity {
+                let tokens: i64 = hub
+                    .conn()
+                    .query_row(
+                        "SELECT session_tokens FROM members WHERE id = ?1",
+                        [job.member_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(tokens >= crate::agents::AGY_TURN_TOKENS);
+            }
+            // The turn reports its end only after its process has exited and was reaped.
+            let pid: i32 = std::fs::read_to_string(folder.path().join("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            // SAFETY: Signal 0 only checks whether the process exists.
+            assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "{provider:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_session_id_does_not_undo_a_restart() {
+        for provider in [Provider::Antigravity, Provider::Codex] {
+            let (hub, job, _eng, _folder) = first_turn(provider);
+            let cancel = CancellationToken::new();
+            crate::lock_or_recover(&hub.agent_runs, "agent_runs")
+                .insert(job.member_id, cancel.clone());
+
+            hub.restart_agent(job.member_id).unwrap();
+            hub.save_turn_session(job.member_id, "stopped", &cancel)
+                .unwrap();
+            save_session_details(&hub, &job, Some("stopped".into()), b"", &cancel).unwrap();
+            hub.note_stopped_session_size(&job, Some("stopped"));
+
+            let (session, tokens): (Option<String>, i64) = hub
+                .conn()
+                .query_row(
+                    "SELECT cli_session_id, session_tokens FROM members WHERE id = ?1",
+                    [job.member_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((session, tokens), (None, 0), "{provider:?}");
         }
     }
 }

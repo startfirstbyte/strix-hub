@@ -563,7 +563,22 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
     assert_eq!(detail["room"]["permission_mode"], "full_access");
     assert_eq!(detail["base_permission_mode"], "auto");
     assert_eq!(detail["full_access_session"], true);
+    // No write turn runs, so there is nothing to restart.
+    let apply = format!("{endpoint}/apply");
+    let applied = api(&base, "POST", &apply, json!(null)).await;
+    assert_eq!(applied, json!({"restarted": false}));
+    assert_eq!(detail["outdated_mode_member_id"], json!(null));
     let cleared = api(&base, "DELETE", &endpoint, json!(null)).await;
+    assert_eq!(
+        api(
+            &base,
+            "POST",
+            &endpoint,
+            json!({"permission_mode": "auto", "continue_turn": true})
+        )
+        .await["permission_mode"],
+        "auto"
+    );
     assert_eq!(cleared["permission_mode"], "auto");
     let detail = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(detail["room"]["permission_mode"], "auto");

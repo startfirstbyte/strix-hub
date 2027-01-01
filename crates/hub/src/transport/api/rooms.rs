@@ -90,6 +90,17 @@ pub(super) struct SetPermissionMode {
     permission_mode: RoomPermissionMode,
     #[serde(default)]
     confirm_full_access: bool,
+    /// With Auto: continue a running Full access turn in Auto instead of stopping it for good.
+    #[serde(default)]
+    continue_turn: bool,
+}
+
+/// Whether the call comes from the desktop app that runs this Hub.
+fn is_from_desktop(hub: &Hub, headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-strix-owner")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|key| hub.is_owner_key(key))
 }
 
 pub(super) async fn set_permission_mode(
@@ -100,18 +111,20 @@ pub(super) async fn set_permission_mode(
 ) -> ApiResult {
     match request.permission_mode {
         RoomPermissionMode::Auto => {
-            h.run_blocking(move |h| h.set_room_permission_mode(&code, request.permission_mode))
-                .await?;
+            h.run_blocking(move |h| {
+                if request.continue_turn {
+                    h.continue_in_auto(&code)
+                } else {
+                    h.set_room_permission_mode(&code, request.permission_mode)
+                }
+            })
+            .await?;
         }
         RoomPermissionMode::FullAccess => {
             if !request.confirm_full_access {
                 return Err(ApiError::bad_request("Confirm Full access for this room"));
             }
-            if !headers
-                .get("x-strix-owner")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|key| h.is_owner_key(key))
-            {
+            if !is_from_desktop(&h, &headers) {
                 return Err(ApiError::bad_request(
                     "Full access can only be enabled from the Strix desktop app running this Hub",
                 ));
@@ -120,6 +133,19 @@ pub(super) async fn set_permission_mode(
         }
     }
     Ok(Json(json!({"permission_mode": request.permission_mode})))
+}
+
+/// Restart the write turn that still runs in an earlier permission mode, if there is one.
+pub(super) async fn apply_permission_mode(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult {
+    let from_desktop = is_from_desktop(&h, &headers);
+    let restarted = h
+        .run_blocking(move |h| h.apply_permission_mode(&code, from_desktop))
+        .await?;
+    Ok(Json(json!({"restarted": restarted})))
 }
 
 pub(super) async fn clear_full_access(

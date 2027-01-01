@@ -27,6 +27,17 @@ pub(crate) struct FullAccessState {
     pub(crate) eligible_member_ids: Vec<i64>,
 }
 
+impl FullAccessState {
+    /// The mode the room's next write turn takes. An active grant counts as Full access.
+    pub(crate) fn mode_of(&self, room: &RoomInfo) -> Option<RoomPermissionMode> {
+        if self.active {
+            Some(RoomPermissionMode::FullAccess)
+        } else {
+            room.permission_mode
+        }
+    }
+}
+
 impl Hub {
     /// Set once by the process that owns the Hub (the desktop app).
     pub fn set_owner_key(&self, key: &str) {

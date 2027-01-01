@@ -324,6 +324,8 @@ pub(crate) struct TurnStart {
     pub(crate) woken_by_user: bool,
     /// A Hub grant notice woke the member to retry the step the permission unblocked.
     pub(crate) woken_by_grant: bool,
+    /// The turn continues a write turn that Apply now stopped.
+    pub(crate) woken_to_continue: bool,
     pub(crate) is_plan_report_only: bool,
     /// Open task seen at turn start; only `exec_task_id` drives state and write access.
     pub(crate) task_id: Option<i64>,
@@ -335,6 +337,11 @@ pub(crate) struct TurnStart {
     pub(crate) skill_revisions: Vec<LoadedSkill>,
     /// The agent called `hub_request_write`. Only the copy in `Hub::active_turns` changes.
     pub(crate) write_requested: bool,
+    /// The turn has ended and its result is being recorded. Only the copy in `Hub::active_turns`
+    /// changes, under the connection lock.
+    pub(crate) settling: bool,
+    /// Apply now stopped the turn, so it continues after it settles. Changes like `settling`.
+    pub(crate) mode_restart: bool,
 }
 
 impl Hub {
@@ -415,12 +422,14 @@ impl Hub {
             })?
             .collect::<Result<_, _>>()?;
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
-        // Only the Hub writes events without a sender, so an agent cannot forge a grant wake.
-        let woken_by_grant = wake_rows.iter().any(|w| {
-            w.sender_id.is_none()
-                && w.kind == MessageKind::Event
-                && crate::permissions::is_grant_notice(&w.body)
-        });
+        // Only the Hub writes events without a sender, so an agent cannot forge these wakes.
+        let woken_by_hub = |is_notice: fn(&str) -> bool| {
+            wake_rows.iter().any(|w| {
+                w.sender_id.is_none() && w.kind == MessageKind::Event && is_notice(&w.body)
+            })
+        };
+        let woken_by_grant = woken_by_hub(crate::permissions::is_grant_notice);
+        let woken_to_continue = woken_by_hub(crate::agents::is_continue_notice);
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
             summarize_wakes(conn, member_id, &wake_rows)?;
         let task_id = if is_plan_report_only {
@@ -464,6 +473,7 @@ impl Hub {
             plan_mark,
             woken_by_user,
             woken_by_grant,
+            woken_to_continue,
             is_plan_report_only,
             task_id,
             exec_task_id,
@@ -471,6 +481,8 @@ impl Hub {
             ask_asker_member_id,
             skill_revisions: Vec::new(),
             write_requested: false,
+            settling: false,
+            mode_restart: false,
         })
     }
 

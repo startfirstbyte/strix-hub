@@ -175,20 +175,40 @@ pub(in crate::agents) async fn run(
     };
     hub.set_agent_status(job.member_id, MemberStatus::Working, child.id())?;
     let mut rpc = Rpc::new(&mut child, &process.output)?;
-    let turn = adapter.run(hub, job, &mut rpc);
+    let turn = adapter.run(hub, job, &mut rpc, &cancel);
     let result = supervise_turn(
         hub,
         job.member_id,
         &mut child,
         turn,
-        cancel,
+        cancel.clone(),
         engine.timeout,
         report,
     )
     .await;
-    match (result, tree.memory_limit_note()) {
+    if result.is_err() {
+        record_stopped_size(hub, job);
+    }
+    let memory = tree.memory_limit_note();
+    proctree::stop(child, tree).await;
+    match (result, memory) {
         (Err(error), Some(memory)) => Err(error.context(memory)),
         (result, _) => result,
+    }
+}
+
+/// Count the work of a turn that did not complete in the size of its session.
+fn record_stopped_size(hub: &Hub, job: &AgentJob) {
+    let session = match hub.saved_session(job.member_id) {
+        Ok(session) => session,
+        Err(error) => {
+            tracing::warn!(member = job.member_id, %error, "Could not read the session of a stopped turn");
+            return;
+        }
+    };
+    // Another session means that a Restart replaced the one this turn used.
+    if job.session.is_none() || job.session == session {
+        hub.note_stopped_session_size(job, session.as_deref());
     }
 }
 

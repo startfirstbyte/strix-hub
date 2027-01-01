@@ -6,22 +6,22 @@ use crate::agents::TurnAccess;
 const PRIVATE_REQUEST: &str = "please fix the private upload bug";
 const RATE_LIMIT: &str = "You've hit your limit. Resets in 2h";
 
-struct Room {
-    hub: Arc<Hub>,
-    room: RoomInfo,
-    dir: tempfile::TempDir,
+pub(super) struct Room {
+    pub(super) hub: Arc<Hub>,
+    pub(super) room: RoomInfo,
+    pub(super) dir: tempfile::TempDir,
 }
 
 /// One admitted turn, with what finishing it needs.
-struct Turn {
-    job: AgentJob,
-    start: TurnStart,
-    cancel: CancellationToken,
-    started: Instant,
+pub(super) struct Turn {
+    pub(super) job: AgentJob,
+    pub(super) start: TurnStart,
+    pub(super) cancel: CancellationToken,
+    pub(super) started: Instant,
 }
 
 impl Room {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub();
         let room = legacy_room(&hub, dir.path());
@@ -29,7 +29,7 @@ impl Room {
     }
 
     /// A room on a database file, so that `restart` can open it again.
-    fn stored() -> Self {
+    pub(super) fn stored() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let hub = stored_hub(dir.path());
         let room = legacy_room(&hub, dir.path());
@@ -37,25 +37,25 @@ impl Room {
     }
 
     /// Stop the Hub and start it again, as at app start.
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.hub = stored_hub(self.dir.path());
         self.hub.reset_interrupted_turns().unwrap();
     }
 
     /// A room with one Claude member on `labels`.
-    fn with_member(labels: &[&str]) -> (Self, i64) {
+    pub(super) fn with_member(labels: &[&str]) -> (Self, i64) {
         let room = Self::new();
         let member = room.join(Provider::Claude, labels);
         (room, member)
     }
 
-    fn join(&self, provider: Provider, labels: &[&str]) -> i64 {
+    pub(super) fn join(&self, provider: Provider, labels: &[&str]) -> i64 {
         self.hub
             .launch_test_agent(&self.room.code, provider, labels)
             .unwrap()
     }
 
-    fn key(&self, member: i64) -> String {
+    pub(super) fn key(&self, member: i64) -> String {
         self.hub
             .conn()
             .query_row(
@@ -66,16 +66,16 @@ impl Room {
             .unwrap()
     }
 
-    fn ask(&self, body: &str) -> i64 {
+    pub(super) fn ask(&self, body: &str) -> i64 {
         self.hub.post_user(&self.room.code, body).unwrap()
     }
 
     /// A turn writes in this room.
-    fn writer(&self) -> RunningTurns {
+    pub(super) fn writer(&self) -> RunningTurns {
         RunningTurns::from([(-1, (self.room.id, true))])
     }
 
-    fn try_admit(&self, member: i64, mut running: RunningTurns) -> Option<Turn> {
+    pub(super) fn try_admit(&self, member: i64, mut running: RunningTurns) -> Option<Turn> {
         let cancel = CancellationToken::new();
         let started = Instant::now();
         let (job, start) = admit_agent_turn(&self.hub, &mut running, member, &cancel).unwrap()?;
@@ -87,12 +87,12 @@ impl Room {
         })
     }
 
-    fn admit(&self, member: i64) -> Turn {
+    pub(super) fn admit(&self, member: i64) -> Turn {
         self.try_admit(member, RunningTurns::new())
             .expect("turn admitted")
     }
 
-    fn finish(&self, turn: &Turn, outcome: Result<Option<String>>) {
+    pub(super) fn finish(&self, turn: &Turn, outcome: Result<Option<String>>) {
         finish_scheduled_turn(
             &self.hub,
             &turn.job,
@@ -104,17 +104,17 @@ impl Room {
         );
     }
 
-    fn succeed(&self, turn: &Turn) {
+    pub(super) fn succeed(&self, turn: &Turn) {
         self.finish(turn, Ok(Some("I will fix it.".to_owned())));
     }
 
-    fn request_write(&self, turn: &Turn) {
+    pub(super) fn request_write(&self, turn: &Turn) {
         self.hub
             .request_write(&turn.job.key, "the fix changes a file")
             .unwrap();
     }
 
-    fn pending(&self, member: i64, message: i64) -> bool {
+    pub(super) fn pending(&self, member: i64, message: i64) -> bool {
         self.hub
             .conn()
             .query_row(
@@ -126,7 +126,7 @@ impl Room {
             .unwrap()
     }
 
-    fn write_requests(&self) -> Vec<(i64, i64)> {
+    pub(super) fn write_requests(&self) -> Vec<(i64, i64)> {
         let mut requests: Vec<_> =
             crate::lock_or_recover(&self.hub.write_requests, "write_requests")
                 .iter()
@@ -136,12 +136,12 @@ impl Room {
         requests
     }
 
-    fn events(&self, part: &str) -> usize {
+    pub(super) fn events(&self, part: &str) -> usize {
         events(&self.hub, &self.room.code, part)
     }
 
     /// Give the member an event of the Hub, as a permission grant or a notice does.
-    fn hub_event(&self, member: i64, body: &str) {
+    pub(super) fn hub_event(&self, member: i64, body: &str) {
         let conn = self.hub.conn();
         conn.execute(
             "INSERT INTO messages(room_id, kind, body) VALUES (?1, 'event', ?2)",
@@ -157,7 +157,7 @@ impl Room {
 
     /// Run the member's assignment turn, which ends by asking the user. The member must be the
     /// Master. With no `waiting_on`, the wait is cleared and the task just stays open.
-    fn running_task(&self, member: i64, waiting_on: Option<&str>) -> i64 {
+    pub(super) fn running_task(&self, member: i64, waiting_on: Option<&str>) -> i64 {
         let task = crate::tasks::TaskSpec {
             ref_id: None,
             label: "Planning".into(),
@@ -192,7 +192,7 @@ fn assert_reads_first(turn: &Turn) {
     assert!(!turn.job.can_write && turn.job.can_request_write);
 }
 
-fn assert_writes(turn: &Turn) {
+pub(super) fn assert_writes(turn: &Turn) {
     assert_eq!(turn.job.turn_access, Some(TurnAccess::Write));
     assert_eq!(turn.start.access, Some(TurnAccess::Write));
     assert!(turn.job.can_write && !turn.job.can_request_write);

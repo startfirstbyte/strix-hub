@@ -1,3 +1,4 @@
+use super::mode_restart::discard_continue_notices;
 use super::{
     AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
     initial_cli_session,
@@ -8,6 +9,7 @@ use crate::tasks::{quota, retry};
 use anyhow::{Result, bail};
 use rusqlite::params;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
     rollover_limit_from(
@@ -27,6 +29,7 @@ pub(super) fn rollover_limit_from(env: Option<&str>, window: Option<i64>) -> i64
 
 impl Hub {
     /// The size of the session is measured after one turn.
+    #[cfg(test)]
     pub(crate) fn note_session_size(&self, member_id: i64, size: SessionSize) -> Result<()> {
         let sql = match size {
             SessionSize::Exact(_) => "UPDATE members SET session_tokens = ?2 WHERE id = ?1",
@@ -97,8 +100,24 @@ impl Hub {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn set_agent_session(&self, member_id: i64, session: &str) -> Result<()> {
+        self.save_turn_session(member_id, session, &CancellationToken::new())
+    }
+
+    /// Save the CLI session that a running turn reported, unless the turn was cancelled. Restart
+    /// cancels the turn under the same connection lock before it replaces the session, so a late
+    /// report cannot bring the old session back.
+    pub(super) fn save_turn_session(
+        &self,
+        member_id: i64,
+        session: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         let conn = self.conn();
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         conn.execute(
             "UPDATE members SET cli_session_id = ?2 WHERE id = ?1",
             params![member_id, session],
@@ -130,6 +149,8 @@ impl Hub {
         let woken = {
             let conn = self.conn();
             self.stop_agent(member_id);
+            // A new session does not continue the turn that Apply now stopped.
+            self.forget_mode_restart(member_id);
             let tx = conn.unchecked_transaction()?;
             let mut woken = restart_in(&tx, member_id)?;
             tx.commit()?;
@@ -239,6 +260,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     if n > 0 {
         start_fresh_session(conn, member_id, session.as_deref())?;
         discard_session_handoff(conn, member_id)?;
+        discard_continue_notices(conn, member_id)?;
         retry::restart_failed(conn, m.room_id, member_id)?;
     }
     insert_event(
