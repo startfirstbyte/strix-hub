@@ -24,7 +24,8 @@ export function resolveRoomProviders(
   const saved = new Map(defaults.providers.map((p) => [p.provider, p]));
   const ready = PROVIDERS.map(({ id }) => id).filter((id) => connected(clis[id]));
   const team = ready.filter((id) => saved.get(id)?.enabled);
-  const members = choice ? ready.filter((id) => choice.providers.includes(id)) : team.length > 0 ? team : ready;
+  const unchosen = team.length > 0 ? team : ready;
+  const members = choice ? ready.filter((id) => choice.providers.includes(id)) : unchosen;
   if (members.length === 0) return [];
 
   const chosen = members.find((id) => id === choice?.master);

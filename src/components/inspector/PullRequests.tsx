@@ -32,12 +32,16 @@ function OpenPrStatus({ pr }: { pr: Pr }) {
   );
 }
 
+function rowModifier(pr: Pr) {
+  if (hasProblem(pr)) return " is-err";
+  if (pr.state === "merged") return " is-merged";
+  if (pr.state === "closed") return " is-closed";
+  return "";
+}
+
 function PrRow({ pr }: { pr: Pr }) {
-  const modifier = hasProblem(pr) ? " is-err"
-    : pr.state === "merged" ? " is-merged"
-    : pr.state === "closed" ? " is-closed" : "";
   return (
-    <li className={`pr-row${modifier}`}>
+    <li className={`pr-row${rowModifier(pr)}`}>
       <PrStateIcon pr={pr} />
       <button type="button" className="pr-open" onClick={() => pr.url && void openUrl(pr.url)}>
         <span className="pr-title">{pr.title || `PR #${pr.number}`}</span>

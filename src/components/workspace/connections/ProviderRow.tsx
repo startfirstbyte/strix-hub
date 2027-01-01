@@ -34,6 +34,11 @@ function resolveStatusTone(rowRunning: boolean, hasPath: boolean, auth: AuthStat
   return "idle";
 }
 
+function statusLabel(cli: CliInfo, auth: AuthState, rowRunning: boolean, reconnecting: boolean): string {
+  if (rowRunning) return reconnecting ? "Reconnecting…" : "Signing in…";
+  return cli.path ? authLabel(cli, auth) : "CLI not found";
+}
+
 export default function ProviderRow({
   cli,
   rowRunning,
@@ -56,13 +61,7 @@ export default function ProviderRow({
   const ui = PROVIDER_UI[cli.provider];
   const auth = optimisticSignedIn ? "signed-in" : authState(cli);
   const actionLabel = auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
-  const label = rowRunning
-    ? actionLabel === "Reconnect"
-      ? "Reconnecting…"
-      : "Signing in…"
-    : cli.path
-      ? authLabel(cli, auth)
-      : "CLI not found";
+  const label = statusLabel(cli, auth, rowRunning, actionLabel === "Reconnect");
   const tone = resolveStatusTone(rowRunning, Boolean(cli.path), auth);
   const unknown = !rowRunning && cli.path && auth === null;
   const tooltip = [unknown ? "Strix couldn't read the sign-in status from this CLI." : null, cli.path]

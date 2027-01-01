@@ -184,6 +184,7 @@ export default function CanvasPanel(props: {
   // Artboard running Run button: the one being selected (click Select, or pick it in the list), default head.
   const target = current?.boards.find((x) => x.file === selected) ?? current?.boards[0];
   const scale = vp.s;
+  const panCursor = dragging ? "grabbing" : "grab";
   const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
   return (
@@ -227,7 +228,7 @@ export default function CanvasPanel(props: {
           <BoardList groups={groupBoards(boards, (b) => sizeOf(b).w)} selected={target?.file} onPick={pickBoard} />
         )}
         <div className="canvas-area" ref={areaRef}
-          style={{ cursor: tool === "pan" ? (dragging ? "grabbing" : "grab") : undefined }}
+          style={{ cursor: tool === "pan" ? panCursor : undefined }}
           onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; setDragging(true); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
           onPointerMove={(e) => { const d = dragRef.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
           onPointerUp={endDrag}

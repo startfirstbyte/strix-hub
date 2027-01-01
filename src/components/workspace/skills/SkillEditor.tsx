@@ -87,6 +87,20 @@ function ConflictNotice({
   );
 }
 
+/** The footer's remark on what stands between this draft and a save, if anything. */
+function draftFooterNote({ conflicted, dirty, newWithErrors }: {
+  conflicted: boolean;
+  dirty: boolean;
+  /** A skill not saved yet whose fields or files have errors. */
+  newWithErrors: boolean;
+}): string | null {
+  if (conflicted) {
+    return "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue.";
+  }
+  if (dirty) return "Unsaved changes";
+  return newWithErrors ? "Fix the highlighted fields to save." : null;
+}
+
 /**
  * Keyed editor leaf for creating, editing, or viewing one skill.
  * Per-keystroke draft state lives here so typing does not re-render the list pane.
@@ -314,17 +328,14 @@ export default function SkillEditor({
     .filter(Boolean)
     .join(" ");
 
-  const footerNote = conflict
-    ? "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue."
-    : dirty
-      ? "Unsaved changes"
-      : isNew &&
-          (fieldErrors.name ||
-            fieldErrors.description ||
-            fieldErrors.instructions ||
-            hasFileErrors)
-        ? "Fix the highlighted fields to save."
-        : null;
+  const hasDraftErrors = Boolean(
+    fieldErrors.name || fieldErrors.description || fieldErrors.instructions || hasFileErrors,
+  );
+  const footerNote = draftFooterNote({
+    conflicted: conflict !== null,
+    dirty,
+    newWithErrors: isNew && hasDraftErrors,
+  });
 
   return (
     <>

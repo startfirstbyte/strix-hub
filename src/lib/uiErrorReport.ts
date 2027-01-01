@@ -75,6 +75,12 @@ function clean(text: string, max: number): string {
   return truncate(redact(truncate(text, MAX_INPUT_CHARS), text.length > MAX_INPUT_CHARS), max);
 }
 
+/** `typeof`, with `null` and arrays told apart from other objects. */
+function valueType(value: unknown): string {
+  if (value === null) return "null";
+  return Array.isArray(value) ? "array" : typeof value;
+}
+
 /**
  * Describe a thrown value or rejection reason. Objects other than errors are never serialized,
  * because they can hold anything.
@@ -89,8 +95,7 @@ export function describeError(reason: unknown, route: string): UiErrorReport {
       };
     }
     if (typeof reason === "string") return { message: clean(reason, MAX_REASON_CHARS), stack: "", route };
-    const type = reason === null ? "null" : Array.isArray(reason) ? "array" : typeof reason;
-    return { message: `Non-Error value of type ${type}`, stack: "", route };
+    return { message: `Non-Error value of type ${valueType(reason)}`, stack: "", route };
   } catch {
     // A getter or proxy on the thrown value can throw.
     return { message: "Unreadable error value", stack: "", route };

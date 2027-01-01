@@ -139,7 +139,8 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
     editButton.current?.focus();
   }
 
-  const testHint = !usable?.enabled ? `${id}-off` : project ? undefined : projectHintId;
+  const noProjectHint = project ? undefined : projectHintId;
+  const testHint = usable?.enabled ? noProjectHint : `${id}-off`;
   const offHint = usable && !usable.enabled ? "Enable the server to test it." : undefined;
   const count = usable ? (listedTools(usable)?.length ?? 0) : 0;
   const removeAction = (

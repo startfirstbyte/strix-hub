@@ -95,6 +95,40 @@ function rowClassName(file: DraftFile, archived: boolean): string {
   }
 }
 
+type SectionHintProps = Pick<
+  SkillFilesSectionProps<FileMeta>,
+  "copy" | "archived" | "nextRevision" | "currentRevision"
+> & {
+  atCountLimit: boolean;
+  limitReasonId: string;
+  hasChanges: boolean;
+};
+
+/** The line above the list: what a change there does, or why no file can be added. */
+function SectionHint({
+  copy,
+  archived,
+  nextRevision,
+  currentRevision,
+  atCountLimit,
+  limitReasonId,
+  hasChanges,
+}: SectionHintProps) {
+  if (archived) return <span className="field-help">{copy.archivedHint(currentRevision ?? 1)}</span>;
+  if (atCountLimit) {
+    return (
+      <span id={limitReasonId} className="doc-limit-hint">
+        {copy.kind.countLimitMessage}
+      </span>
+    );
+  }
+  return (
+    <span className="field-help">
+      {hasChanges && nextRevision !== null ? copy.pendingHint(nextRevision) : copy.limitsHint}
+    </span>
+  );
+}
+
 /** Reference documents or scripts list and file controls inside the skill editor. */
 export default function SkillFilesSection<M extends FileMeta>({
   copy,
@@ -190,17 +224,15 @@ export default function SkillFilesSection<M extends FileMeta>({
 
       {copy.note && <span className="field-help">{copy.note}</span>}
 
-      {archived ? (
-        <span className="field-help">{copy.archivedHint(currentRevision ?? 1)}</span>
-      ) : atCountLimit ? (
-        <span id={limitReasonId} className="doc-limit-hint">
-          {kind.countLimitMessage}
-        </span>
-      ) : (
-        <span className="field-help">
-          {hasChanges && nextRevision !== null ? copy.pendingHint(nextRevision) : copy.limitsHint}
-        </span>
-      )}
+      <SectionHint
+        copy={copy}
+        archived={archived}
+        nextRevision={nextRevision}
+        currentRevision={currentRevision}
+        atCountLimit={atCountLimit}
+        limitReasonId={limitReasonId}
+        hasChanges={hasChanges}
+      />
 
       {errors.length > 0 && (
         <div className="doc-errors" role="alert">
