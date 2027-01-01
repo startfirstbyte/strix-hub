@@ -489,3 +489,90 @@ test("sidebar splitter updates aria-valuemax when workspace min-width changes", 
     await act(() => root.unmount());
   }
 });
+
+test("sidebar restores only a width within its limits, and survives blocked storage", async (t) => {
+  const storage = new Map();
+  const mount = await loadNav(t, storage);
+  const width = async () => {
+    const view = await mount([sidebarRoom("a", 1, "shop")]);
+    const value = view.document.querySelector("nav").style.flexBasis;
+    await view.unmount();
+    return value;
+  };
+  for (const [stored, expected] of [["180", "180px"], ["420", "420px"], ["179", "272px"], ["421", "272px"], ["wide", "272px"]]) {
+    storage.set("strix.sidebarWidth", stored);
+    assert.equal(await width(), expected, stored);
+  }
+
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: {
+    getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); },
+  } });
+  const view = await mount([sidebarRoom("a", 1, "shop")]);
+  try {
+    assert.equal(view.document.querySelector("nav").style.flexBasis, "272px");
+    await act(() => view.document.querySelector(".nav-project").click());
+    assert.equal(view.document.querySelector(".nav-project").getAttribute("aria-expanded"), "false");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("sidebar reports an unreachable Hub and a failed pin, and names folders and waiting rooms", async (t) => {
+  await loadNav(t, new Map());
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const { document } = globalThis;
+  const root = createRoot(document.getElementById("root"));
+  const pins = [];
+  const views = [];
+  let fail = true;
+  const props = {
+    open: true, rooms: [], error: null, view: { kind: "lobby" }, onView: view => views.push(view),
+    onPin: async (...args) => { pins.push(args); if (fail) throw new Error("Hub is busy"); },
+    onRename: async () => {}, onDelete: async () => {}, onUpdateProject: async () => {}, onDeleteProject: async () => {},
+  };
+  const render = extra => act(async () => root.render(createElement(Nav, { ...props, ...extra })));
+  const text = () => document.querySelector("nav").textContent;
+  const current = () => Array.from(document.querySelectorAll('.nav-actions [aria-current="page"]'), b => b.title);
+  try {
+    await render();
+    assert.match(text(), /No rooms yet\./);
+    assert.deepEqual(current(), ["New room"]);
+    await render({ error: "offline", view: { kind: "connections" } });
+    assert.match(text(), /Hub not reachable: offline/);
+    assert.doesNotMatch(text(), /No rooms yet\./);
+    assert.deepEqual(current(), ["Connections"]);
+    await render({ view: { kind: "skills" } });
+    assert.deepEqual(current(), ["Skills"]);
+    await act(() => document.querySelector('[title="New room"]').click());
+    await act(() => document.querySelector('[title="Connections"]').click());
+    await act(() => document.querySelector('[title="Skills"]').click());
+    assert.deepEqual(views, [{ kind: "lobby" }, { kind: "connections" }, { kind: "skills" }]);
+
+    const folderOnly = { ...sidebarRoom("f", 5, null, 2), folder: "/work/site" };
+    const noProject = sidebarRoom("n", null, null);
+    await render({ rooms: [noProject, folderOnly] });
+    assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), b => b.title), ["/work/site", "No folder"]);
+    assert.equal(document.querySelector(".nav-item").getAttribute("aria-label"), "f, 2 waiting for permission");
+    assert.equal(document.querySelectorAll(".nav-item")[1].getAttribute("aria-label"), "n");
+    assert.equal(document.querySelector(".nav-item .badge").textContent, "2");
+    assert.equal(document.querySelectorAll('[aria-label^="Project actions"], .nav-project-row [aria-haspopup="menu"]').length, 1);
+    await act(() => document.querySelector(".nav-item").click());
+    assert.deepEqual(views.at(-1), { kind: "room", code: "f" });
+
+    await render({ rooms: [sidebarRoom("a", 1, "shop", 0, true)] });
+    const pin = () => document.querySelector(".nav-pin");
+    assert.equal(pin().getAttribute("aria-label"), "Unpin a");
+    await act(async () => pin().click());
+    assert.deepEqual(pins, [["a", false]]);
+    assert.equal(document.querySelector('[role="alert"]').textContent, "Could not pin: Error: Hub is busy");
+    fail = false;
+    await act(async () => pin().click());
+    assert.equal(document.querySelector('[role="alert"]'), null);
+  } finally {
+    await act(() => root.unmount());
+  }
+});

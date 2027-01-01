@@ -241,3 +241,94 @@ test("for a new room the menu names the folder and says when Full access starts"
     await act(async () => root.unmount());
   }
 });
+
+test("the keyboard opens the menu, moves through it and backs out one step at a time", async (t) => {
+  const { window, document } = setupDom(t);
+  let focusedEl = null;
+  // eslint-disable-next-line @typescript-eslint/no-this-alias -- the focus stub records the element it was called on.
+  window.HTMLElement.prototype.focus = function focus() { focusedEl = this; };
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: PermissionModeMenu } = await server.ssrLoadModule("/src/components/workspace/PermissionModeMenu.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const selections = [];
+  const props = {
+    value: "auto", fullAccessWriters: [{ label: "Claude" }], saving: false, working: false, error: null,
+    onSelect: (mode) => selections.push(mode),
+  };
+  const render = (extra) => act(async () => root.render(createElement(PermissionModeMenu, { ...props, ...extra })));
+  const trigger = () => document.querySelector('[aria-haspopup="menu"]');
+  const menu = () => document.querySelector('[role="menu"]');
+  const options = () => Array.from(document.querySelectorAll('[role="menuitemradio"]'));
+  const press = async (target, key) => {
+    const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key });
+    await act(async () => target.dispatchEvent(event));
+    return event;
+  };
+  try {
+    await render({ saving: true });
+    assert.equal(trigger().textContent, "Saving…");
+    assert.equal(trigger().getAttribute("data-mode"), "auto");
+    assert.equal(trigger().getAttribute("aria-disabled"), "true");
+    await act(async () => trigger().click());
+    assert.equal((await press(trigger(), "ArrowDown")).defaultPrevented, false);
+    assert.equal(menu(), null);
+
+    await render();
+    assert.equal((await press(trigger(), "ArrowDown")).defaultPrevented, true);
+    assert.ok(focusedEl === options()[0], "the checked option takes focus");
+
+    for (const [from, key, to] of [[0, "ArrowDown", 1], [1, "ArrowDown", 0], [0, "ArrowUp", 1], [1, "Home", 0], [0, "End", 1]]) {
+      assert.equal((await press(options()[from], key)).defaultPrevented, true);
+      assert.ok(focusedEl === options()[to], `${key} from ${from}`);
+    }
+    focusedEl = null;
+    assert.equal((await press(options()[0], "a")).defaultPrevented, false);
+    assert.equal(focusedEl, null);
+
+    // In the confirmation arrows are left alone, and Escape goes back to the options first.
+    await act(async () => options()[1].click());
+    const cancel = document.querySelector(".permission-mode-cancel");
+    assert.equal((await press(cancel, "ArrowDown")).defaultPrevented, false);
+    assert.match(menu().textContent, /Lasts until you revoke it or Strix restarts\. Revoking stops running Full access turns\./);
+    assert.doesNotMatch(menu().textContent, /Folder:/);
+    assert.equal((await press(cancel, "Escape")).defaultPrevented, true);
+    assert.equal(options().length, 2);
+    await press(menu(), "Escape");
+    assert.equal(menu(), null);
+    assert.ok(focusedEl === trigger());
+
+    // Choosing the current mode only closes the menu.
+    await act(async () => trigger().click());
+    await act(async () => options()[0].click());
+    assert.equal(menu(), null);
+    assert.deepEqual(selections, []);
+
+    // Active Full access: choosing it again closes, and without a revoke action there is no button.
+    await render({ value: "full_access", fullAccessWriters: [] });
+    await act(async () => trigger().click());
+    assert.equal(document.querySelector('[role="status"]').textContent, "On for all writers until revoke or restart.");
+    assert.equal(document.querySelector('[role="menuitem"]'), null);
+    assert.equal(options()[1].getAttribute("aria-disabled"), "false");
+    await act(async () => options()[1].click());
+    assert.equal(menu(), null);
+    assert.equal(document.querySelector(".permission-mode-confirm"), null);
+
+    // Reopening after an outside click starts at the options, not at the confirmation.
+    await render();
+    await act(async () => trigger().click());
+    await act(async () => options()[1].click());
+    await act(async () => document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    await act(async () => trigger().click());
+    assert.equal(options().length, 2);
+    await act(async () => trigger().click());
+    assert.equal(menu(), null);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
