@@ -41,9 +41,14 @@ function CodeSpan({ text }: { text: string }) {
   return <CanvasPath path={text} fallback={<code className="inline-code">{text}</code>} />;
 }
 
+function plainToken(token: Token): string {
+  if ("tokens" in token && token.tokens) return plain(token.tokens);
+  return "text" in token ? String(token.text) : "";
+}
+
 /** The mere letter of an inline sequence of tokens, used for the title of the chip. */
 function plain(tokens: Token[] | undefined): string {
-  return (tokens ?? []).map((t) => ("tokens" in t && t.tokens ? plain(t.tokens) : "text" in t ? String(t.text) : "")).join("");
+  return (tokens ?? []).map(plainToken).join("");
 }
 
 function renderLink(href: string, tokens: Token[] | undefined, text: string, key: number): ReactNode {

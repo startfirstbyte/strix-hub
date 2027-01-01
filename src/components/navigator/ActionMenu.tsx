@@ -26,12 +26,18 @@ export interface ActionMenuHandle {
 
 type Panel = { kind: "menu"; focus: "first" | "last" } | { kind: "dialog"; index: number };
 
+/** The item a navigation key moves to; the arrows wrap around the ends. */
+function nextFocusIndex(key: string, current: number, last: number) {
+  if (key === "Home") return 0;
+  if (key === "End") return last;
+  if (key === "ArrowDown") return current >= last ? 0 : current + 1;
+  return current <= 0 ? last : current - 1;
+}
+
 function moveFocus(key: string, items: NodeListOf<HTMLButtonElement>, from: EventTarget) {
   const current = Array.from(items).indexOf(from as HTMLButtonElement);
   const last = items.length - 1;
-  const next = key === "Home" ? 0 : key === "End" ? last
-    : key === "ArrowDown" ? (current >= last ? 0 : current + 1) : (current <= 0 ? last : current - 1);
-  items[next].focus();
+  items[nextFocusIndex(key, current, last)].focus();
 }
 
 interface ActionMenuProps {

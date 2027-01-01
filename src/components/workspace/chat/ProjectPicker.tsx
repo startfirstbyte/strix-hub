@@ -39,6 +39,14 @@ export function SensitiveFileDialog({
   );
 }
 
+/** The one remark a row shows; the size limit comes first because it blocks the pick. */
+function fileNote(file: ProjectFile, tooLarge: boolean) {
+  if (tooLarge) return "Exceeds 25 MB";
+  if (file.sensitive) return "Sensitive";
+  if (file.ignored) return "Ignored";
+  return "";
+}
+
 export default function ProjectPicker({
   code, onClose, onAdd,
 }: { code: string; onClose: () => void; onAdd: (files: ProjectFile[]) => void }) {
@@ -96,7 +104,7 @@ export default function ProjectPicker({
   function renderEntry(file: ProjectFile) {
     const tooLarge = (file.bytes ?? 0) > MAX_ATTACHMENT_BYTES;
     const selectedRow = !file.dir && selected.has(file.path);
-    const note = tooLarge ? "Exceeds 25 MB" : file.sensitive ? "Sensitive" : file.ignored ? "Ignored" : "";
+    const note = fileNote(file, tooLarge);
     return (
       <button key={file.path} type="button" className="project-picker-row" data-project-row
         data-folder={file.dir ? file.path : undefined}

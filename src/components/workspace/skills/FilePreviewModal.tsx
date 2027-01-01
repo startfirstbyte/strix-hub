@@ -17,6 +17,26 @@ export interface FilePreviewModalProps {
   onClose: () => void;
 }
 
+type PreviewBodyProps = Pick<FilePreviewModalProps, "noun" | "content" | "loading" | "error" | "onRetry">;
+
+/** The file's content, or why it is not on screen yet. */
+function PreviewBody({ noun, content, loading, error, onRetry }: PreviewBodyProps) {
+  if (loading) return <p className="muted small">Loading {noun}…</p>;
+  if (error) {
+    return (
+      <div role="alert">
+        <p className="small err">Could not load {noun}: {error}</p>
+        {onRetry && (
+          <button type="button" className="btn-sm" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  return <pre className="doc-preview-code">{content ?? ""}</pre>;
+}
+
 /** Read-only overlay for inspecting a saved, archived, or draft skill reference document or script. */
 export default function FilePreviewModal({
   noun,
@@ -62,20 +82,7 @@ export default function FilePreviewModal({
         </div>
 
         <div className="doc-preview-body">
-          {loading ? (
-            <p className="muted small">Loading {noun}…</p>
-          ) : error ? (
-            <div role="alert">
-              <p className="small err">Could not load {noun}: {error}</p>
-              {onRetry && (
-                <button type="button" className="btn-sm" onClick={onRetry}>
-                  Retry
-                </button>
-              )}
-            </div>
-          ) : (
-            <pre className="doc-preview-code">{content ?? ""}</pre>
-          )}
+          <PreviewBody noun={noun} content={content} loading={loading} error={error} onRetry={onRetry} />
         </div>
 
         <div className="doc-preview-foot">

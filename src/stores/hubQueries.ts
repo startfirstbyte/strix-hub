@@ -73,7 +73,8 @@ export function useStickyError(queryKey: QueryKey, error: unknown, hasData: bool
   const key = JSON.stringify(queryKey);
   const [last, setLast] = useState<{ key: string; message: string } | null>(null);
   const kept = last?.key === key ? last.message : null;
-  const message = error == null ? (hasData ? null : kept) : String(error);
+  const messageWithoutError = hasData ? null : kept;
+  const message = error == null ? messageWithoutError : String(error);
   if (message !== kept) setLast(message === null ? null : { key, message });
   return message;
 }

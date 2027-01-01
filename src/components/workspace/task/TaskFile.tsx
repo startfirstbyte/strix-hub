@@ -11,6 +11,11 @@ export function stopSummaryKey(e: KeyboardEvent<HTMLButtonElement>) {
   }
 }
 
+function fileIcon(opensCanvas: boolean, mime: string) {
+  if (opensCanvas) return Icon.canvas;
+  return mime.startsWith("image/") ? Icon.image : Icon.file;
+}
+
 export default function TaskFile({ file, summary, onOpenFile }: {
   file: Attachment;
   summary?: boolean;
@@ -18,7 +23,7 @@ export default function TaskFile({ file, summary, onOpenFile }: {
 }) {
   const pressed = usePreviewPressed();
   const openCanvas = useCanvasLink(file.path);
-  const icon = openCanvas ? Icon.canvas : file.mime.startsWith("image/") ? Icon.image : Icon.file;
+  const icon = fileIcon(Boolean(openCanvas), file.mime);
   return (
     <button
       type="button"

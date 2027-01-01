@@ -29,6 +29,19 @@ function modelFamilies(models: string[]): { order: string[]; variants: Map<strin
   return { order, variants };
 }
 
+/** The level to use on another line: the wanted one if that line has it, else high, else its first. */
+function levelForFamily(levels: string[], want: string | null): string {
+  if (want && levels.includes(want)) return want;
+  return levels.includes("high") ? "high" : levels[0];
+}
+
+/** The text that stands for leaving the model to the CLI. */
+function defaultModelLabel(defaultModel: string | null | undefined, compact: boolean, isCodex: boolean): string {
+  if (defaultModel) return `${defaultModel} (default)`;
+  if (compact) return "Default model";
+  return isCodex ? "Default (Codex CLI)" : "Default";
+}
+
 /** Select the model and effort for a provider; common use for Providers and Add agents. */
 export default function ModelEffortControls(props: {
   provider: Provider;
@@ -56,7 +69,7 @@ export default function ModelEffortControls(props: {
   // The model is selecting which line, to what extent (only if the variation is in the list).
   const hit = props.model ? EFFORT_SUFFIX.exec(props.model) : null;
   const inFamily = Boolean(hit && variants.get(hit[1])?.includes(hit[2]));
-  const family = props.model ? (inFamily ? hit![1] : props.model) : "";
+  const family = inFamily ? hit![1] : (props.model ?? "");
   const familyEfforts = family ? (variants.get(family) ?? []) : [];
   const modelEffort = inFamily ? hit![2] : null;
   const hasCustomModel = Boolean(props.model && !order.includes(family));
@@ -66,15 +79,13 @@ export default function ModelEffortControls(props: {
     const levels = variants.get(next) ?? [];
     if (levels.length === 0) return props.onChange(next, props.effort);
     // Keep the level you're choosing if there's a new line, or take high, or no more, head level.
-    const want = modelEffort ?? props.effort;
-    const level = want && levels.includes(want) ? want : levels.includes("high") ? "high" : levels[0];
+    const level = levelForFamily(levels, modelEffort ?? props.effort);
     props.onChange(`${next}-${level}`, null);
   }
 
   const compact = Boolean(props.compact);
-  const defaultModel = props.cli?.default_model;
   const defaultEffort = props.cli?.default_effort;
-  const defaultModelText = defaultModel ? `${defaultModel} (default)` : compact ? "Default model" : isCodex ? "Default (Codex CLI)" : "Default";
+  const defaultModelText = defaultModelLabel(props.cli?.default_model, compact, isCodex);
   const defaultEffortText = defaultEffort ? `Default (${EFFORT_LABEL[defaultEffort] ?? defaultEffort})` : "Default";
   const levels = familyEfforts.length > 0
     // Effort lies in the model name: each level is a real variation of this line.

@@ -256,11 +256,9 @@ export function useDraftFiles<M extends FileMeta>(
     name: fileName(preview.file),
     typeLabel: kind.typeLabel(fileName(preview.file)),
     revisionLabel:
-      preview.file.status === "new" || preview.file.status === "replaced"
+      preview.file.status === "new" || preview.file.status === "replaced" || !base
         ? "Draft"
-        : base
-          ? `Revision ${base.revision}`
-          : "Draft",
+        : `Revision ${base.revision}`,
     skillName: host.skillLabel,
     sizeBytes: fileSizeBytes(preview.file),
     content: preview.content,

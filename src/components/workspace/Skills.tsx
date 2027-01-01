@@ -10,6 +10,13 @@ import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./skills/
 
 type Selection = { kind: "new" } | { kind: "skill"; id: number } | null;
 
+/** The skill the detail pane shows: the picked one while the list has it, else the first visible one. */
+function shownSkillId(selection: Selection, skills: SkillSummary[], visible: SkillSummary[]): number | null {
+  if (selection?.kind === "new") return null;
+  if (selection?.kind === "skill" && skills.some((item) => item.id === selection.id)) return selection.id;
+  return visible[0]?.id ?? null;
+}
+
 /** Skills library screen: browse active or archived skills and edit Markdown instructions. */
 export default function Skills() {
   const client = useQueryClient();
@@ -37,11 +44,7 @@ export default function Skills() {
     : skills;
 
   const creating = selection?.kind === "new";
-  const selectedId = creating
-    ? null
-    : selection?.kind === "skill" && skills.some((item) => item.id === selection.id)
-      ? selection.id
-      : filteredSkills[0]?.id ?? null;
+  const selectedId = shownSkillId(selection, skills, filteredSkills);
   const selectedSkill = skills.find((item) => item.id === selectedId);
 
   const detailOpts = skillOptions(selectedId ?? 0);
@@ -164,6 +167,110 @@ export default function Skills() {
   const listFailed = listError !== null && listQuery.data === undefined;
   const showLibraryEmpty = !creating && !listLoading && !listFailed && !archived && skills.length === 0;
 
+  /** The detail pane: the editor, or the state that stands in until it has a skill to edit. */
+  function renderDetail() {
+    if (creating) {
+      return (
+        <SkillEditor
+          key="new"
+          skill={null}
+          enabled={false}
+          toggling={false}
+          onToggleEnabled={setSkillEnabled}
+          onEditStart={handleEditStart}
+          onSaved={handleSaved}
+          onLoadLatest={handleLoadLatest}
+          onArchived={handleArchived}
+          onRestored={handleRestored}
+          onDiscardNew={() => setSelection(null)}
+        />
+      );
+    }
+    if (listLoading) {
+      return (
+        <div className="empty-state">
+          <p className="muted small">Loading skills…</p>
+        </div>
+      );
+    }
+    if (listFailed) {
+      return (
+        <div className="empty-state" role="alert">
+          <p className="small err">Could not load skills: {listError}</p>
+          <button type="button" className="btn" onClick={() => void listQuery.refetch()}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    if (showLibraryEmpty) {
+      return (
+        <div className="empty-state">
+          <div className="empty-icon" aria-hidden="true">
+            {Icon.book(24)}
+          </div>
+          <h2>No skills yet</h2>
+          <p className="soft small">
+            Reusable Markdown instructions. Turn a skill on and agents use it when it fits.
+          </p>
+          <button type="button" className="pri" onClick={startNewSkill}>
+            {Icon.plus(16)}
+            <span>New skill</span>
+          </button>
+        </div>
+      );
+    }
+    if (archived && skills.length === 0) {
+      return (
+        <div className="empty-state">
+          <p className="muted small">No archived skills.</p>
+        </div>
+      );
+    }
+    if (!selectedSkill) {
+      return (
+        <div className="empty-state">
+          <p className="muted small">No matching skills.</p>
+        </div>
+      );
+    }
+    if (detailError) {
+      // Nothing reads the detail again while the editor is open, so this never removes a draft.
+      return (
+        <div className="empty-state" role="alert">
+          <p className="small err">Could not load skill: {detailError}</p>
+          <button type="button" className="btn" onClick={() => void detailQuery.refetch()}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    // The editor copies the skill once, when it mounts. A detail cached by an earlier visit can
+    // miss newer scripts, so the editor waits for this read.
+    if (!detailQuery.isFetchedAfterMount || !detailQuery.data) {
+      return (
+        <div className="empty-state">
+          <p className="muted small">Loading skill…</p>
+        </div>
+      );
+    }
+    return (
+      <SkillEditor
+        key={`skill-${detailQuery.data.id}-${detailQuery.data.archived ? "archived" : "active"}`}
+        skill={detailQuery.data}
+        enabled={selectedSkill.enabled}
+        toggling={togglingId !== null}
+        onToggleEnabled={setSkillEnabled}
+        onEditStart={handleEditStart}
+        onSaved={handleSaved}
+        onLoadLatest={handleLoadLatest}
+        onArchived={handleArchived}
+        onRestored={handleRestored}
+        onDiscardNew={() => setSelection(null)}
+      />
+    );
+  }
+
   return (
     <div className="split-page">
       <aside className="split-list" aria-label={archived ? "Archived skills list" : "Skills list"}>
@@ -284,82 +391,7 @@ export default function Skills() {
       </aside>
 
       <section className="split-detail" aria-label="Skill editor">
-        {creating ? (
-          <SkillEditor
-            key="new"
-            skill={null}
-            enabled={false}
-            toggling={false}
-            onToggleEnabled={setSkillEnabled}
-            onEditStart={handleEditStart}
-            onSaved={handleSaved}
-            onLoadLatest={handleLoadLatest}
-            onArchived={handleArchived}
-            onRestored={handleRestored}
-            onDiscardNew={() => setSelection(null)}
-          />
-        ) : listLoading ? (
-          <div className="empty-state">
-            <p className="muted small">Loading skills…</p>
-          </div>
-        ) : listFailed ? (
-          <div className="empty-state" role="alert">
-            <p className="small err">Could not load skills: {listError}</p>
-            <button type="button" className="btn" onClick={() => void listQuery.refetch()}>
-              Retry
-            </button>
-          </div>
-        ) : showLibraryEmpty ? (
-          <div className="empty-state">
-            <div className="empty-icon" aria-hidden="true">
-              {Icon.book(24)}
-            </div>
-            <h2>No skills yet</h2>
-            <p className="soft small">
-              Reusable Markdown instructions. Turn a skill on and agents use it when it fits.
-            </p>
-            <button type="button" className="pri" onClick={startNewSkill}>
-              {Icon.plus(16)}
-              <span>New skill</span>
-            </button>
-          </div>
-        ) : archived && skills.length === 0 ? (
-          <div className="empty-state">
-            <p className="muted small">No archived skills.</p>
-          </div>
-        ) : !selectedSkill ? (
-          <div className="empty-state">
-            <p className="muted small">No matching skills.</p>
-          </div>
-        ) : detailError ? (
-          // Nothing reads the detail again while the editor is open, so this never removes a draft.
-          <div className="empty-state" role="alert">
-            <p className="small err">Could not load skill: {detailError}</p>
-            <button type="button" className="btn" onClick={() => void detailQuery.refetch()}>
-              Retry
-            </button>
-          </div>
-        ) : !detailQuery.isFetchedAfterMount || !detailQuery.data ? (
-          // The editor copies the skill once, when it mounts. A detail cached by an earlier visit can
-          // miss newer scripts, so the editor waits for this read.
-          <div className="empty-state">
-            <p className="muted small">Loading skill…</p>
-          </div>
-        ) : (
-          <SkillEditor
-            key={`skill-${detailQuery.data.id}-${detailQuery.data.archived ? "archived" : "active"}`}
-            skill={detailQuery.data}
-            enabled={selectedSkill.enabled}
-            toggling={togglingId !== null}
-            onToggleEnabled={setSkillEnabled}
-            onEditStart={handleEditStart}
-            onSaved={handleSaved}
-            onLoadLatest={handleLoadLatest}
-            onArchived={handleArchived}
-            onRestored={handleRestored}
-            onDiscardNew={() => setSelection(null)}
-          />
-        )}
+        {renderDetail()}
 
         {toast && (
           <div className="toast-dock" role="status" aria-live="polite">

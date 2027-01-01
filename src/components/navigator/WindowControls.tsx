@@ -31,9 +31,10 @@ export default function WindowControls({ preview }: { preview: boolean }) {
 
   const restoreIcon = "M3 3V1h8v8H9 M1 3h8v8H1Z";
   const maximizeIcon = "M1 1h10v10H1Z";
-  const toggle = nativeFullscreen
-    ? (expanded ? "Exit Full Screen" : "Enter Full Screen")
-    : (expanded ? "Restore" : "Maximize");
+  const toggleLabels = nativeFullscreen
+    ? { expand: "Enter Full Screen", restore: "Exit Full Screen" }
+    : { expand: "Maximize", restore: "Restore" };
+  const toggle = expanded ? toggleLabels.restore : toggleLabels.expand;
   return <div className="window-controls">
     <button className="win-btn" aria-label="Minimize" title="Minimize" onClick={() => appWindow?.minimize()}>
       <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10" /></svg>

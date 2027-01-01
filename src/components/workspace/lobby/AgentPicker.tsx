@@ -6,6 +6,22 @@ import { connected } from "./roomProviders";
 
 const titleOf = (provider: Provider) => PROVIDERS.find((meta) => meta.id === provider)?.title ?? provider;
 
+/** The chip text: the read state, else up to two agent names, else the first and how many more. */
+function teamSummary(loadFailed: boolean, loading: boolean, names: string[]): string {
+  if (loadFailed) return "Agents unavailable";
+  if (loading) return "Loading agents…";
+  if (names.length === 0) return "No agents";
+  if (names.length <= 2) return names.join(", ");
+  return `${names[0]} +${names.length - 1}`;
+}
+
+/** The line under an agent's name in the menu; `row` is its place in the team, if it has one. */
+function memberSubtitle(row: NewRoomProvider | undefined, labelNames: string | undefined): string {
+  if (!row) return "Not in this room";
+  if (row.master) return "Master · plans and hands out the work";
+  return labelNames || "No labels";
+}
+
 export default function AgentPicker({
   team,
   clis,
@@ -48,15 +64,7 @@ export default function AgentPicker({
   const master = team?.find((row) => row.master)?.provider ?? null;
   // The Master is named first.
   const names = [...members].sort((a, b) => Number(b === master) - Number(a === master)).map(titleOf);
-  const summary = loadFailed
-    ? "Agents unavailable"
-    : !team
-      ? "Loading agents…"
-      : names.length === 0
-        ? "No agents"
-        : names.length <= 2
-          ? names.join(", ")
-          : `${names[0]} +${names.length - 1}`;
+  const summary = teamSummary(loadFailed, !team, names);
 
   const fullNames = names.map((name, i) => (i === 0 ? `${name} (Master)` : name)).join(", ");
 
@@ -116,9 +124,7 @@ export default function AgentPicker({
                       {meta.title}
                       {row?.master && <span role="img" aria-label="Master">{Icon.star(12, true)}</span>}
                     </span>
-                    <span className="prov-line-sub">
-                      {!row ? "Not in this room" : row.master ? "Master · plans and hands out the work" : labelNames || "No labels"}
-                    </span>
+                    <span className="prov-line-sub">{memberSubtitle(row, labelNames)}</span>
                   </span>
                 </button>
                 {row && !row.master && (

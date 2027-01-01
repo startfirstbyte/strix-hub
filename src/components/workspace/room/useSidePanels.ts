@@ -93,7 +93,9 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
     }
 
     const { moving, distance, cover } = slide;
-    const from = resumed?.panel === panel ? resumed.hidden : closing ? 0 : 1;
+    // Unless it resumes an interrupted slide, a closing panel starts fully shown and an opening one fully hidden.
+    const start = closing ? 0 : 1;
+    const from = resumed?.panel === panel ? resumed.hidden : start;
     const to = closing ? 1 : 0;
     const frames = [from * distance, to * distance].map((x) => ({ transform: x ? `translateX(${x}px)` : "translateX(0)" }));
     // The covering pane reaches past the window edge, so no gap opens there while it is over the panel.
