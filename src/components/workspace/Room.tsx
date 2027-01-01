@@ -202,7 +202,7 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
       {side.previewVisible && preview && (
         <OpenCanvasContext.Provider value={canvasOpener}>
           <OpenFileContext.Provider value={openPath}>
-            <PreviewPanel key={preview.serial} panelRef={focusOpenedPreview} item={preview.item} onClose={closePreview} />
+            <PreviewPanel key={preview.serial} panelRef={focusOpenedPreview} item={preview.item} folder={folder} onClose={closePreview} />
           </OpenFileContext.Provider>
         </OpenCanvasContext.Provider>
       )}

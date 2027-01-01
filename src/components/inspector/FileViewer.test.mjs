@@ -270,3 +270,81 @@ test("an image larger than the stage pans by dragging and zooms with Ctrl + whee
   assert.equal(wheel.defaultPrevented, true);
   assert.equal(document.querySelector(".pv-zoom").textContent, "122%");
 });
+
+const attachment = { id: 7, message_id: null, from: null, path: ".strix/files/data.bin", name: "data.bin", mime: "application/octet-stream" };
+
+function stubReveal(t, invoke = async () => {}) {
+  const previousInternals = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
+  const calls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: (command, args) => {
+      calls.push([command, args]);
+      return invoke();
+    },
+  };
+  t.after(() => {
+    if (previousInternals) Object.defineProperty(window, "__TAURI_INTERNALS__", previousInternals);
+    else delete window.__TAURI_INTERNALS__;
+  });
+  return calls;
+}
+
+async function viewAttachment(t, folder) {
+  t.mock.method(hub, "file", async () => ({ mime: attachment.mime, text: null, data_url: null }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () => root.render(createElement(FileViewer, { file: attachment, folder, onClose() {} })));
+}
+
+const folderButtons = () => [...document.querySelectorAll("button")].filter((el) => el.textContent === "Open in folder");
+const revealed = (path) => ["plugin:opener|reveal_item_in_dir", { paths: [path] }];
+
+test("an unsupported attachment can be shown in its folder from the toolbar and the body", async (t) => {
+  const calls = stubReveal(t);
+  await viewAttachment(t, "/work/room/");
+  assert.match(document.querySelector(".pv-body").textContent, /This file type can't be previewed\./);
+  assert.equal(folderButtons().length, 2);
+  assert.ok(document.querySelector(".pv-actions button"));
+  assert.ok(document.querySelector(".pv-body button"));
+  for (const button of folderButtons()) await act(async () => button.click());
+  const expected = revealed("/work/room/.strix/files/data.bin");
+  assert.deepEqual(calls, [expected, expected]);
+});
+
+test("a Windows folder gives the attachment a backslash path", async (t) => {
+  const calls = stubReveal(t);
+  await viewAttachment(t, "C:\\work\\room\\");
+  await act(async () => folderButtons()[0].click());
+  assert.deepEqual(calls, [revealed("C:\\work\\room\\.strix\\files\\data.bin")]);
+});
+
+test("an attachment without a room folder has no folder button", async (t) => {
+  await viewAttachment(t, null);
+  assert.match(document.querySelector(".pv-body").textContent, /can't be previewed/);
+  assert.equal(folderButtons().length, 0);
+});
+
+test("a local file that cannot be read can still be shown in its folder", async (t) => {
+  const calls = stubReveal(t);
+  t.mock.method(hub, "localFile", async () => { throw "Binary files can't be previewed"; });
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () => root.render(createElement(FileViewer, {
+    local: { name: "app.bin", path: "/work/app.bin" }, onClose() {},
+  })));
+  assert.equal(document.querySelector(".pv-body .err").textContent, "Binary files can't be previewed");
+  assert.equal(folderButtons().length, 2);
+  await act(async () => document.querySelector(".pv-body button").click());
+  assert.deepEqual(calls, [revealed("/work/app.bin")]);
+});
+
+test("a folder that cannot be opened is reported on the button", async (t) => {
+  stubReveal(t, async () => { throw "No such file"; });
+  const warn = t.mock.method(console, "warn", () => {});
+  await viewAttachment(t, "/work/room");
+  const button = document.querySelector(".pv-body button");
+  await act(async () => button.click());
+  assert.equal(button.textContent, "Can't open folder");
+  assert.equal(button.getAttribute("title"), "No such file");
+  assert.equal(warn.mock.callCount(), 1);
+});

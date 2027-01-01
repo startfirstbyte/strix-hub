@@ -1,4 +1,4 @@
-// Correctness rules only; formatting is left to the author.
+// Correctness rules and limits on tangled control flow; formatting is left to the author.
 // typescript-eslint needs the compiler API, which TypeScript 7 does not ship. So `typescript`
 // resolves to Microsoft's TypeScript 6 API package and the `typescript7` alias runs the build.
 // The alias must not be `@typescript/native`: typescript-estree declares an optional peer with that name.
@@ -15,7 +15,12 @@ export default defineConfig(
   tseslint.configs.recommended,
   {
     // `const { error, ...rest } = item` is how a field is dropped from an object.
-    rules: { "@typescript-eslint/no-unused-vars": ["error", { ignoreRestSiblings: true }] },
+    rules: {
+      "@typescript-eslint/no-unused-vars": ["error", { ignoreRestSiblings: true }],
+      "no-nested-ternary": "error",
+      complexity: ["error", 15],
+      "max-depth": ["error", 4],
+    },
   },
   {
     files: ["src/**/*.{ts,tsx}"],

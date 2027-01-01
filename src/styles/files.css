@@ -48,4 +48,6 @@
 .splitter + .pv-panel { border-left: 0; }
 .pv-md { width: 100%; border: none; }
 .pv-body > p { margin: 16px; overflow-wrap: anywhere; }
+.pv-body > p > .btn-sm { padding: 4px 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.pv-body > p > .btn-sm:hover { background: var(--sunk); }
 .task-file[aria-pressed="true"], .msg-img-btn[aria-pressed="true"] { outline: 2px solid var(--accent); }

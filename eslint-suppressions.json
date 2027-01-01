@@ -1,0 +1,253 @@
+{
+  "scripts/rules-check.mjs": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/inspector/ModelEffortControls.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 4
+    }
+  },
+  "src/components/inspector/PullRequests.tsx": {
+    "no-nested-ternary": {
+      "count": 2
+    }
+  },
+  "src/components/navigator/ActionMenu.tsx": {
+    "no-nested-ternary": {
+      "count": 3
+    }
+  },
+  "src/components/navigator/Nav.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/navigator/WindowControls.tsx": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/providers/LabelPopover.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/AgentActivity.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/Canvas.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/Lobby.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/MessageMarkdown.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/PermissionModeMenu.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/Room.test.mjs": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/Room.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/Skills.tsx": {
+    "complexity": {
+      "count": 2
+    },
+    "no-nested-ternary": {
+      "count": 8
+    }
+  },
+  "src/components/workspace/canvas/useCanvasViewport.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/chat/Composer.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/chat/PermissionCard.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/chat/ProjectPicker.tsx": {
+    "complexity": {
+      "count": 2
+    },
+    "no-nested-ternary": {
+      "count": 2
+    }
+  },
+  "src/components/workspace/chat/QuestionPrompt.tsx": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/components/workspace/chat/useMentions.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/connections/McpServerRow.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/connections/McpServers.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/connections/ProviderRow.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/connections/mcpImportModel.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/connections/mcpServerModel.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/lobby/AgentPicker.tsx": {
+    "complexity": {
+      "count": 2
+    },
+    "no-nested-ternary": {
+      "count": 4
+    }
+  },
+  "src/components/workspace/lobby/openRoom.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/lobby/roomProviders.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/markdown/inline.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/preview/ImageStage.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/providerLogin.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/room/RoomHeader.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/room/useSidePanels.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/skills/FilePreviewModal.tsx": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/skills/SkillEditor.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 2
+    }
+  },
+  "src/components/workspace/skills/SkillFilesSection.tsx": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/skills/useDraftFiles.ts": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/task/TaskFile.tsx": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/task/TaskRow.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/task/taskStatus.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/lib/uiErrorReport.ts": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/stores/hubQueries.ts": {
+    "no-nested-ternary": {
+      "count": 1
+    }
+  }
+}
