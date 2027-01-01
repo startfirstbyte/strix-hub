@@ -132,17 +132,26 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
     return <div className="empty"><p className="err">{room.error}</p></div>;
   }
 
+  const outdatedMember = activeAgents.find((member) => member.id === room.data?.outdated_mode_member_id);
   const permissionModeProps = info ? {
     value: selectedMode,
     fullAccessSession: room.data?.full_access_session,
+    fullAccessTurn: room.data?.full_access_turn,
     fullAccessWriters,
     saving: permissionMode.saving,
     working: activeAgents.some((member) => member.status === "working"),
     error: permissionMode.error,
-    onSelect: permissionMode.change,
+    onSelect: (mode: "auto") => permissionMode.change(mode, Boolean(room.data?.full_access_session)),
     onGrantFullAccess: permissionMode.grantFullAccess,
     onRevokeFullAccess: permissionMode.revokeFullAccess,
     isSaving: permissionMode.isSaving,
+    outdatedTurn: outdatedMember && {
+      label: outdatedMember.label,
+      mode: room.data?.outdated_mode ?? null,
+      applying: permissionMode.applying,
+      error: permissionMode.applyError,
+      onApply: permissionMode.applyNow,
+    },
   } : undefined;
   const chatLoadErrors = [
     ...(permissions.error ? [`Could not load permission requests: ${permissions.error}`] : []),

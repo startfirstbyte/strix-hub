@@ -956,6 +956,129 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
   }
 });
 
+test("Apply now restarts the outdated turn, and choosing Auto continues a Full access turn", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  document.oninput = null;
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const storage = new Map();
+  const localStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  };
+  class ResizeObserver { observe() {} unobserve() {} disconnect() {} }
+  for (const [name, value] of Object.entries({ window, document, localStorage, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+
+  const APPLY = "/rooms/demo/permission-mode/apply";
+  let detail = { permission_mode: "full_access", outdated_mode_member_id: 7, outdated_mode: null, full_access_turn: false };
+  let pendingApply = Promise.withResolvers();
+  const posts = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke(command, { method, path, body }) {
+      assert.equal(command, "api");
+      if (path === "/rooms/demo") {
+        const { permission_mode, ...rest } = detail;
+        return Promise.resolve({
+          room: { name: "Demo", folder: "/repo/strix", permission_mode },
+          base_permission_mode: "auto",
+          full_access_session: permission_mode === "full_access",
+          full_access_eligible_member_ids: [7],
+          ...rest,
+          members: [
+            { id: 7, label: "Claude", app: "claude_code", status: "working", launched: true, writer: true, master: true, labels: [] },
+          ],
+        });
+      }
+      if (method === "POST") {
+        posts.push({ path, body });
+        if (path === APPLY) return pendingApply.promise;
+        detail = { permission_mode: "auto", outdated_mode_member_id: null, outdated_mode: null, full_access_turn: false };
+        return Promise.resolve({ permission_mode: "auto" });
+      }
+      if (path.endsWith("/env")) return Promise.resolve(null);
+      return Promise.resolve([]);
+    },
+  };
+
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: Room } = await server.ssrLoadModule("/src/components/workspace/Room.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const client = new QueryClient();
+  const root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler((callback) => setTimeout(callback, 0)));
+
+  const hint = () => document.querySelector(".apply-mode");
+  const button = () => hint().querySelector("button");
+  const reload = () => act(async () => { await client.refetchQueries({ queryKey: ["room", "demo", "detail"] }); });
+  const settle = async (result) => {
+    await act(async () => {
+      if (result instanceof Error) pendingApply.reject(result);
+      else pendingApply.resolve(result);
+    });
+    pendingApply = Promise.withResolvers();
+  };
+
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(Room, { code: "demo", key: "demo" }),
+    )));
+    assert.match(hint().textContent, /^Claude is still running in the earlier settings\./);
+    detail = { ...detail, outdated_mode: "auto" };
+    await reload();
+    assert.match(hint().textContent, /^Claude is still running in Auto\./);
+    assert.equal(button().textContent, "Apply now");
+    assert.equal(document.getElementById(button().getAttribute("aria-describedby")).textContent,
+      "Stops the current step and continues in the same session.");
+    assert.doesNotMatch(document.querySelector(".composer").textContent, /apply to the next turn/);
+
+    // One request at a time, and a failure keeps the button.
+    await act(async () => button().click());
+    assert.equal(button().textContent, "Applying…");
+    assert.equal(button().disabled, true);
+    await act(async () => button().click());
+    assert.deepEqual(posts, [{ path: APPLY, body: null }]);
+    await settle(new Error("The Hub is busy"));
+    assert.match(document.querySelector(".composer-hint.err").textContent, /The Hub is busy/);
+    assert.equal(button().textContent, "Apply now");
+    assert.equal(button().disabled, false);
+
+    // The turn ended first: nothing restarts, and the reloaded room drops the hint and the error.
+    await act(async () => button().click());
+    assert.equal(document.querySelector(".composer-hint.err"), null);
+    detail = { ...detail, outdated_mode_member_id: null, outdated_mode: null, full_access_turn: true };
+    await settle({ restarted: false });
+    assert.equal(hint(), null);
+    assert.equal(document.querySelector(".composer-hint"), null, "Ending Full access reaches the running turn");
+
+    // Auto continues the Full access turn instead of stopping it for good.
+    await act(async () => document.querySelector('[aria-haspopup="menu"]').click());
+    const auto = document.querySelector('[role="menuitemradio"]');
+    assert.match(auto.textContent, /Stops the current step and continues in Auto\./);
+    await act(async () => auto.click());
+    assert.deepEqual(posts.at(-1), {
+      path: "/rooms/demo/permission-mode",
+      body: { permission_mode: "auto", continue_turn: true },
+    });
+    assert.match(document.querySelector(".composer-hint").textContent, /apply to the next turn/);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
+
 test("the settings menu opens leftward from its button despite the later generic .menu rule", () => {
   // canvas.css loads after shell.css and sets .menu { left: 0 }, so one class alone would lose.
   const menu = ruleBody(".menu.settings-menu");

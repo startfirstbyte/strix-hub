@@ -64,11 +64,6 @@
       "count": 1
     }
   },
-  "src/components/workspace/chat/Composer.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/components/workspace/chat/PermissionCard.tsx": {
     "complexity": {
       "count": 1

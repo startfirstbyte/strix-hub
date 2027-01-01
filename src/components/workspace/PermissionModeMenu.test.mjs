@@ -88,6 +88,17 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
     assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Full access");
     await act(async () => trigger().click());
     assert.match(document.querySelector('[role="status"]').textContent, /On for Claude, Antigravity, Codex/);
+    assert.doesNotMatch(document.querySelector('[role="menu"]').textContent, /Stops the/);
+
+    // While a Full access turn runs, both ways out say what happens to it.
+    await act(async () => root.render(createElement(PermissionModeMenu, {
+      ...baseProps,
+      value: "full_access",
+      fullAccessSession: true,
+      fullAccessTurn: true,
+    })));
+    assert.equal(options()[0].textContent, "AutoStops the current step and continues in Auto.");
+    assert.match(document.querySelector('[role="status"]').textContent, /Revoke Full accessStops the running turn\.$/);
     const revokeButton = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Revoke Full access");
     await act(async () => revokeButton.click());
     assert.equal(revokes, 1);

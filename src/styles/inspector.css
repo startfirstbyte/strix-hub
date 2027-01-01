@@ -141,6 +141,10 @@
 .sug-chip:hover { background: var(--sunk); }
 .sug-chip[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .composer-hint { font-size: 13px; color: var(--muted); margin-top: 6px; padding: 0 4px; width: 100%; max-width: 980px; margin-inline: auto; }
+.composer-hint.err { color: var(--err); }
+.composer-hint.apply-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.apply-mode .btn { min-height: 26px; padding: 2px 10px; font-size: 13px; border: 1px solid var(--line); }
+.apply-mode .btn:disabled { opacity: .6; cursor: default; }
 
 
 /* Provider usage popover (#193). The header button sits beside the provider stack. */
