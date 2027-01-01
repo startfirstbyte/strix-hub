@@ -43,6 +43,69 @@ function numberedChoice(typed: string, count: number): number | null {
   return /^[1-9]$/.test(typed) && choice < count ? choice : null;
 }
 
+/** The choice an answer stands for, if any, and the text that will be sent. */
+function givenAnswer(draft: Draft, options: readonly { label: string }[]) {
+  const typed = draft.text.trim();
+  const selected = draft.choice ?? numberedChoice(typed, options.length);
+  return { selected, answer: selected === null ? typed : options[selected]?.label ?? "" };
+}
+
+/** Keys the panel leaves alone: composing, shortcuts, and those of a dialog opened from the question, such as an enlarged table. */
+function isOtherKey(e: KeyboardEvent<HTMLElement>, target: HTMLElement): boolean {
+  return e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey || !!target.closest("dialog");
+}
+
+/** Enter sends from the answer field and from the selected choice; everywhere else it does what the focused control does. */
+function enterSends(target: HTMLElement): boolean {
+  return target.classList.contains("qp-input") || target.getAttribute("aria-checked") === "true";
+}
+
+/** The typed answer with Send, the last send failure and the keys the panel takes. */
+function AnswerFoot({ draft, choiceCount, canSend, onType, onSend }: {
+  draft: Draft;
+  choiceCount: number;
+  canSend: boolean;
+  onType: (text: string) => void;
+  onSend: () => void;
+}) {
+  const inputLabel = choiceCount ? "Type another answer" : "Type your answer";
+  const keyCount = Math.min(choiceCount, 9);
+  return (
+    <div className="qp-foot">
+      {draft.error && (
+        <div className="qp-error" role="alert">
+          {Icon.warning(14)}
+          <span>Could not send answer: {draft.error}. Your answer is kept.</span>
+        </div>
+      )}
+      <div className="qp-input-row">
+        <input type="text" className={draft.error ? "qp-input is-err" : "qp-input"} value={draft.text}
+          placeholder={`${inputLabel}…`} aria-label={inputLabel} aria-invalid={!!draft.error}
+          disabled={draft.sending}
+          onChange={(e) => onType(e.target.value)} />
+        <button type="button" className="pri qp-send" disabled={draft.sending || !canSend}
+          onClick={onSend}>
+          {draft.sending ? (
+            <>
+              <span className="qp-spin" aria-hidden="true">{Icon.spinner(14)}</span>
+              Sending…
+            </>
+          ) : "Send"}
+        </button>
+      </div>
+      <div className="qp-keys">
+        {keyCount > 0 && (
+          <span>
+            <kbd>1</kbd>{keyCount > 1 && <>–<kbd>{keyCount}</kbd></>} pick a choice
+          </span>
+        )}
+        <span><kbd>Enter</kbd> send</span>
+        <span><kbd>Esc</kbd> dismiss</span>
+      </div>
+    </div>
+  );
+}
+
 function answerControl(section: HTMLElement): HTMLElement | null {
   const input = section.querySelector<HTMLInputElement>(".qp-input");
   return section.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
@@ -96,12 +159,8 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
   if (!question) return null;
   const { key, task, member } = question;
   const draft = drafts.get(key) ?? EMPTY_DRAFT;
-  const typed = draft.text.trim();
-  const selected = draft.choice ?? numberedChoice(typed, options.length);
-  const answer = selected === null ? typed : options[selected]?.label ?? "";
+  const { selected, answer } = givenAnswer(draft, options);
   const provider = providerMeta(task.provider, member);
-  const inputLabel = options.length ? "Type another answer" : "Type your answer";
-  const keyCount = Math.min(options.length, 9);
 
   function update(questionKey: string, change: Partial<Draft>) {
     setDrafts((current) => new Map(current).set(questionKey, { ...(current.get(questionKey) ?? EMPTY_DRAFT), ...change }));
@@ -150,16 +209,13 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
 
   function handleKey(e: KeyboardEvent<HTMLElement>, asked: PendingQuestion) {
     const target = e.target as HTMLElement;
-    // A dialog opened from the question, such as an enlarged table, handles its own keys.
-    if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey || target.closest("dialog")) return;
+    if (isOtherKey(e, target)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       dismiss(asked);
     } else if (e.key === "Enter") {
-      // Everywhere else Enter does what the focused control does, such as pressing a button.
-      const sends = target.classList.contains("qp-input") || target.getAttribute("aria-checked") === "true";
-      if (!sends || e.shiftKey) return;
+      if (!enterSends(target) || e.shiftKey) return;
       e.preventDefault();
       // A held key that just selected a choice must not go on to send it.
       if (!e.repeat) void send(asked);
@@ -232,41 +288,9 @@ export default function QuestionPrompt({ ref, questions, onSend, onDismiss, onFo
           </div>
         )}
 
-        <div className="qp-foot">
-          {draft.error && (
-            <div className="qp-error" role="alert">
-              {Icon.warning(14)}
-              <span>Could not send answer: {draft.error}. Your answer is kept.</span>
-            </div>
-          )}
-          <div className="qp-input-row">
-            <input type="text" className={draft.error ? "qp-input is-err" : "qp-input"} value={draft.text}
-              placeholder={`${inputLabel}…`} aria-label={inputLabel} aria-invalid={!!draft.error}
-              disabled={draft.sending}
-              onChange={(e) => {
-                const { value } = e.target;
-                update(key, { text: value, choice: value.trim() ? null : draft.choice, error: null });
-              }} />
-            <button type="button" className="pri qp-send" disabled={draft.sending || !answer}
-              onClick={() => void send(question)}>
-              {draft.sending ? (
-                <>
-                  <span className="qp-spin" aria-hidden="true">{Icon.spinner(14)}</span>
-                  Sending…
-                </>
-              ) : "Send"}
-            </button>
-          </div>
-          <div className="qp-keys">
-            {keyCount > 0 && (
-              <span>
-                <kbd>1</kbd>{keyCount > 1 && <>–<kbd>{keyCount}</kbd></>} pick a choice
-              </span>
-            )}
-            <span><kbd>Enter</kbd> send</span>
-            <span><kbd>Esc</kbd> dismiss</span>
-          </div>
-        </div>
+        <AnswerFoot draft={draft} choiceCount={options.length} canSend={!!answer}
+          onType={(value) => update(key, { text: value, choice: value.trim() ? null : draft.choice, error: null })}
+          onSend={() => void send(question)} />
       </Fragment>
     </section>
   );

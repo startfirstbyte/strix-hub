@@ -32,6 +32,50 @@ function TestProjectSelect({ projects, project, onChoose }: {
   );
 }
 
+/** The list is not on screen yet, or its last read failed. */
+function ServersReadState({ error, loaded, onRetry }: {
+  error: string | null;
+  loaded: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      {error && (
+        <div className="row mcp-wrap" role="alert">
+          <span className="small err mcp-text">Could not load MCP servers: {error}</span>
+          <button type="button" className="btn-sm" onClick={onRetry}>
+            Retry
+          </button>
+        </div>
+      )}
+      {!loaded && !error && <p className="small muted" role="status">Loading MCP servers…</p>}
+    </>
+  );
+}
+
+/** Why Test cannot run, or why the projects offered for it may be out of date. */
+function TestProjectNotes({ error, loaded, missing, hintId }: {
+  error: string | null;
+  loaded: boolean;
+  missing: boolean;
+  hintId: string;
+}) {
+  return (
+    <>
+      {error && (
+        <span className="small err mcp-text" role="alert">Could not load projects: {error}</span>
+      )}
+      {missing && (
+        <span className="small muted" id={hintId}>
+          {loaded
+            ? "Test needs a project. Open a room in a project folder first."
+            : "Test waits for the project list."}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Local MCP servers: connect them, see whether they work, and choose what agents may do with them. */
 export default function McpServers() {
   const id = useId();
@@ -44,8 +88,9 @@ export default function McpServers() {
   const importButton = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
 
-  const projects = testProjects(rooms.data ?? []);
-  const project = selectedProject(projects, rooms.data ?? [], chosen, lastRoom);
+  const roomList = rooms.data ?? [];
+  const projects = testProjects(roomList);
+  const project = selectedProject(projects, roomList, chosen, lastRoom);
   const hintId = `${id}-project-hint`;
   const hasServers = Boolean(servers.data?.length);
 
@@ -87,15 +132,7 @@ export default function McpServers() {
       {importing && servers.data && <McpImportForm servers={servers.data} refresh={servers.reload}
         close={() => { setImporting(false); importButton.current?.focus(); }} />}
 
-      {servers.error && (
-        <div className="row mcp-wrap" role="alert">
-          <span className="small err mcp-text">Could not load MCP servers: {servers.error}</span>
-          <button type="button" className="btn-sm" onClick={() => void servers.reload()}>
-            Retry
-          </button>
-        </div>
-      )}
-      {!servers.data && !servers.error && <p className="small muted" role="status">Loading MCP servers…</p>}
+      <ServersReadState error={servers.error} loaded={Boolean(servers.data)} onRetry={() => void servers.reload()} />
       <McpProposals pollMs={POLL_MS} refreshServers={servers.reload} onClosed={() => addButton.current?.focus()} />
       {servers.data?.length === 0 && (
         <>
@@ -107,15 +144,8 @@ export default function McpServers() {
         </>
       )}
 
-      {hasServers && rooms.error && (
-        <span className="small err mcp-text" role="alert">Could not load projects: {rooms.error}</span>
-      )}
-      {hasServers && !project && (
-        <span className="small muted" id={hintId}>
-          {rooms.data
-            ? "Test needs a project. Open a room in a project folder first."
-            : "Test waits for the project list."}
-        </span>
+      {hasServers && (
+        <TestProjectNotes error={rooms.error} loaded={Boolean(rooms.data)} missing={!project} hintId={hintId} />
       )}
       {servers.data && hasServers && (
         <ul className="conn-box">

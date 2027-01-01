@@ -1,10 +1,15 @@
-import type { CliInfo, Label, NewRoomProvider, Provider, RoomDefaults } from "../../../lib/api";
+import type { CliInfo, Label, NewRoomProvider, Provider, RoomDefaultProvider, RoomDefaults } from "../../../lib/api";
 import { PROVIDERS } from "../../../lib/providers.ts";
-import { resolveAgentModel } from "../../inspector/agentModel.ts";
+import { resolveAgentModel, type AgentModel } from "../../inspector/agentModel.ts";
 
 /** Installed and not known to be signed out; an unreadable sign-in status counts as connected. */
 export function connected(cli: CliInfo | undefined): boolean {
   return Boolean(cli?.path) && cli?.logged_in !== false;
+}
+
+/** The model and effort saved from the last room; null when neither was saved. */
+function savedModel(def: RoomDefaultProvider | undefined): AgentModel | null {
+  return def?.model || def?.effort ? { model: def.model ?? null, effort: def.effort ?? null } : null;
 }
 
 /**
@@ -37,8 +42,7 @@ export function resolveRoomProviders(
   const fallback = !choice && team.length === 0;
   const rows = members.map((id) => {
     const def = saved.get(id);
-    const fromSaved = def?.model || def?.effort ? { model: def.model ?? null, effort: def.effort ?? null } : null;
-    const { model, effort } = resolveAgentModel(id, clis[id]?.models, fromSaved);
+    const { model, effort } = resolveAgentModel(id, clis[id]?.models, savedModel(def));
     // Labels deleted since the last room are dropped.
     let label_ids = (def?.label_ids ?? []).filter((labelId) => known.has(labelId));
     if (fallback) label_ids = id === master ? allIds : readOnlyIds;

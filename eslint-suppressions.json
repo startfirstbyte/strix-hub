@@ -29,11 +29,6 @@
       "count": 1
     }
   },
-  "src/components/workspace/Lobby.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/components/workspace/MessageMarkdown.tsx": {
     "complexity": {
       "count": 1
@@ -60,56 +55,6 @@
     }
   },
   "src/components/workspace/canvas/useCanvasViewport.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/chat/PermissionCard.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/chat/ProjectPicker.tsx": {
-    "complexity": {
-      "count": 2
-    }
-  },
-  "src/components/workspace/chat/QuestionPrompt.tsx": {
-    "complexity": {
-      "count": 2
-    }
-  },
-  "src/components/workspace/chat/useMentions.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/connections/McpServerRow.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/connections/McpServers.tsx": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/connections/mcpImportModel.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/connections/mcpServerModel.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/lobby/openRoom.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/components/workspace/lobby/roomProviders.ts": {
     "complexity": {
       "count": 1
     }

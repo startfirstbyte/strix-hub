@@ -47,6 +47,31 @@ function fileNote(file: ProjectFile, tooLarge: boolean) {
   return "";
 }
 
+/** The folder an arrow key opens from a row: Right enters the focused folder, Left goes up. Null for neither. */
+function folderForKey(key: string, row: HTMLButtonElement | undefined, dir: string): string | null {
+  if (key === "ArrowRight") return row?.dataset.folder ?? null;
+  if (key === "ArrowLeft" && row && dir) return dir.split("/").slice(0, -1).join("/");
+  return null;
+}
+
+/** The open folder as a path back to the project root. */
+function Breadcrumb({ dir, onMove }: { dir: string; onMove: (path: string) => void }) {
+  const folders = dir ? dir.split("/") : [];
+  return (
+    <div className="project-picker-breadcrumb" aria-label="Current folder">
+      <button type="button" onClick={() => onMove("")} aria-current={folders.length ? undefined : "location"}>Project</button>
+      {folders.map((folder, index) => (
+        // rules-check: allow ts-12-index-key a crumb is identified by its depth in the path
+        <span key={index} className="project-picker-crumb">
+          {Icon.chevronRight(13)}
+          <button type="button" aria-current={index === folders.length - 1 ? "location" : undefined}
+            onClick={() => onMove(folders.slice(0, index + 1).join("/"))}>{folder}</button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export default function ProjectPicker({
   code, onClose, onAdd,
 }: { code: string; onClose: () => void; onAdd: (files: ProjectFile[]) => void }) {
@@ -92,13 +117,12 @@ export default function ProjectPicker({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       rows[Math.max(0, Math.min(rows.length - 1, active + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
-    } else if (event.key === "ArrowRight" && rows[active]?.dataset.folder !== undefined) {
-      event.preventDefault();
-      moveTo(rows[active].dataset.folder ?? "");
-    } else if (event.key === "ArrowLeft" && active >= 0 && dir) {
-      event.preventDefault();
-      moveTo(dir.split("/").slice(0, -1).join("/"));
+      return;
     }
+    const folder = folderForKey(event.key, rows[active], dir);
+    if (folder === null) return;
+    event.preventDefault();
+    moveTo(folder);
   }
 
   function renderEntry(file: ProjectFile) {
@@ -121,7 +145,6 @@ export default function ProjectPicker({
     );
   }
 
-  const folders = dir ? dir.split("/") : [];
   return (
     <dialog ref={dialog} className="project-picker" aria-labelledby="project-picker-title"
       onCancel={onClose} onKeyDown={handleKeys}>
@@ -143,16 +166,7 @@ export default function ProjectPicker({
           </label>
         </details>
       </div>
-      <div className="project-picker-breadcrumb" aria-label="Current folder">
-        <button type="button" onClick={() => moveTo("")} aria-current={folders.length ? undefined : "location"}>Project</button>
-        {folders.map((folder, index) => (
-          <span key={index} className="project-picker-crumb">
-            {Icon.chevronRight(13)}
-            <button type="button" aria-current={index === folders.length - 1 ? "location" : undefined}
-              onClick={() => moveTo(folders.slice(0, index + 1).join("/"))}>{folder}</button>
-          </span>
-        ))}
-      </div>
+      <Breadcrumb dir={dir} onMove={moveTo} />
       {response?.data?.truncated && <p role="status">Showing the first 200 results. Narrow your search by filename or path.</p>}
       <div className="project-picker-results" aria-busy={!response}>
         {!response && <p role="status">Loading files…</p>}

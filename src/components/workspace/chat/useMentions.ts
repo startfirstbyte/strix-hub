@@ -13,6 +13,12 @@ function matchMention(value: string, pos: number): { start: number; end: number;
   return { start, end: clamped, query: m[1] };
 }
 
+/** The first project files the query finds. Nothing is searched while it is empty or not `enabled`. */
+function useFileMatches(code: string, query: string, enabled: boolean): ProjectFile[] {
+  const lookup = useProjectFiles(code, "", query, false, enabled && !!query);
+  return lookup?.data?.entries.filter(file => !file.dir).slice(0, 5) ?? [];
+}
+
 export function useMentions({
   code,
   hasFolder,
@@ -40,8 +46,7 @@ export function useMentions({
   const mention = matchMention(text, cursor);
   const isDismissed = mention !== null && dismissedStart === mention.start;
   const showProjectFiles = hasFolder === true && !!mention && !isDismissed;
-  const lookup = useProjectFiles(code, "", mention?.query ?? "", false, showProjectFiles && !!mention?.query);
-  const fileMatches = lookup?.data?.entries.filter(file => !file.dir).slice(0, 5) ?? [];
+  const fileMatches = useFileMatches(code, mention?.query ?? "", showProjectFiles);
   const suggestMatches = mention
     // A query has no spaces, so the name without them covers the label's own prefix too.
     ? providers.filter(member => mentionName(member.label).toLowerCase().startsWith(mention.query.toLowerCase()))
