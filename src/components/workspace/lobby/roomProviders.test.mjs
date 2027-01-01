@@ -59,3 +59,14 @@ test("a chosen team still has a Code writer", () => {
   const rows = resolveRoomProviders(defaults, { claude: cli(), codex: cli(), antigravity: undefined }, labels, { providers: ["codex"], master: null });
   assert.deepEqual(rows.map((r) => [r.provider, r.master, r.label_ids]), [["codex", true, [3, 2]]]);
 });
+
+test("a saved model or effort is kept as saved, and a provider without one gets its starting model", () => {
+  const providers = [
+    { ...def("claude", true, true, [2]), model: "opus" },
+    { ...def("codex", true, false, [1]), effort: "low" },
+    def("antigravity", true, false, [1]),
+  ];
+  const rows = resolveRoomProviders({ from_room: null, providers }, { claude: cli(), codex: cli(), antigravity: cli() }, labels);
+  const picked = Object.fromEntries(rows.map((r) => [r.provider, [r.model, r.effort]]));
+  assert.deepEqual(picked, { claude: ["opus", null], codex: [null, "low"], antigravity: ["gemini-4-neon-medium", null] });
+});

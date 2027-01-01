@@ -867,3 +867,235 @@ test("opening a room with Full access in another folder reports no permission re
   assert.deepEqual(opened, ["full"]);
   assert.doesNotMatch(text(), /Permission is back to Auto/);
 });
+
+test("several files over the size limit are reported together", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  await mountLobby(t, client);
+  const large = (name) => ({ name, type: "video/mp4", size: 26 * 1024 * 1024 });
+
+  await chooseFiles(large(""));
+  assert.match(alertText(), /"file" is over 25 MBIt was not added\./);
+  await chooseFiles(large("a.mp4"), large("b.mp4"));
+
+  assert.match(alertText(), /2 files are over 25 MBThey were not added\./);
+  assert.equal(document.querySelector('[role="alert"]').className, "notice err");
+  assert.equal(document.querySelector(".attach-chip"), null);
+});
+
+test("several failed uploads are counted, and leaving all of them out sends nothing", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "bare" }));
+  t.mock.method(hub, "uploadFile", async () => { throw new Error("disk full"); });
+  const said = t.mock.method(hub, "say", async () => ({}));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  await chooseFiles(
+    new window.File(["a"], "notes.txt", { type: "text/plain" }),
+    new window.File(["b"], "spec.pdf", { type: "application/pdf" }),
+  );
+  await click(openButton());
+  assert.match(alertText(), /^2 files could not be uploadedNothing was sent\./);
+  await click(button("Open without them"));
+
+  assert.equal(said.mock.callCount(), 0);
+  assert.deepEqual(opened, ["bare"]);
+});
+
+async function keydown(element, key, fields = {}) {
+  const event = new window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(event, { key, ...fields });
+  await act(async () => element.dispatchEvent(event));
+  return event;
+}
+
+test("Enter opens a room only for a task or a file; Shift+Enter and composing are left alone", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockLobby(t);
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "keys" }));
+  t.mock.method(hub, "uploadFile", async () => ({ id: 1 }));
+  t.mock.method(hub, "say", async () => ({}));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+  const box = () => document.querySelector("textarea");
+
+  await typeTask("   ");
+  assert.equal((await keydown(box(), "Enter")).defaultPrevented, true);
+  assert.equal((await keydown(box(), "Enter", { shiftKey: true })).defaultPrevented, false);
+  await typeTask("add Apple Pay");
+  assert.equal((await keydown(box(), "Enter", { shiftKey: true })).defaultPrevented, false);
+  assert.equal((await keydown(box(), "Enter", { isComposing: true })).defaultPrevented, false);
+  assert.equal((await keydown(box(), "a")).defaultPrevented, false);
+  assert.equal(created.mock.callCount(), 0);
+
+  await typeTask("");
+  await pasteImage();
+  await keydown(box(), "Enter");
+
+  assert.equal(created.mock.callCount(), 1);
+  assert.deepEqual(opened, ["keys"]);
+});
+
+test("nothing is opened while the team is loading or nobody is signed in", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  const answer = Promise.withResolvers();
+  t.mock.method(hub, "roomDefaults", () => answer.promise);
+  t.mock.method(hub, "providers", async () => []);
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "no" }));
+  await mountLobby(t, client);
+  await typeTask("add Apple Pay");
+
+  await keydown(document.querySelector("textarea"), "Enter");
+  assert.equal(document.querySelector('[role="alert"]'), null);
+  await act(async () => answer.resolve(team("claude", "Old")));
+  await keydown(document.querySelector("textarea"), "Enter");
+
+  assert.equal(created.mock.callCount(), 0);
+  assert.equal(document.querySelector('[role="alert"]').className, "notice");
+  assert.equal(document.querySelectorAll('[role="alert"]').length, 1);
+});
+
+test("a missing folder focuses the folder chip, and choosing one clears the message", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  let folders = [];
+  t.mock.method(localStorage, "getItem", (key) => recent(...folders)(key));
+  const focused = [];
+  window.HTMLElement.prototype.focus = function focus() { focused.push(this); };
+  t.after(() => delete window.HTMLElement.prototype.focus);
+  await mountLobby(t, client);
+
+  await click(openButton());
+  assert.equal(focused.at(-1), document.querySelector(".folder-chip"));
+  folders = ["/work/shop"];
+  await chooseFolder("/work/shop");
+
+  assert.equal(document.querySelector('[role="alert"]'), null);
+  assert.equal(document.querySelector(".folder-chip").getAttribute("aria-invalid"), null);
+  assert.equal(document.querySelector(".folder-chip").getAttribute("aria-describedby"), null);
+});
+
+test("Full access is kept when a writer leaves the team, and not when it joins again", async (t) => {
+  const client = newClient(t);
+  mockTwoAgents(t);
+  await mountLobby(t, client);
+  const label = () => modeTrigger().getAttribute("aria-label");
+  const writers = async () => {
+    await click(modeTrigger());
+    const names = document.querySelector(".permission-mode-status.is-active").textContent;
+    await click(modeTrigger());
+    return names;
+  };
+
+  await click(agentsChip());
+  await click(agentRow("Codex"));
+  await chooseMode("Full access");
+  assert.equal(await writers(), "Starts for Claude, Codex when the room opens.");
+
+  // The picker stays open: a synthetic click has no mousedown to close it.
+  await click(agentRow("Codex"));
+  assert.equal(label(), "Permission mode: Full access");
+  assert.equal(await writers(), "Starts for Claude when the room opens.");
+  assert.doesNotMatch(text(), /Permission is back to Auto/);
+
+  await click(agentRow("Codex"));
+  assert.equal(label(), "Permission mode: Auto");
+  assert.match(document.querySelector('[role="status"].small').textContent, /Permission is back to Auto/);
+});
+
+test("a room or a task that fails is named and can be tried again", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockLobby(t);
+  let failCreate = true;
+  let failSay = true;
+  const created = t.mock.method(hub, "createLabelsRoom", async () => {
+    if (failCreate) throw new Error("Hub offline");
+    return { code: "again" };
+  });
+  const uploads = t.mock.method(hub, "uploadFile", async () => ({ id: 5 }));
+  t.mock.method(hub, "say", async () => {
+    if (failSay) throw new Error("say refused");
+    return {};
+  });
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+  await pasteImage();
+
+  await click(openButton());
+  assert.equal(alertText(), "The room could not be createdError: Hub offlineTry again");
+  failCreate = false;
+  await click(button("Try again"));
+  assert.equal(alertText(), "The task could not be sentError: say refusedTry again");
+  assert.deepEqual(opened, []);
+  failSay = false;
+  await click(button("Try again"));
+
+  assert.equal(created.mock.callCount(), 2);
+  assert.equal(uploads.mock.callCount(), 1);
+  assert.deepEqual(opened, ["again"]);
+});
+
+test("an empty room in Auto that cannot be removed does not stop a retry in another folder", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  let rooms = 0;
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: `room${++rooms}` }));
+  const deleted = t.mock.method(hub, "deleteRoom", async () => { throw new Error("hub hiccup"); });
+  let uploads = 0;
+  t.mock.method(hub, "uploadFile", async () => {
+    if (++uploads === 1) throw new Error("upload failed");
+    return { id: uploads };
+  });
+  t.mock.method(hub, "say", async () => ({}));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+  await pasteImage();
+  await click(openButton());
+
+  await chooseFolder("/work/api");
+  await click(openButton());
+
+  assert.equal(deleted.mock.callCount(), 1);
+  assert.deepEqual(opened, ["room2"]);
+});
+
+test("a wanted worktree is kept while the Hub has not answered about the folder", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "folderWorktree", () => new Promise(() => {}));
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "wait" }));
+  drafts.updateNewRoomDraft({ worktree: true });
+  await mountLobby(t, client);
+
+  await click(openButton());
+
+  assert.equal(created.mock.calls[0].arguments[2], true);
+});
+
+test("dragging files over the screen shows where to drop them, and the drop attaches them", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  await mountLobby(t, client);
+  const drag = async (type) => {
+    const event = new window.Event(type, { bubbles: true, cancelable: true });
+    event.dataTransfer = { types: ["Files"], files: [new window.File(["a"], "notes.txt", { type: "text/plain" })] };
+    await act(async () => document.querySelector("section.lobby").dispatchEvent(event));
+  };
+
+  await drag("dragenter");
+  const overlay = document.querySelector("section.lobby > .drop-overlay");
+  assert.equal(overlay.getAttribute("aria-hidden"), "true");
+  assert.equal(overlay.textContent, "Drop files or images here to attach");
+  await drag("drop");
+
+  assert.equal(document.querySelector(".drop-overlay"), null);
+  assert.deepEqual(chipNames(), ["notes.txt"]);
+});

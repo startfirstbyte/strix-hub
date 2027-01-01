@@ -840,3 +840,114 @@ test("a failed read of suggestions is named and can be retried", async (t) => {
   assert.doesNotMatch(alerts(), /Hub offline/);
   assert.match(card().textContent, /Claude suggests/);
 });
+
+test("a running action says Working, and each failed one is named", async (t) => {
+  const state = await mount(t, { servers: [row()] });
+  let refuse;
+  t.mock.method(hub, "setMcpServerEnabled", () => new Promise((_, reject) => { refuse = reject; }));
+  const tested = t.mock.method(hub, "testMcpServer", async () => ({ id: 1 }));
+  t.mock.method(hub, "deleteMcpServer", async () => { throw "locked"; });
+
+  await click(control("Enabled: codegraph"));
+  assert.match(statuses(), /Working…/);
+  const reads = state.reads;
+  await act(async () => refuse("no key"));
+  assert.match(alerts(), /Could not disable: no key/);
+  assert.doesNotMatch(statuses(), /Working/);
+  assert.equal(state.reads, reads + 1, "a failed write reads the list again");
+
+  state.servers = [row({ enabled: false })];
+  await click(control("Enabled: codegraph"));
+  await act(async () => refuse("no key"));
+  await click(control("Enabled: codegraph"));
+  await act(async () => refuse("no key"));
+  assert.match(alerts(), /Could not enable: no key/);
+  assert.equal(tested.mock.callCount(), 0, "a server that was not enabled is not tested");
+
+  await moreActions("codegraph");
+  await click(control("Remove codegraph"));
+  await click(control("Remove server codegraph"));
+  assert.match(alerts(), /Could not remove: locked/);
+});
+
+test("a failed Confirm is named", async (t) => {
+  await mount(t, { servers: [row({ trust: "needs_confirmation" })] });
+  t.mock.method(hub, "confirmMcpServer", async () => { throw "changed"; });
+
+  await click(control("Confirm codegraph"));
+
+  assert.match(alerts(), /Could not confirm: changed/);
+});
+
+test("a test result is dropped by a switch or a save, and shown only while the server is enabled", async (t) => {
+  const state = await mount(t, { servers: [withTools()] });
+  t.mock.method(hub, "testMcpServer", async () => ({ id: 1 }));
+  t.mock.method(hub, "updateMcpServer", async () => ({}));
+  const enabled = t.mock.method(hub, "setMcpServerEnabled", async (_id, on) => {
+    state.servers = [withTools({ enabled: on })];
+    return {};
+  });
+  const result = /Test connected in strix: 1 tool listed\./;
+  assert.equal(control("Test codegraph").getAttribute("aria-describedby"), null);
+  assert.equal(control("Test codegraph").getAttribute("title"), null);
+
+  await click(control("Test codegraph"));
+  assert.match(statuses(), result);
+  await moreActions("codegraph");
+  await click(control("Edit codegraph"));
+  await submit();
+  assert.doesNotMatch(statuses(), result);
+
+  await click(control("Test codegraph"));
+  await click(control("Enabled: codegraph"));
+  assert.deepEqual(enabled.mock.calls[0].arguments, [1, false]);
+  assert.doesNotMatch(statuses(), result);
+  const button = control("Test codegraph");
+  assert.equal(button.getAttribute("title"), "Enable the server to test it.");
+  assert.equal(document.getElementById(button.getAttribute("aria-describedby")).textContent,
+    "Enable the server to test it.");
+});
+
+test("a list that cannot be read after a test says so and keeps the rows", async (t) => {
+  const state = await mount(t, { servers: [row()] });
+  t.mock.method(hub, "testMcpServer", async () => {
+    Object.defineProperty(state, "servers", { get() { throw "Hub offline"; } });
+    return { id: 1 };
+  });
+
+  await click(control("Test codegraph"));
+
+  assert.match(statuses(), /Test connected in strix\. The tool list could not be read again\./);
+  assert.match(alerts(), /Could not load MCP servers: Hub offline/);
+  assert.equal(all("li.mcp-server").length, 1);
+  assert.ok(control("Add server"));
+});
+
+test("a locked credential store says how to use the server again", async (t) => {
+  await mount(t, { servers: [row({ trust: "credential_store_unavailable" })] });
+  assert.match(text(), /Unlock the system credential store to use or change this server\./);
+});
+
+test("the project picker names its folder, and the header buttons start closed", async (t) => {
+  await mount(t, { servers: [row()] });
+  assert.equal(field("Test in").getAttribute("title"), "/work/strix");
+  assert.equal(control("Import JSON").getAttribute("aria-expanded"), "false");
+  assert.equal(control("Add server").getAttribute("aria-expanded"), "false");
+});
+
+test("a failed project list is named, and Test waits for it", async (t) => {
+  t.mock.method(hub, "mcpServers", async () => [row()]);
+  t.mock.method(hub, "mcpServerProposals", async () => []);
+  t.mock.method(hub, "rooms", async () => { throw "Hub offline"; });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = createRoot(root());
+  t.after(async () => { await act(async () => mounted.unmount()); client.clear(); });
+  await act(async () => mounted.render(createElement(QueryClientProvider, { client }, createElement(McpServers))));
+
+  assert.match(alerts(), /Could not load projects: Hub offline/);
+  const button = control("Test codegraph");
+  assert.equal(button.disabled, true);
+  assert.equal(document.getElementById(button.getAttribute("aria-describedby")).textContent,
+    "Test waits for the project list.");
+  assert.equal(field("Test in"), undefined);
+});

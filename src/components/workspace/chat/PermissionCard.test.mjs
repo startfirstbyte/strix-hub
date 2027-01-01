@@ -157,6 +157,8 @@ test("a request to change a skill shows the whole change and offers only Allow o
 
 test("Always allow this script answers \"always\" without a rule", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  // React picks its input event support when it loads, so this comes before the first import.
+  document.oninput = null;
   const previous = new Map();
   for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -182,4 +184,119 @@ test("Always allow this script answers \"always\" without a rule", async (t) => 
   await act(async () => always.dispatchEvent(new window.Event("click", { bubbles: true })));
 
   assert.deepEqual(decided, [[1, "always", undefined, undefined]]);
+});
+
+/** Mount the card with an `onDecide` that records its arguments and stays pending until settled. */
+async function mountCard(t, change) {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  document.oninput = null;
+  const previous = new Map();
+  for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const decided = [];
+  let settle;
+  await act(async () => root.render(createElement(PermissionCard, {
+    p: { ...request, ...change },
+    onDecide: (...args) => {
+      decided.push(args);
+      settle = Promise.withResolvers();
+      return settle.promise;
+    },
+  })));
+  const button = (name) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent === name);
+  const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
+  const type = async (element, value) => {
+    element.type = element.getAttribute("type") || "text";
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, value);
+    await act(async () => element.dispatchEvent(new window.Event("input", { bubbles: true })));
+  };
+  const tick = async (element, checked) => {
+    element.type = "checkbox";
+    element.checked = checked;
+    await click(element);
+  };
+  const buttonStates = () => Array.from(document.querySelectorAll("button"), (item) => item.disabled);
+  return { document, decided, button, click, type, tick, buttonStates, finish: () => act(async () => settle.resolve()) };
+}
+
+const twoRules = { rules: [{ rule: "Bash(git status)", agy_rule: "command(git)" }, { rule: "Bash(npm test)", agy_rule: null }] };
+
+test("Allow sends the ticked rules as edited, one per line, without the deny note", async (t) => {
+  const card = await mountCard(t, twoRules);
+  const field = (label) => card.document.querySelector(`[aria-label="${label}"]`);
+  await card.type(card.document.querySelector("#perm-note-1"), "not sent with an allow");
+
+  await card.type(field("Rule 2"), "  Bash(npm run lint)  ");
+  await card.click(card.button("Allow once"));
+  assert.deepEqual(card.decided[0], [1, "once", "Bash(git status)\nBash(npm run lint)", undefined]);
+  assert.deepEqual(card.buttonStates(), [true, true, true], "no second decision while one is pending");
+  await card.finish();
+  assert.deepEqual(card.buttonStates(), [false, false, false]);
+
+  await card.tick(card.document.querySelector('input[type="checkbox"]'), false);
+  assert.equal(field("Rule 1").disabled, true);
+  await card.click(card.button("Always allow in this project"));
+  assert.deepEqual(card.decided[1], [1, "always", "Bash(npm run lint)", undefined]);
+  await card.finish();
+
+  await card.type(field("Rule 2"), "  ");
+  assert.equal(card.button("Allow once").disabled, true, "nothing is left to grant");
+  assert.equal(card.button("Always allow in this project").disabled, true);
+  assert.equal(card.button("Deny").disabled, false);
+});
+
+test("Deny sends the trimmed reason and never a rule", async (t) => {
+  const card = await mountCard(t, {});
+
+  await card.type(card.document.querySelector("#perm-note-1"), "  use npm ci  ");
+  await card.click(card.button("Deny"));
+  assert.deepEqual(card.decided[0], [1, "deny", undefined, "use npm ci"]);
+  await card.finish();
+
+  await card.type(card.document.querySelector("#perm-note-1"), "   ");
+  await card.click(card.button("Deny"));
+  assert.deepEqual(card.decided[1], [1, "deny", undefined, undefined]);
+  await card.finish();
+});
+
+test("a run that cannot be saved as a rule is allowed once with an empty rule", async (t) => {
+  const card = await mountCard(t, { rule: "", rules: [], in_turn: true });
+
+  await card.click(card.button("Allow once"));
+
+  assert.deepEqual(card.decided[0], [1, "once", "", undefined]);
+  await card.finish();
+});
+
+test("the card names its requester, and a risky one is marked", () => {
+  const plain = card({ reason: "Run the tests." });
+  assert.match(plain, /^<div class="strip" data-permission-id="1" tabindex="-1" role="group" aria-label="Permission request from Claude">/);
+  assert.match(plain, /<div><b>Claude<\/b> needs permission to run:<\/div><pre class="perm-cmd mono">npm test<\/pre><p class="perm-reason">Run the tests\.<\/p>/);
+  assert.doesNotMatch(plain, /Risky command/);
+
+  const risky = card({ dangerous: true });
+  assert.match(risky, /style="border:1px solid var\(--err\)"/);
+  assert.match(risky, /<div class="err small"><b>Risky command<\/b><\/div>/);
+  assert.deepEqual(buttons(risky), ["Allow once", "Deny"], "a risky command is never always allowed");
+});
+
+test("Antigravity preselects only the rules it can save, unless there is just one", () => {
+  const ticked = (html) => Array.from(html.matchAll(/<input type="checkbox"[^>]*>/g), ([tag]) => tag.includes("checked"));
+  assert.deepEqual(ticked(card({ provider: "antigravity", ...twoRules })), [true, false]);
+  assert.deepEqual(ticked(card(twoRules)), [true, true]);
+  const single = card({ provider: "antigravity", rule: "Read(x)" });
+  assert.match(single, /value="Read\(x\)"/);
+  assert.doesNotMatch(single, /disabled=""[^>]*value="Read\(x\)"/);
+  assert.match(single, /Not supported by Antigravity/);
 });

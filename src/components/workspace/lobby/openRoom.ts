@@ -71,6 +71,37 @@ async function applyPermissionMode(pending: PendingRoom, mode: RoomPermissionMod
   }
 }
 
+/** Upload the files that `uploaded` does not hold yet, and return those that failed. */
+async function uploadFiles(code: string, files: PendingFile[], uploaded: PendingRoom["uploaded"]) {
+  // One at a time; a failed upload does not stop the others.
+  const failed: { localId: string; name: string; error: string }[] = [];
+  for (const file of files) {
+    if (uploaded.has(file.localId) || !("file" in file.source)) continue;
+    try {
+      const up = await hub.uploadFile(code, file.name, file.mime, await fileToBase64(file.source.file));
+      uploaded.set(file.localId, up.id);
+    } catch (e) {
+      failed.push({ localId: file.localId, name: file.name, error: String(e) });
+    }
+  }
+  return failed;
+}
+
+/** Send the task and its files. A failure means the room must not be shown yet. */
+async function sendTask(code: string, text: string, fileIds: number[]): Promise<OpenFailure | null> {
+  if (fileIds.length > 0) {
+    try {
+      await hub.say(code, text, fileIds);
+    } catch (e) {
+      return { kind: "other", title: "The task could not be sent", detail: String(e) };
+    }
+  } else if (text) {
+    // Without files, a task that could not be sent waits in the room's composer.
+    await hub.say(code, text).catch(() => saveDraft(code, text));
+  }
+  return null;
+}
+
 /**
  * Create the room, set its permission, upload the files and send the task, in that order.
  * `pending` keeps the room and the uploads after a failure, so a retry neither creates a second
@@ -113,31 +144,12 @@ export async function openRoom(
   const permissionFailure = await applyPermissionMode(current, mode);
   if (permissionFailure) return { failure: permissionFailure };
 
-  // One at a time; a failed upload does not stop the others.
-  const failed: { localId: string; name: string; error: string }[] = [];
-  for (const file of files) {
-    if (uploaded.has(file.localId) || !("file" in file.source)) continue;
-    try {
-      const up = await hub.uploadFile(room.code, file.name, file.mime, await fileToBase64(file.source.file));
-      uploaded.set(file.localId, up.id);
-    } catch (e) {
-      failed.push({ localId: file.localId, name: file.name, error: String(e) });
-    }
-  }
+  const failed = await uploadFiles(room.code, files, uploaded);
   if (failed.length > 0) return { failure: { kind: "uploads", failed } };
 
   const ids = files.map((file) => uploaded.get(file.localId)).filter((id): id is number => id !== undefined);
-  const text = request.task.trim();
-  if (ids.length > 0) {
-    try {
-      await hub.say(room.code, text, ids);
-    } catch (e) {
-      return { failure: { kind: "other", title: "The task could not be sent", detail: String(e) } };
-    }
-  } else if (text) {
-    // Without files, a task that could not be sent waits in the room's composer.
-    await hub.say(room.code, text).catch(() => saveDraft(room.code, text));
-  }
+  const sendFailure = await sendTask(room.code, request.task.trim(), ids);
+  if (sendFailure) return { failure: sendFailure };
   pending.current = null;
   return { room };
 }

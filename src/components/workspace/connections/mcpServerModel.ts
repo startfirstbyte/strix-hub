@@ -212,6 +212,30 @@ export function isValidEnvName(name: string): boolean {
   return ENV_NAME.test(name) && !name.toUpperCase().startsWith("STRIX_");
 }
 
+/** What stops a filled variable row from being sent. `saved` means the Hub already holds a value for the name. */
+function envProblem({ name, value }: EnvRow, saved: boolean, repeated: boolean): string | undefined {
+  if (!isValidEnvName(name)) return "A variable name uses letters, digits and _, does not start with a digit or STRIX_.";
+  if (repeated) return `${name} appears more than once.`;
+  if (!value && !saved) return `Enter a value for ${name}.`;
+  return undefined;
+}
+
+/** The variables the form stands for, with the first problem among them. A saved value left blank is sent as null. */
+function envDraft(rows: readonly EnvRow[], savedNames: readonly string[]) {
+  const env: [string, string | null][] = [];
+  const names = new Set<string>();
+  let error: string | undefined;
+  for (const row of rows) {
+    const { name, value } = row;
+    if (!name && !value) continue;
+    const saved = savedNames.includes(name);
+    error ??= envProblem(row, saved, names.has(name));
+    names.add(name);
+    env.push([name, value === "" && saved ? null : value]);
+  }
+  return { env: Object.fromEntries(env), error };
+}
+
 /** The request the form stands for, and what stops it from being sent. `server` is the one being edited. */
 export function draftFrom(
   form: McpFormValues,
@@ -226,27 +250,14 @@ export function draftFrom(
   const command = server && form.command === server.command ? server.command : form.command.trim();
   if (!command.trim()) errors.command = "Enter a command.";
 
-  const env: [string, string | null][] = [];
-  const names = new Set<string>();
-  for (const { name, value } of form.env) {
-    if (!name && !value) continue;
-    const saved = server?.env_names.includes(name) ?? false;
-    if (!isValidEnvName(name)) {
-      errors.env ??= "A variable name uses letters, digits and _, does not start with a digit or STRIX_.";
-    } else if (names.has(name)) {
-      errors.env ??= `${name} appears more than once.`;
-    } else if (!value && !saved) {
-      errors.env ??= `Enter a value for ${name}.`;
-    }
-    names.add(name);
-    env.push([name, value === "" && saved ? null : value]);
-  }
+  const { env, error: envError } = envDraft(form.env, server?.env_names ?? []);
+  if (envError) errors.env = envError;
 
   // Lines cannot hold every saved argument (an empty one, or one with a line break), and a changed
   // argument resets the tool permissions, so untouched text sends the saved list.
   const args = server && form.argsText === server.args.join("\n") ? server.args : parseArgs(form.argsText);
   return {
-    draft: { name: form.name, command, args, shared: form.shared, env: Object.fromEntries(env) },
+    draft: { name: form.name, command, args, shared: form.shared, env },
     errors,
   };
 }

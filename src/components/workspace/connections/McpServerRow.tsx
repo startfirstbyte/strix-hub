@@ -67,6 +67,30 @@ function TestAndEnable({ name, enabled, pending, hasProject, testHint, offHint, 
   );
 }
 
+/** What explains a Test button that is off: `testHint` is the id of that text, `offHint` the text for a switched off server. */
+function testHints(usable: McpValidServer | null, project: TestProject | null, projectHintId: string, offId: string) {
+  const noProjectHint = project ? undefined : projectHintId;
+  return {
+    testHint: usable?.enabled ? noProjectHint : offId,
+    offHint: usable && !usable.enabled ? "Enable the server to test it." : undefined,
+  };
+}
+
+/** Live status of the row: the running action, else the result of the last test of an enabled server. */
+function RowStatus({ pending, tested, usable }: { pending: boolean; tested: Tested; usable: McpValidServer | null }) {
+  const count = usable ? (listedTools(usable)?.length ?? 0) : 0;
+  return (
+    <div role="status" className="small">
+      {pending && "Working…"}
+      {!pending && tested && usable?.enabled && (
+        tested.count
+          ? `Test connected in ${tested.project}: ${toolCountText(count)} listed.`
+          : `Test connected in ${tested.project}. The tool list could not be read again.`
+      )}
+    </div>
+  );
+}
+
 export default function McpServerRow({ server, project, projectHintId, refresh, onRemoved }: {
   server: McpServer;
   /** Where Test runs the server; `null` while no project is available. */
@@ -139,10 +163,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
     editButton.current?.focus();
   }
 
-  const noProjectHint = project ? undefined : projectHintId;
-  const testHint = usable?.enabled ? noProjectHint : `${id}-off`;
-  const offHint = usable && !usable.enabled ? "Enable the server to test it." : undefined;
-  const count = usable ? (listedTools(usable)?.length ?? 0) : 0;
+  const { testHint, offHint } = testHints(usable, project, projectHintId, `${id}-off`);
   const removeAction = (
     <button ref={removeButton} type="button" className="btn-sm" aria-label={`Remove ${name}`}
       aria-expanded={removing} disabled={action.pending} onClick={() => setRemoving(true)}>
@@ -206,14 +227,7 @@ export default function McpServerRow({ server, project, projectHintId, refresh, 
           }} />
       )}
 
-      <div role="status" className="small">
-        {action.pending && "Working…"}
-        {!action.pending && tested && usable?.enabled && (
-          tested.count
-            ? `Test connected in ${tested.project}: ${toolCountText(count)} listed.`
-            : `Test connected in ${tested.project}. The tool list could not be read again.`
-        )}
-      </div>
+      <RowStatus pending={action.pending} tested={tested} usable={usable} />
       <McpActionError error={action.error} onDismiss={action.dismiss} />
 
       {editing && usable && (

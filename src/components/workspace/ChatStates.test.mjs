@@ -1235,3 +1235,296 @@ test("a dependency wait opens a blocking task that is scrolled out of a long cha
   await act(async () => taskRow(2).querySelector(".task-status .task-link").click());
   assert.equal(taskRow(1).open, true);
 });
+
+/** Dispatches a keydown and returns the event, to read whether the app took the key. */
+async function pressKey(element, key, fields = {}) {
+  const event = new window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(event, { key, ...fields });
+  await act(async () => element.dispatchEvent(event));
+  return event;
+}
+const clickElement = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
+
+/** linkedom keeps no focus or selection; record focus calls and run frames at once. */
+function trackFocus(t) {
+  const focused = [];
+  window.HTMLElement.prototype.focus = function focus() {
+    focused.push(this);
+  };
+  window.HTMLElement.prototype.setSelectionRange = () => {};
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => callback();
+  t.after(() => {
+    delete window.HTMLElement.prototype.focus;
+    delete window.HTMLElement.prototype.setSelectionRange;
+    globalThis.requestAnimationFrame = frame;
+  });
+  return focused;
+}
+
+/** linkedom lacks the native dialog API. */
+function stubDialog(t) {
+  const create = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (name, ...args) => {
+    const element = create(name, ...args);
+    if (name === "dialog") element.showModal = () => element.setAttribute("open", "");
+    return element;
+  });
+}
+
+test("Enter sends the message, while Shift+Enter, composing and an empty message do not", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const say = t.mock.method(hub, "say", async () => ({}));
+  await renderChat(t);
+
+  await typeMessage("   ");
+  assert.equal(sendButton().disabled, true);
+  assert.equal((await pressKey(messageBox(), "Enter")).defaultPrevented, true);
+  await typeMessage(" hello ");
+  assert.equal(sendButton().disabled, false);
+  assert.equal((await pressKey(messageBox(), "Enter", { shiftKey: true })).defaultPrevented, false);
+  assert.equal((await pressKey(messageBox(), "Enter", { isComposing: true })).defaultPrevented, false);
+  assert.equal((await pressKey(messageBox(), "a")).defaultPrevented, false);
+  assert.equal(say.mock.callCount(), 0);
+
+  assert.equal((await pressKey(messageBox(), "Enter")).defaultPrevented, true);
+  assert.deepEqual(say.mock.calls[0].arguments, ["demo", "hello", []]);
+  assert.equal(messageBox().value, "");
+});
+
+test("a send error can be dismissed, and focus goes back to the message box", async (t) => {
+  const focused = trackFocus(t);
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "say", async () => { throw new Error("Hub is down"); });
+  await renderChat(t);
+
+  await typeMessage("hello");
+  await submit();
+  const alert = document.querySelector('.composer [role="alert"]');
+  assert.equal(alert.textContent, "Error: Hub is down ");
+  assert.equal(alert.getAttribute("style"), "margin:0 0 6px");
+
+  await clickElement(document.querySelector('[aria-label="Dismiss error"]'));
+  // Compare first: a failed `assert.equal` prints the element with its whole DOM and React tree, which exhausts memory.
+  assert.ok(document.querySelector('[aria-label="Dismiss error"]') === null, "the send error is dismissed");
+  assert.equal(focused.at(-1), messageBox());
+});
+
+test("the permission mode hints under the box, and a mode being saved holds the message", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const say = t.mock.method(hub, "say", async () => ({}));
+  let saving = false;
+  const mode = (change) => ({
+    value: "auto", disabled: false, saving: false, working: false, error: null,
+    onSelect() {}, onGrantFullAccess() {}, isSaving: () => saving, ...change,
+  });
+  const { render } = await renderChat(t, { permissionMode: mode({}) });
+  const hint = () => document.querySelector(".composer-hint");
+  assert.equal(hint(), null);
+
+  await render({ permissionMode: mode({ working: true }) });
+  assert.equal(hint().textContent, "Permission mode changes apply to the next turn.");
+  assert.equal(hint().getAttribute("role"), null);
+  await render({ permissionMode: mode({ working: true, error: "Could not save" }) });
+  assert.equal(document.querySelectorAll(".composer-hint").length, 1);
+  assert.equal(hint().textContent, "Could not save");
+  assert.equal(hint().className, "composer-hint err");
+  assert.equal(hint().getAttribute("role"), "alert");
+
+  await typeMessage("hello");
+  await render({ permissionMode: mode({ saving: true }) });
+  assert.equal(sendButton().disabled, true);
+  saving = true;
+  await submit();
+  assert.equal(say.mock.callCount(), 0);
+  assert.equal(messageBox().value, "hello");
+});
+
+test("the attach menu closes with Escape and before either choice", async (t) => {
+  const focused = trackFocus(t);
+  stubDialog(t);
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "projectFiles", async () => ({ entries: [], truncated: false }));
+  const { render } = await renderChat(t);
+  const menu = () => document.querySelector(".project-attach-menu");
+  const project = () => button("From project folder");
+
+  assert.equal(project().disabled, true);
+  assert.equal(document.getElementById(project().getAttribute("aria-describedby")).textContent,
+    "Set a project folder for this room to link files.");
+
+  menu().open = false;
+  await pressKey(menu(), "Escape");
+  assert.equal(focused.length, 0, "a closed menu leaves Escape alone");
+  menu().open = true;
+  await pressKey(menu(), "Enter");
+  assert.equal(menu().open, true);
+  await pressKey(menu(), "Escape");
+  assert.equal(menu().open, false);
+  assert.equal(focused.at(-1), messageBox());
+
+  let chosen = 0;
+  document.querySelector('input[type="file"]').click = () => { chosen += 1; };
+  menu().open = true;
+  await clickElement(button("From this computer"));
+  assert.equal(menu().open, false);
+  assert.equal(chosen, 1);
+
+  await render({ hasFolder: true });
+  assert.equal(project().disabled, false);
+  assert.equal(project().getAttribute("aria-describedby"), null);
+  assert.doesNotMatch(text(), /Set a project folder/);
+  menu().open = true;
+  await clickElement(project());
+  assert.equal(menu().open, false);
+  assert.ok(document.querySelector("dialog.project-picker"));
+  await clickElement(document.querySelector('dialog [aria-label="Close"]'));
+  assert.equal(document.querySelector("dialog.project-picker"), null);
+  assert.equal(focused.at(-1), messageBox());
+});
+
+test("a sensitive project file is linked only after it is confirmed", async (t) => {
+  trackFocus(t);
+  stubDialog(t);
+  t.mock.method(hub, "messages", async () => []);
+  const entry = (name, sensitive) => ({ path: name, name, dir: false, bytes: 2, sensitive });
+  t.mock.method(hub, "projectFiles", async () => ({ entries: [entry(".env", true), entry("a.md", false)], truncated: false }));
+  const link = t.mock.method(hub, "linkFile", async (_code, path) => ({ id: path === "a.md" ? 1 : 2, linked: true }));
+  await renderChat(t, { hasFolder: true });
+  const row = (name) => document.querySelector(`[data-project-row] [title="${name}"]`).closest("button");
+  const pick = async () => {
+    await clickElement(button("From project folder"));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    await clickElement(row(".env"));
+    await clickElement(row("a.md"));
+    await clickElement(button("Add files"));
+  };
+  const confirmation = () => document.querySelector('dialog[aria-labelledby="sensitive-files-title"]');
+
+  await pick();
+  assert.equal(document.querySelector('[aria-labelledby="project-picker-title"]'), null);
+  assert.equal(confirmation().querySelector("h2").textContent, "Link sensitive file?");
+  assert.deepEqual(Array.from(confirmation().querySelectorAll("li"), (item) => item.textContent), [".env"]);
+  await clickElement(button("Cancel"));
+  assert.equal(confirmation(), null);
+  assert.equal(link.mock.callCount(), 0);
+
+  await pick();
+  await clickElement(button("Link files"));
+  assert.equal(confirmation(), null);
+  assert.deepEqual(link.mock.calls.map((call) => call.arguments), [["demo", ".env", true], ["demo", "a.md", true]]);
+});
+
+const mentionMembers = ["Claude", "Claude 2"].map((label, i) => ({
+  id: i + 1, label, app: "claude_code", status: "active", labels: [],
+}));
+const options = () => Array.from(document.querySelectorAll('.suggest-bar [role="option"]'));
+const selected = () => options().map((option) => option.getAttribute("aria-selected") === "true");
+
+test("the mention list is driven by the arrows, Enter and Tab without sending", async (t) => {
+  trackFocus(t);
+  t.mock.method(hub, "messages", async () => []);
+  const say = t.mock.method(hub, "say", async () => ({}));
+  await renderChat(t, { members: mentionMembers });
+
+  await typeMessage("ask @cl");
+  assert.deepEqual(selected(), [true, false]);
+  for (const [key, expected] of [["ArrowDown", [false, true]], ["ArrowDown", [true, false]], ["ArrowUp", [false, true]]]) {
+    assert.equal((await pressKey(messageBox(), key)).defaultPrevented, true, key);
+    assert.deepEqual(selected(), expected);
+  }
+  assert.equal((await pressKey(messageBox(), "Enter", { shiftKey: true })).defaultPrevented, false);
+  assert.equal((await pressKey(messageBox(), "ArrowDown", { isComposing: true })).defaultPrevented, false);
+  assert.equal((await pressKey(messageBox(), "ArrowLeft")).defaultPrevented, false);
+  assert.equal(messageBox().value, "ask @cl");
+  assert.equal((await pressKey(messageBox(), "Enter")).defaultPrevented, true);
+  assert.equal(messageBox().value, "ask @Claude2 ");
+  assert.equal(options().length, 0);
+
+  await typeMessage("@cl");
+  assert.deepEqual(selected(), [true, false], "typing starts at the first match again");
+  assert.equal((await pressKey(messageBox(), "Tab")).defaultPrevented, true);
+  assert.equal(messageBox().value, "@Claude ");
+  assert.equal(say.mock.callCount(), 0);
+});
+
+test("Escape hides the mention list until the caret leaves that mention", async (t) => {
+  trackFocus(t);
+  t.mock.method(hub, "messages", async () => []);
+  const say = t.mock.method(hub, "say", async () => ({}));
+  await renderChat(t, { members: mentionMembers });
+
+  await typeMessage("@cl");
+  assert.equal((await pressKey(messageBox(), "Escape")).defaultPrevented, true);
+  assert.equal(options().length, 0);
+  assert.equal((await pressKey(messageBox(), "ArrowDown")).defaultPrevented, false);
+  await typeMessage("@cla");
+  assert.equal(options().length, 0, "the same mention stays dismissed");
+
+  await typeMessage("hi ");
+  await typeMessage("@cla");
+  assert.equal(options().length, 2);
+  await pressKey(messageBox(), "Escape");
+  await pressKey(messageBox(), "Enter");
+  assert.deepEqual(say.mock.calls[0].arguments, ["demo", "@cla", []]);
+});
+
+test("project files and Browse follow the members in the mention list", async (t) => {
+  trackFocus(t);
+  stubDialog(t);
+  t.mock.method(hub, "messages", async () => []);
+  const entry = (path, dir = false) => ({ path, name: path.split("/").at(-1), dir, bytes: 2 });
+  const read = t.mock.method(hub, "projectFiles", async () => ({
+    entries: [entry("docs", true), entry("docs/claims.md"), entry("src/class.ts")], truncated: false,
+  }));
+  const link = t.mock.method(hub, "linkFile", async () => ({ id: 1, linked: true }));
+  await renderChat(t, { members: mentionMembers, hasFolder: true });
+  const lookup = () => act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+  const names = () => options().map((option) => option.querySelector("b")?.textContent ?? option.textContent);
+
+  await typeMessage("@");
+  await lookup();
+  assert.equal(read.mock.callCount(), 0, "nothing is searched before a query");
+  assert.deepEqual(names(), ["@Claude", "@Claude 2", "Browse project folder…"]);
+
+  await typeMessage("see @cla");
+  await lookup();
+  assert.deepEqual(read.mock.calls[0].arguments, ["demo", "", "cla", false]);
+  assert.deepEqual(names(), ["@Claude", "@Claude 2", "claims.md", "class.ts", "Browse project folder…"]);
+
+  await pressKey(messageBox(), "ArrowUp");
+  assert.deepEqual(selected(), [false, false, false, false, true]);
+  await pressKey(messageBox(), "Enter");
+  assert.ok(document.querySelector("dialog.project-picker"));
+  assert.equal(options().length, 0, "the picker dismisses the mention list");
+  await clickElement(document.querySelector('dialog [aria-label="Close"]'));
+
+  await typeMessage("");
+  await typeMessage("see @cla");
+  await lookup();
+  await clickElement(options()[3]);
+  assert.equal(messageBox().value, "see @class.ts ");
+  assert.equal(link.mock.calls[0].arguments[1], "src/class.ts");
+});
+
+test("the mention list holds at most five files, and a room without a folder searches none", async (t) => {
+  trackFocus(t);
+  t.mock.method(hub, "messages", async () => []);
+  const entries = Array.from({ length: 7 }, (_, i) => ({ path: `c${i}.md`, name: `c${i}.md`, dir: false, bytes: 2 }));
+  const read = t.mock.method(hub, "projectFiles", async () => ({ entries, truncated: false }));
+  const { render } = await renderChat(t, { members: mentionMembers });
+  const lookup = () => act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+
+  await typeMessage("@c");
+  await lookup();
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(options().length, 2);
+
+  await render({ hasFolder: true });
+  await lookup();
+  assert.equal(options().length, 2 + 5 + 1);
+
+  await typeMessage("@zz");
+  await lookup();
+  assert.equal(options().length, 5 + 1, "files and Browse stay when no member matches");
+});

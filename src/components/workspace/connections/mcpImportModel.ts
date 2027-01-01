@@ -55,22 +55,27 @@ export function initialChoice(source: string, servers: McpServer[]): Choice {
   return { name: source, selected: !servers.some((server) => server.name === source) };
 }
 
+/** What stops an entry from being imported under `name`; empty when nothing does. */
+function nameProblem(name: string, { existing, replace, replaceDigest, duplicate }: {
+  existing: McpServer | undefined;
+  replace: number | undefined;
+  replaceDigest: string | undefined;
+  duplicate: boolean;
+}): string {
+  if (!isValidServerName(name)) return "Rename using 1–32 lowercase letters, digits, _ or -. The name strix is reserved.";
+  if (existing && replace === undefined) return "Name in use. Skip or rename this entry.";
+  if (replaceDigest !== undefined && !existing) return "Server removed. Review the name again.";
+  return duplicate ? "Duplicate name in the selection." : "";
+}
+
 export function planImport(entries: Entry[], choices: Choice[], servers: McpServer[]) {
   return entries.map((item, index) => {
     const { name, selected, replaceDigest } = choices[index];
     const existing = servers.find((server) => server.name === name);
     const target = existing?.trust === "trusted" ? existing : undefined;
     const replace = target && target.digest === replaceDigest ? target.id : undefined;
-    let error = "";
-    if (!isValidServerName(name)) {
-      error = "Rename using 1–32 lowercase letters, digits, _ or -. The name strix is reserved.";
-    } else if (existing && replace === undefined) {
-      error = "Name in use. Skip or rename this entry.";
-    } else if (replaceDigest !== undefined && !existing) {
-      error = "Server removed. Review the name again.";
-    } else if (choices.some((other, i) => i !== index && other.selected && other.name === name && "draft" in entries[i])) {
-      error = "Duplicate name in the selection.";
-    }
+    const duplicate = choices.some((other, i) => i !== index && other.selected && other.name === name && "draft" in entries[i]);
+    const error = nameProblem(name, { existing, replace, replaceDigest, duplicate });
     const draft = selected && !error && "draft" in item
       ? { ...item.draft, name, shared: target?.shared ?? false }
       : undefined;

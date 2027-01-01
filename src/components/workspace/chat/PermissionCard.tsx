@@ -133,6 +133,43 @@ function RuleEditor({ p, rules, agy, onPatch }: {
   );
 }
 
+/** What a card can offer for its request: its title, and whether a rule can be edited or only a run allowed. */
+function ruleOffer(p: PermissionRequest, agy: boolean) {
+  // The Hub never saves a rule for its own cards; `script_trust` says whether a script run can be always allowed.
+  const hubTitle = HUB_TITLES[p.tool_name];
+  // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
+  const noRule = !!hubTitle || (!p.rules.length && !p.rule.trim());
+  // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
+  const denyOnly = p.dangerous && (agy || p.provider_approval);
+  // There are no rules, but Claude is waiting in line for the Hub to run this time.
+  const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
+  return { hubTitle, noRule, denyOnly, onceNoRule };
+}
+
+function DecisionButtons({ p, offer: { noRule, denyOnly, onceNoRule }, busy, hasRules, onDecide }: {
+  p: PermissionRequest;
+  offer: ReturnType<typeof ruleOffer>;
+  busy: boolean;
+  /** A rule is ticked and not empty, so there is something to grant. */
+  hasRules: boolean;
+  onDecide: (decision: PermissionDecision) => void;
+}) {
+  const byRule = !denyOnly && !noRule;
+  return (
+    <div className="row" style={{ flexWrap: "wrap" }}>
+      {onceNoRule && <button className="pri" disabled={busy} onClick={() => onDecide("once")}>{p.tool_name === SKILL_SCRIPT_ADD_TOOL ? "Save script" : "Allow once"}</button>}
+      {byRule && <button className="pri" disabled={busy || !hasRules} onClick={() => onDecide("once")}>Allow once</button>}
+      {byRule && !p.dangerous && !p.once_only && (
+        <button className="btn" disabled={busy || !hasRules} onClick={() => onDecide("always")}>Always allow in this project</button>
+      )}
+      {p.tool_name === SKILL_SCRIPT_TOOL && p.script_trust && (
+        <button className="btn" disabled={busy} onClick={() => onDecide("always")}>Always allow this script</button>
+      )}
+      <button className="btn" disabled={busy} onClick={() => onDecide("deny")}>Deny</button>
+    </div>
+  );
+}
+
 /**
  * License card: the merge command is divided into multiple rules, each one selecting and modifying cells;
  * The user chooses the rules they want to grant and then clicks Allow once / Always / Deny.
@@ -149,18 +186,10 @@ export default function PermissionCard(props: {
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
-  // The Hub never saves a rule for its own cards; `script_trust` says whether a script run can be always allowed.
-  const scriptRun = p.tool_name === SKILL_SCRIPT_TOOL;
-  const scriptAdd = p.tool_name === SKILL_SCRIPT_ADD_TOOL;
-  const hubTitle = HUB_TITLES[p.tool_name];
-  // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
-  const noRule = !!hubTitle || (!p.rules.length && !p.rule.trim());
+  const offer = ruleOffer(p, agy);
+  const { hubTitle, noRule, denyOnly, onceNoRule } = offer;
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
-  const denyOnly = p.dangerous && (agy || p.provider_approval);
-  // There are no rules, but Claude is waiting in line for the Hub to run this time.
-  const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
 
   function patch(i: number, change: Partial<EditableRule>) {
@@ -193,17 +222,7 @@ export default function PermissionCard(props: {
       )}
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
-      <div className="row" style={{ flexWrap: "wrap" }}>
-        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>{scriptAdd ? "Save script" : "Allow once"}</button>}
-        {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
-        {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
-          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
-        )}
-        {scriptRun && p.script_trust && (
-          <button className="btn" disabled={busy} onClick={() => void go("always")}>Always allow this script</button>
-        )}
-        <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
-      </div>
+      <DecisionButtons p={p} offer={offer} busy={busy} hasRules={chosen.length > 0} onDecide={(decision) => void go(decision)} />
     </div>
   );
 }
