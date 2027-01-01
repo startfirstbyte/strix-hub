@@ -15,4 +15,5 @@ Use this index to distinguish recorded decisions and their implementation status
 - [Room Worktree Proposal](room-worktree-proposal.md) lets New Room create a Git worktree, so two rooms of one project can write at the same time.
 - [Waiting Reply Proposal](waiting-reply-proposal.md) sends a queued message to a separate read-only run of the agent.
 - [Turn Lane Proposal](turn-lane-proposal.md) starts every chat turn read-only, lets the agent ask for write access, and lets it edit a skill with approval.
+- [Apply Permission Mode Now Proposal](apply-permission-mode-now-proposal.md) stops a running write turn and continues it in the same session with the room's new permission mode.
 - [Local MCP Gateway Proposal](mcp-local-gateway-proposal.md) lets the Hub connect to local MCP servers and offer their tools to every provider under one policy ([#15](https://github.com/startfirstbyte/strix-hub/issues/15)).

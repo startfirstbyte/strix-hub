@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2027-01-01
+
+- You can now [change the permission mode during a turn](domain/permissions.md#change-the-mode-during-a-turn). **Apply now** under the message box stops the current step and continues in the same session. Choosing **Auto** while Full access is on continues the turn in Auto; **Revoke Full access** still stops it.
+
 ## 2026-12-31
 
 - A chat request now starts [read-only and asks for write access](domain/agent-execution.md#turn-scheduling-timeouts-and-retries) only when it needs to change files, so it no longer waits behind another agent. An agent can also [change a skill](domain/permissions.md) after you allow it.
