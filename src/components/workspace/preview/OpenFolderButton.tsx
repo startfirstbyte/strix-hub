@@ -3,17 +3,15 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 /** Shows the file in the OS file manager without opening or running it. */
 export default function OpenFolderButton({ path, className }: { path: string; className: string }) {
-  // Kept with its path, so a failure is never shown for another file.
-  const [failure, setFailure] = useState<{ path: string; reason: string } | null>(null);
-  const reason = failure?.path === path ? failure.reason : null;
+  const [reason, setReason] = useState<string | null>(null);
 
   async function reveal() {
     try {
       await revealItemInDir(path);
-      setFailure(null);
+      setReason(null);
     } catch (error) {
       console.warn("Could not open folder", path, error);
-      setFailure({ path, reason: String(error) });
+      setReason(String(error));
     }
   }
 
