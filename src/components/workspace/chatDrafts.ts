@@ -2,11 +2,24 @@ import { SIDE_PANELS_PREFIX } from "../../lib/viewMemory.ts";
 
 const DRAFT_PREFIX = "strix.draft.";
 const draftKey = (code: string) => `${DRAFT_PREFIX}${code}`;
+/** Restoring a draft of megabytes freezes the window on every start, so a longer one is not kept. */
+const MAX_STORED_CHARS = 100_000;
 const revisions = new Map<string, symbol>();
+
+/** Text over the limit, which an earlier version may have stored, reads as empty. */
+function readStored(key: string): string {
+  const text = localStorage.getItem(key) ?? "";
+  return text.length > MAX_STORED_CHARS ? "" : text;
+}
+
+function writeStored(key: string, text: string) {
+  if (text && text.length <= MAX_STORED_CHARS) localStorage.setItem(key, text);
+  else localStorage.removeItem(key);
+}
 
 function readDraft(code: string): string | undefined {
   try {
-    return localStorage.getItem(draftKey(code)) ?? "";
+    return readStored(draftKey(code));
   } catch {
     return undefined;
   }
@@ -19,8 +32,7 @@ export function loadDraft(code: string): string {
 export function saveDraft(code: string, text: string) {
   revisions.set(code, Symbol());
   try {
-    if (text) localStorage.setItem(draftKey(code), text);
-    else localStorage.removeItem(draftKey(code));
+    writeStored(draftKey(code), text);
   } catch {
     // The composer still holds the draft when local storage is unavailable.
   }
@@ -63,7 +75,7 @@ const NEW_ROOM_TASK_KEY = "strix.newRoomTask";
 
 export function loadNewRoomTask(): string {
   try {
-    return localStorage.getItem(NEW_ROOM_TASK_KEY) ?? "";
+    return readStored(NEW_ROOM_TASK_KEY);
   } catch {
     return "";
   }
@@ -71,8 +83,7 @@ export function loadNewRoomTask(): string {
 
 export function saveNewRoomTask(text: string) {
   try {
-    if (text) localStorage.setItem(NEW_ROOM_TASK_KEY, text);
-    else localStorage.removeItem(NEW_ROOM_TASK_KEY);
+    writeStored(NEW_ROOM_TASK_KEY, text);
   } catch {
     // The Lobby still holds the task when local storage is unavailable.
   }

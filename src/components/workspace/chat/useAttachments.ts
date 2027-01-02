@@ -7,6 +7,7 @@ import {
   roomDraft,
   subscribeAttachmentDrafts,
 } from "./attachmentDrafts";
+import { splitPastedImages } from "./pastedImages";
 import { useFileDrop } from "./useFileDrop";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -69,7 +70,16 @@ function normalizePastedName(file: File, index: number): string {
   return index > 0 ? `pasted-${stamp}-${index + 1}.${ext}` : `pasted-${stamp}.${ext}`;
 }
 
-/** The files to attach from a paste. Keeps the browser from also inserting them as text. */
+/** Insert text at the caret as if it was typed, so the controlled textarea sees the change. */
+function insertText(input: HTMLTextAreaElement, text: string) {
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, "end");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/**
+ * The files to attach from a paste. Keeps the browser from also inserting them as text. A picture copied
+ * as a data URL becomes a file, and only the text around it is inserted.
+ */
 export function filesFromPaste(e: ClipboardEvent<HTMLTextAreaElement>): File[] {
   const dt = e.clipboardData;
   if (!dt) return [];
@@ -86,9 +96,15 @@ export function filesFromPaste(e: ClipboardEvent<HTMLTextAreaElement>): File[] {
     files.push(...Array.from(dt.files));
   }
   // The Word/Excel part has both the letter and the image to the letter area: just the letter.
-  const hasText = !!dt.getData("text/plain");
-  const attach = hasText ? files.filter((f) => !isClipboardRender(f)) : files;
-  if (attach.length && !hasText) e.preventDefault();
+  const text = dt.getData("text/plain");
+  const attach = text ? files.filter((f) => !isClipboardRender(f)) : files;
+  const { images, rest } = splitPastedImages(text);
+  if (images.length) {
+    e.preventDefault();
+    if (rest) insertText(e.currentTarget, rest);
+    return [...attach, ...images];
+  }
+  if (attach.length && !text) e.preventDefault();
   return attach;
 }
 
