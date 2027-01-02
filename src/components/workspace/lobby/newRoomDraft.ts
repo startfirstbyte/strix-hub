@@ -7,9 +7,15 @@ import type { OpenFailure, PendingRoom } from "./openRoom";
 /** `notice` reports a problem that opening the room again would not solve, so it is only dismissed. */
 export type LobbyFailure = OpenFailure | { kind: "notice"; title: string; detail: string };
 
+/** Where the new room will open: the last used folder, General chat without a folder, or an explicit folder. */
+export type NewRoomTarget =
+  | { readonly kind: "default" }
+  | { readonly kind: "general" }
+  | { readonly kind: "folder"; readonly path: string };
+
 export interface NewRoomDraft {
-  /** Null until the user or a project shortcut picks a folder; the Lobby then shows the last used one. */
-  readonly folder: string | null;
+  /** Explicit room destination so General never falls back to the last used folder. */
+  readonly target: NewRoomTarget;
   readonly worktree: boolean;
   /** Null until the user changes the team. */
   readonly choice: { providers: Provider[]; master: Provider | null } | null;
@@ -20,7 +26,9 @@ export interface NewRoomDraft {
   readonly opening: boolean;
 }
 
-const EMPTY_DRAFT: NewRoomDraft = { folder: null, worktree: false, choice: null, files: [], failure: null, opening: false };
+const EMPTY_DRAFT: NewRoomDraft = {
+  target: { kind: "default" }, worktree: false, choice: null, files: [], failure: null, opening: false,
+};
 let draft = EMPTY_DRAFT;
 const listeners = new Set<() => void>();
 
@@ -60,7 +68,7 @@ export function removeNewRoomFiles(localIds: ReadonlySet<string>) {
 /** The room was opened: the next one starts from the defaults again. */
 export function completeNewRoom(sent: readonly PendingFile[]) {
   removeNewRoomFiles(new Set(sent.map((file) => file.localId)));
-  updateNewRoomDraft({ folder: null, worktree: false, choice: null, failure: null });
+  updateNewRoomDraft({ target: { kind: "default" }, worktree: false, choice: null, failure: null });
 }
 
 /**

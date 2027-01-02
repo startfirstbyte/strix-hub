@@ -958,3 +958,40 @@ async fn a_second_request_for_a_script_that_waits_for_approval_is_refused() {
     let (first, ()) = tokio::join!(s.run(), second);
     assert!(first.is_err());
 }
+
+#[tokio::test]
+async fn general_room_runs_skill_script() {
+    let Some(script) = marker_script() else {
+        return;
+    };
+    let source = Session::new(script);
+    let room = source.hub.create_test_general_room();
+    let scratch = source.hub.room_storage_folder(room.id).unwrap().unwrap();
+    let s = Session::join(
+        source.hub.clone(),
+        source.directory.clone(),
+        room.code,
+        Provider::Codex,
+        source.skill_id,
+        script.0,
+    );
+    let error = s
+        .hub
+        .add_skill_script(&s.key, s.skill_id, "file.sh")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no project folder"), "{error}");
+    s.run_answering(|card| s.decide(card, "once"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("result.txt"))
+            .unwrap()
+            .trim(),
+        "from skill"
+    );
+    assert_eq!(s.count("skill_script_trusts"), 0);
+    s.hub.turn_exits.lock().unwrap()[&s.id].cancel();
+    s.hub.delete_room(&s.room).await.unwrap();
+    std::fs::remove_dir(scratch.parent().unwrap()).unwrap();
+}

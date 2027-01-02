@@ -34,14 +34,27 @@ export interface PermissionModeMenuProps {
   onRevokeFullAccess?: () => void;
   /** Set only for a room that does not exist yet: the folder it will open in, or null before one is chosen. */
   newRoomFolder?: string | null;
+  /** True on New Room when the room will open as a General chat without a folder. */
+  newRoomGeneral?: boolean;
   disabled?: boolean;
 }
 
 const joinNames = (writers: Pick<Member, "label">[]) => writers.map((writer) => writer.label).join(", ");
 
-function FullAccessConfirm({ writers, newRoomFolder, onCancel, onConfirm }: {
+function confirmNote(newRoomGeneral: boolean | undefined, newRoomFolder: string | null | undefined): string {
+  if (newRoomGeneral) {
+    return "Writers can reach files anywhere on this computer. Starts when the room opens. Lasts until you revoke it or Strix restarts.";
+  }
+  if (newRoomFolder !== undefined) {
+    return "Starts when the room opens. Lasts until you revoke it or Strix restarts.";
+  }
+  return "Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns.";
+}
+
+function FullAccessConfirm({ writers, newRoomFolder, newRoomGeneral, onCancel, onConfirm }: {
   writers: Pick<Member, "label">[];
   newRoomFolder: string | null | undefined;
+  newRoomGeneral: boolean | undefined;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -58,16 +71,17 @@ function FullAccessConfirm({ writers, newRoomFolder, onCancel, onConfirm }: {
           No eligible writer is available for Full access.
         </div>
       )}
-      {typeof newRoomFolder === "string" && (
+      {newRoomGeneral && (
+        <div className="permission-mode-target">
+          Room: <strong>General chat</strong>
+        </div>
+      )}
+      {!newRoomGeneral && typeof newRoomFolder === "string" && (
         <div className="permission-mode-target">
           Folder: <strong>{newRoomFolder}</strong>
         </div>
       )}
-      <p className="permission-mode-note">
-        {newRoomFolder !== undefined
-          ? "Starts when the room opens. Lasts until you revoke it or Strix restarts."
-          : "Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns."}
-      </p>
+      <p className="permission-mode-note">{confirmNote(newRoomGeneral, newRoomFolder)}</p>
       <div className="permission-mode-actions">
         <button type="button" className="btn small permission-mode-cancel" onClick={onCancel}>Cancel</button>
         <button type="button" className="btn small pri" disabled={!hasEligibleWriters} onClick={onConfirm}>
@@ -116,6 +130,7 @@ export default function PermissionModeMenu({
   onGrantFullAccess,
   onRevokeFullAccess,
   newRoomFolder,
+  newRoomGeneral,
   disabled,
 }: PermissionModeMenuProps) {
   const [open, setOpen] = useState(false);
@@ -232,6 +247,7 @@ export default function PermissionModeMenu({
           }}>
           {confirmingFullAccess ? (
             <FullAccessConfirm writers={fullAccessWriters} newRoomFolder={newRoomFolder}
+              newRoomGeneral={newRoomGeneral}
               onCancel={() => setConfirmingFullAccess(false)} onConfirm={confirmGrant} />
           ) : (
             <>
@@ -242,7 +258,7 @@ export default function PermissionModeMenu({
                 </div>
               )}
               {fullAccessActive && (
-                <FullAccessStatus writers={fullAccessWriters} newRoom={newRoomFolder !== undefined}
+                <FullAccessStatus writers={fullAccessWriters} newRoom={Boolean(newRoomGeneral) || newRoomFolder !== undefined}
                   fullAccessTurn={fullAccessTurn}
                   onRevoke={onRevokeFullAccess && (() => { close(); onRevokeFullAccess(); })} />
               )}

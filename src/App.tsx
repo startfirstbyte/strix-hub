@@ -17,7 +17,11 @@ import { noProviderConnected } from "./lib/providers";
 import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerCatalog";
 import { loadLastRoom, loadSidebarOpen, saveLastRoom, saveSidebarOpen } from "./lib/viewMemory";
 
-export type View = { kind: "lobby"; folder?: string; worktree?: boolean } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "skills" };
+export type View =
+  | { kind: "lobby"; folder?: string; worktree?: boolean; general?: boolean }
+  | { kind: "room"; code: string }
+  | { kind: "connections" }
+  | { kind: "skills" };
 
 /** Strix starts in the room that was open last. The route is set before that view renders. */
 function initialView(): View {

@@ -154,8 +154,10 @@ impl Hub {
 pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
     if job.can_write {
         ""
+    } else if job.is_general && !job.can_request_write {
+        "Leave all files untouched, including .strix/. Send proposed changes to the Master.\n"
     } else if job.can_request_write {
-        "This turn is read-only, because a chat turn starts that way and so does a task whose label writes no code. Leave project files untouched, including .strix/. Changing a skill needs no write access: load it with hub_skill and call hub_skill_edit. If the request needs a file change or a command, do not send a proposal to the Master: call hub_request_write(member_key, reason), say what you will do, and end the turn. The Hub runs the request again with write access.\n"
+        "This turn is read-only, because a chat turn starts that way and so does a task whose label writes no code. Leave all files untouched, including .strix/. Changing a skill needs no write access: load it with hub_skill and call hub_skill_edit. If the request needs a file change or a command, do not send a proposal to the Master: call hub_request_write(member_key, reason), say what you will do, and end the turn. The Hub runs the request again with write access.\n"
     } else if job.is_label_read_turn() {
         "Leave project files untouched, including .strix/.\n"
     } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
@@ -204,6 +206,12 @@ pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
         return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
     }
+    if job.is_general && job.can_request_write {
+        return "This turn is read-only. For a file change or command, call hub_request_write(member_key, reason) instead of asking for permission or reporting an access limit.";
+    }
+    if job.is_general && job.is_label_read_turn() {
+        return "Report any access limit.";
+    }
     if job.can_request_write {
         return "Use hub_review_diff for Git and pull request diffs. This turn is read-only: for a file change or command, call hub_request_write(member_key, reason) instead of asking for permission or reporting an access limit.";
     }
@@ -222,12 +230,17 @@ pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
         Provider::Claude if job.permission_mode == Some(RoomPermissionMode::Auto) => {
             "Use a tool to request a one-time Strix approval for that action. Wait for the decision before continuing. If it is declined or approval is unavailable, stop the operation and explain the limit."
         }
+        Provider::Claude | Provider::Antigravity
+            if job.is_general && job.permission_mode.is_none() =>
+        {
+            "If permission is denied, stop the operation and report the restriction."
+        }
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
         }
         Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
             if job.can_write && cfg!(any(windows, target_os = "macos")) {
-                "You are in Antigravity's native Auto mode: run project commands with run_command. If an action is denied, use hub_run_command(member_key, command) with PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
+                "You are in Antigravity's native Auto mode: run commands with run_command. If an action is denied, use hub_run_command(member_key, command) with PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the working directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
             } else {
                 "You are in Antigravity Auto. If an action is denied, stop it and report the platform or access limit."
             }

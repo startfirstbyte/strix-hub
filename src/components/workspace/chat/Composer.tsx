@@ -25,6 +25,7 @@ export default function Composer({
   code,
   compact,
   hasFolder,
+  general,
   master,
   providers,
   permissionMode,
@@ -39,6 +40,7 @@ export default function Composer({
   code: string;
   compact?: boolean;
   hasFolder?: boolean;
+  general?: boolean;
   master?: Member;
   providers: Member[];
   permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean; outdatedTurn?: OutdatedTurn };
@@ -230,10 +232,14 @@ export default function Composer({
               {Icon.plus(16)}
             </summary>
             <div className="project-attach-options">
-              <button type="button" className="btn" disabled={!hasFolder}
-                aria-describedby={!hasFolder ? "missing-project-folder" : undefined}
-                onClick={openPicker}>From project folder</button>
-              {!hasFolder && <small id="missing-project-folder">Set a project folder for this room to link files.</small>}
+              {!general && (
+                <>
+                  <button type="button" className="btn" disabled={!hasFolder}
+                    aria-describedby={!hasFolder ? "missing-project-folder" : undefined}
+                    onClick={openPicker}>From project folder</button>
+                  {!hasFolder && <small id="missing-project-folder">Set a project folder for this room to link files.</small>}
+                </>
+              )}
               <button type="button" className="btn" onClick={() => {
                 if (attachMenu.current) attachMenu.current.open = false;
                 fileInput.current?.click();

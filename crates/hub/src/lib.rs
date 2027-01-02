@@ -129,7 +129,7 @@ pub async fn serve_with_owner(
     let _data_dir_lock = lock_data_dir(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
     let conn = db::open(&data_dir.join("strix.db"))?;
-    let hub = Arc::new(Hub::new(conn));
+    let hub = Arc::new(Hub::for_data_dir(conn, &data_dir));
     if let Some(key) = owner_key {
         hub.set_owner_key(&key);
         #[cfg(not(test))]

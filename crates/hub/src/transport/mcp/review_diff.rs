@@ -39,7 +39,7 @@ pub(super) async fn run(hub: &Arc<Hub>, request: Request) -> Result<String> {
                 .cloned()
                 .context("Turn ended")?;
             let folder = h
-                .room_folder(member.room_id)?
+                .room_project_folder(member.room_id)?
                 .context("The room has no project folder")?;
             Ok((member, cancel, folder))
         })
@@ -514,5 +514,28 @@ mod tests {
         assert!(diff.contains("big.log"));
         assert!(diff.contains("more new files are not listed"));
         assert!(diff.ends_with("[Diff truncated after 64 KiB]"));
+    }
+
+    #[tokio::test]
+    async fn general_room_rejects_review_diff_during_active_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::with_test_general_root(root.path()));
+        let room = hub.create_test_general_room();
+        let id = hub.members(&room.code).unwrap()[0].id;
+        let _activity = hub.begin_activity(id);
+        let turn = hub.turn_start(id).unwrap();
+        hub.begin_task_turn(id, &turn).unwrap();
+        hub.agent_runs
+            .lock()
+            .unwrap()
+            .insert(id, tokio_util::sync::CancellationToken::new());
+        let request = Request {
+            member_key: hub.agent_job(id).unwrap().unwrap().key,
+            target: Target::WorkingTree,
+        };
+        assert_eq!(
+            run(&hub, request).await.unwrap_err().to_string(),
+            "The room has no project folder"
+        );
     }
 }

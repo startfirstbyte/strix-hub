@@ -78,7 +78,7 @@ fn fake_stdio() {
             }
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap();
-                {
+                if Some(&cwd) != dirs::home_dir().as_ref() {
                     use std::io::Write;
                     let mut sent = fs::OpenOptions::new()
                         .append(true)

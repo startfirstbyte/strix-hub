@@ -4,6 +4,7 @@ import type { RoomPermissionMode } from "./permissions.ts";
 import type { Provider } from "./providers.ts";
 
 export type Mode = "review" | "auto";
+export type RoomScope = "project" | "general";
 
 export interface RoomInfo {
   id: number;
@@ -26,6 +27,8 @@ export interface RoomInfo {
   project_id?: number | null;
   /** The user has the room in the top left of the menu. */
   pinned: boolean;
+  /** True when the room is a General room without a project folder. */
+  general?: boolean;
 }
 
 /** A project as the Hub stores it: a named working folder that groups rooms. */
@@ -134,8 +137,9 @@ export interface RoomUsage {
 
 export const roomsApi = {
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
-  roomDefaults: () => call<RoomDefaults>("GET", "/room-defaults"),
-  createLabelsRoom: (folder: string, providers: NewRoomProvider[], worktree = false) =>
+  roomDefaults: (scope: RoomScope = "project") =>
+    call<RoomDefaults>("GET", scope === "general" ? "/room-defaults?scope=general" : "/room-defaults"),
+  createLabelsRoom: (folder: string | null, providers: NewRoomProvider[], worktree = false) =>
     call<RoomInfo>("POST", "/rooms", { folder, providers, worktree }),
   folderWorktree: (folder: string) =>
     call<FolderWorktree>("GET", `/folders/worktree?path=${enc(folder)}`),

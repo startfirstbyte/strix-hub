@@ -111,7 +111,7 @@ test("sidebar keeps room order when activity changes, renders each room once and
     assert.equal(document.querySelector(".nav-project").getAttribute("aria-expanded"), "false");
     await act(() => render([{ ...rooms[0], pinned: false, project_id: null, project: null }, rooms[1]]));
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
-      ["strix1", "No folder"]);
+      ["strix1", "General"]);
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
     await act(() => root.render(createElement(AppHeader, { open: true, previewWindow: true })));
     const preview = document.querySelector(".app-header > .window-controls:last-child");
@@ -159,7 +159,7 @@ test("sidebar keeps project and room order when the Hub reorders rooms by activi
   const rooms = [room(1, 3, "web"), room(2, 1, "app 10"), room(3, null, null), room(4, 2, "App 2"), room(5, 3, "web")];
   const shown = document => ["nav-project-name", "nav-name"].map(name =>
     Array.from(document.querySelectorAll(`.${name}`), element => element.textContent));
-  const expected = [["App 2", "app 10", "web", "No folder"], ["Room 4", "Room 2", "Room 5", "Room 1", "Room 3"]];
+  const expected = [["App 2", "app 10", "web", "General"], ["Room 4", "Room 2", "Room 5", "Room 1", "Room 3"]];
   for (const ordered of [rooms, rooms.toReversed(), [rooms[2], rooms[0], rooms[4], rooms[1], rooms[3]]]) {
     const { document, unmount } = await mount(ordered);
     try {
@@ -267,11 +267,13 @@ test("New room in the project menu opens the Lobby with that folder and is absen
     })));
     const menus = document.querySelectorAll(".nav-project-row [aria-haspopup='menu']");
     assert.deepEqual(Array.from(menus, button => button.getAttribute("aria-label")), ["More actions for project shop"]);
-    assert.equal(document.querySelector(".nav-project-add"), null);
+    const generalAdd = document.querySelectorAll(".nav-project-add");
+    assert.deepEqual(Array.from(generalAdd, button => button.getAttribute("aria-label")), ["New general room"]);
     await act(() => menus[0].click());
     await act(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
       .find(item => item.textContent === "New room").click());
-    assert.deepEqual(views, [{ kind: "lobby", folder: "/work/shop" }]);
+    await act(() => generalAdd[0].click());
+    assert.deepEqual(views, [{ kind: "lobby", folder: "/work/shop" }, { kind: "lobby", general: true }]);
     assert.equal(document.querySelector('[role="menu"]'), null);
   } finally {
     await act(() => root.unmount());
@@ -555,7 +557,7 @@ test("sidebar reports an unreachable Hub and a failed pin, and names folders and
     const folderOnly = { ...sidebarRoom("f", 5, null, 2), folder: "/work/site" };
     const noProject = sidebarRoom("n", null, null);
     await render({ rooms: [noProject, folderOnly] });
-    assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), b => b.title), ["/work/site", "No folder"]);
+    assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), b => b.title), ["/work/site", "General"]);
     assert.equal(document.querySelector(".nav-item").getAttribute("aria-label"), "f, 2 waiting for permission");
     assert.equal(document.querySelectorAll(".nav-item")[1].getAttribute("aria-label"), "n");
     assert.equal(document.querySelector(".nav-item .badge").textContent, "2");

@@ -142,14 +142,22 @@ impl Hub {
             .run_blocking(move |h| h.purge_room(&purge_code))
             .await?;
         let stopped = wait_for_turn_exits(code, &purged.exits).await;
+        let cleanup_code = code.to_owned();
         let PurgedRoom {
+            general_dir,
             agy_rules,
             uploads,
             worktree,
             ..
         } = purged;
         self.run_blocking(move |h| {
-            h.cleanup_purged_room(agy_rules, uploads, stopped);
+            h.cleanup_purged_room(agy_rules, uploads, stopped && general_dir.is_none());
+            if stopped
+                && let Some(dir) = general_dir
+                && let Err(error) = h.remove_scratch(&cleanup_code, &dir)
+            {
+                tracing::warn!(room = %cleanup_code, "Could not remove General directory: {error}");
+            }
             Ok(())
         })
         .await?;
@@ -198,6 +206,15 @@ impl Hub {
         let requests = ids("SELECT id FROM permission_requests WHERE room_id = ?1")?;
 
         let tx = conn.unchecked_transaction()?;
+        let general_dir = tx
+            .query_row(
+                "SELECT folder FROM rooms WHERE id = ?1 AND project_id IS NULL
+             AND worktree IS NULL AND folder IS NOT NULL",
+                [room],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from);
         let uploads = crate::files::RoomUploads::of_room(&tx, room)?;
         let worktree = super::worktree::RoomWorktree::of_room(&tx, room)?;
         // Ids stay in memory and in running tasks after the rows are gone: never reuse them.
@@ -237,6 +254,12 @@ impl Hub {
         // Cancellation cannot be rolled back if the transaction fails.
         let mut exits = Vec::new();
         for &member in &members {
+            if general_dir.is_some()
+                && let Some(run) =
+                    crate::lock_or_recover(&self.answer_runs, "answer_runs").get(&member)
+            {
+                exits.push(run.exited.clone());
+            }
             self.stop_agent(member);
             self.prompt_waits.drop_member(member);
             exits.extend(crate::lock_or_recover(&self.turn_exits, "turn_exits").remove(&member));
@@ -256,6 +279,7 @@ impl Hub {
         crate::lock_or_recover(&self.canvas_files, "canvas_files").remove(&room);
         crate::lock_or_recover(&self.git_kicked, "git_kicked").remove(&room);
         Ok(PurgedRoom {
+            general_dir,
             exits,
             uploads,
             agy_rules,

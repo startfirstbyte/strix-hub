@@ -16,7 +16,7 @@ function groupByProject(rooms: RoomInfo[]): [string, ProjectGroup][] {
     const key = room.project_id == null ? "unfiled" : String(room.project_id);
     let group = groups.get(key);
     if (!group) {
-      group = { title: room.project ?? room.folder ?? "No folder", folder: room.folder,
+      group = { title: room.project ?? room.folder ?? "General", folder: room.folder,
         projectId: room.project_id ?? null, rooms: [] };
       groups.set(key, group);
     }
@@ -83,6 +83,12 @@ function ProjectRow({ group, collapsed, onToggle, onView, onUpdateProject, onDel
           hasWorktrees: group.rooms.some(room => room.work_folder) }}
         onNewRoom={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}
         onUpdateProject={onUpdateProject} onDeleteProject={onDeleteProject} />}
+      {group.projectId == null && (
+        <button type="button" className="nav-pin nav-project-add" aria-label="New general room"
+          title="New general room" onClick={() => onView({ kind: "lobby", general: true })}>
+          {Icon.plus(14)}
+        </button>
+      )}
     </div>
   );
 }

@@ -62,12 +62,15 @@ impl Hub {
         })
     }
 
-    pub(crate) fn room_defaults(&self) -> Result<RoomDefaults> {
+    pub(crate) fn room_defaults(&self, scope: RoomScope) -> Result<RoomDefaults> {
         let conn = self.conn();
         let latest: Option<(i64, String, Option<i64>)> = conn
             .query_row(
-                "SELECT id, name, master_member_id FROM rooms ORDER BY id DESC LIMIT 1",
-                [],
+                "SELECT id, name, master_member_id FROM rooms
+                 WHERE (?1 AND project_id IS NULL AND folder IS NOT NULL)
+                    OR (NOT ?1 AND project_id IS NOT NULL)
+                 ORDER BY id DESC LIMIT 1",
+                [matches!(scope, RoomScope::General)],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
@@ -95,10 +98,11 @@ impl Hub {
         providers: &[NewRoomProvider],
     ) -> Result<RoomInfo> {
         let folder = folder.trim();
-        if folder.is_empty() {
-            bail!("Choose a project folder");
-        }
         let parsed = parse_room_providers(providers)?;
+        if folder.is_empty() {
+            let code = self.insert_general_room(&self.conn(), &parsed)?;
+            return self.room_info(&code);
+        }
 
         let code = {
             let conn = self.conn();
@@ -115,7 +119,7 @@ impl Hub {
                     break c;
                 }
             };
-            insert_labels_room(&tx, &code, project_id, folder, &parsed)?;
+            insert_labels_room(&tx, &code, Some(project_id), folder, &parsed)?;
             tx.commit()?;
             code
         };
@@ -436,14 +440,14 @@ pub(super) fn load_label_names(
 pub(super) fn insert_labels_room(
     conn: &Connection,
     code: &str,
-    project_id: i64,
+    project_id: Option<i64>,
     folder: &str,
     team: &[ParsedProvider],
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at)
-         VALUES (?1, ?2, ?3, 'New room', '', 'review', 'auto', unixepoch())",
-        params![next_id(conn, "rooms")?, code, project_id],
+        "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at, folder)
+         VALUES (?1, ?2, ?3, 'New room', '', 'review', 'auto', unixepoch(), ?4)",
+        params![next_id(conn, "rooms")?, code, project_id, project_id.is_none().then_some(folder)],
     )?;
     let rid = conn.last_insert_rowid();
 

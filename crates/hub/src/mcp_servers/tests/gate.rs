@@ -879,3 +879,73 @@ async fn mcp_new_process_checks_the_approved_definition() {
     assert_eq!(s.sent(), ["echo"]);
     s.stop().await;
 }
+
+#[tokio::test]
+async fn general_room_mcp_exposes_only_shared_servers() {
+    let folder = tempfile::tempdir().unwrap();
+    let (hub, _) = super::with_fake_secrets(Hub::with_test_general_root(folder.path()));
+    let room = hub.create_test_general_room();
+    let member = hub.members(&room.code).unwrap()[0].id;
+    let server = enable(&hub, fixture(false));
+    let job = hub.agent_job(member).unwrap().unwrap();
+    assert!(!job.mcp_tools);
+    assert!(!crate::agents::prompt(&job).contains("hub_mcp_tools"));
+    let s = Session {
+        hub: Arc::new(hub),
+        server,
+        member,
+        key: job.key,
+        room: room.code,
+        room_id: room.id,
+        folder,
+    };
+    s.start_turn();
+    assert!(
+        s.hub
+            .mcp_gated_tools(&s.key, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let refused = "Per-project MCP servers require a project folder.";
+    assert_eq!(error_of(s.echo()).await, refused);
+    assert!(!s.started().await);
+
+    let private = enable(
+        &s.hub,
+        Draft {
+            name: "private".into(),
+            ..fixture(false)
+        },
+    );
+    s.hub.update_mcp_server(server, fixture(true)).unwrap();
+    assert!(s.hub.agent_job(member).unwrap().unwrap().mcp_tools);
+    let listed = s.hub.mcp_gated_tools(&s.key, None).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].server, "blender");
+    assert_eq!(listed[0].tools.as_ref().unwrap()[0]["name"], "echo");
+    assert!(s.hub.mcp_clients.status(private).await.is_empty());
+    let call = s.echo();
+    s.decide(&s.card().await, "once").unwrap();
+    result_of(call).await;
+
+    let (loaded, release) = s.hub.mcp_clients.pause_next_lookup(&job.folder);
+    let (listing, ()) = tokio::join!(s.hub.mcp_gated_tools(&s.key, None), async {
+        timeout(Duration::from_secs(10), loaded)
+            .await
+            .unwrap()
+            .unwrap();
+        s.hub.update_mcp_server(server, fixture(false)).unwrap();
+        release.send(()).unwrap();
+    });
+    assert!(listing.unwrap().is_empty());
+    assert_eq!(error_of(s.echo()).await, refused);
+    assert!(
+        s.hub
+            .mcp_gated_tools(&s.key, Some("blender"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    s.stop().await;
+}

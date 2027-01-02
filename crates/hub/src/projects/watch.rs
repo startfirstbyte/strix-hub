@@ -205,7 +205,7 @@ impl Hub {
     /// Connect the mentioned PRs in the messages (GitHub link or `PR #n`).
     pub(crate) fn link_prs_from_text(&self, room: i64, body: &str, by: &str) -> Result<()> {
         let refs = text::pr_refs(body);
-        if refs.is_empty() {
+        if refs.is_empty() || crate::hub::is_general(&self.conn(), room)? {
             return Ok(());
         }
         let (room_repo, _) = self.room_repo(room)?;
@@ -220,6 +220,9 @@ impl Hub {
     /// Users attach PR by number (room repo) or link.
     pub fn link_pr_user(&self, code: &str, pr: &str) -> Result<String> {
         let rid = room_id(&self.conn(), code)?;
+        if crate::hub::is_general(&self.conn(), rid)? {
+            bail!("Pull requests need a project room");
+        }
         let pr = pr.trim();
         let (repo, n) = match text::pr_refs(pr).into_iter().next() {
             Some(r) => r,
@@ -375,7 +378,7 @@ impl Hub {
                         "id": r.get::<_, i64>(0)?,
                         "label": r.get::<_, String>(1)?,
                         "status": r.get::<_, MemberStatus>(2)?,
-                        "folder": r.get::<_, Option<String>>(3)?,
+                        "folder": if info.general { None } else { r.get::<_, Option<String>>(3)? },
                         "branch": r.get::<_, Option<String>>(4)?,
                         "app": r.get::<_, String>(5)?,
                     }))

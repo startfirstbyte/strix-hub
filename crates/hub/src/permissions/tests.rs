@@ -3514,3 +3514,62 @@ fn a_rule_keeps_unknown_apps_and_moves_gemini_cli_to_antigravity() {
         assert_eq!(super::provider_of(app), provider, "{app}");
     }
 }
+
+#[tokio::test]
+async fn general_room_permission_live_cards_only() {
+    use crate::agents::{RunningTurns, admit_agent_turn};
+    use tokio_util::sync::CancellationToken;
+    for full in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let h = std::sync::Arc::new(Hub::with_test_general_root(root.path()));
+        let room = h.create_test_general_room();
+        let member = h.members(&room.code).unwrap()[0].id;
+        if full {
+            h.grant_full_access(&room.code).unwrap();
+        }
+        h.post_user_to_write(&room.code, "@Claude write notes")
+            .unwrap();
+        let (job, _) = admit_agent_turn(
+            &h,
+            &mut RunningTurns::new(),
+            member,
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(job.can_write);
+        let error = h
+            .request_permission(&job.key, "Bash", "pwd", None)
+            .unwrap_err();
+        assert!(error.to_string().contains("general chat"));
+        assert!(
+            h.add_turn_denials(member, &[bash("pwd")], 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(h.permission_requests(&room.code).unwrap().is_empty());
+        let input = json!({"command":"pwd"});
+        let ask =
+            h.ask_permission_in_turn(&job.key, "Bash", &input, std::time::Duration::from_secs(10));
+        let decide = async {
+            let id = pending_card(&h, member).await;
+            let cards = h.permission_requests(&room.code).unwrap();
+            assert!(cards[0].provider_approval && cards[0].in_turn);
+            assert!(h.decide_permission(id, "always", None, None).is_err());
+            h.decide_permission(id, "once", None, None).unwrap();
+        };
+        let (outcome, ()) = tokio::join!(ask, decide);
+        assert!(matches!(outcome.unwrap(), PromptOutcome::Allow));
+        let outcome = h
+            .ask_permission_in_turn(&job.key, "Bash", &input, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, PromptOutcome::Deny(_)));
+        assert!(
+            h.permission_requests(&room.code)
+                .unwrap()
+                .iter()
+                .any(|c| c.status == "expired")
+        );
+    }
+}

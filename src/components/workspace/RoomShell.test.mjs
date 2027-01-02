@@ -258,3 +258,95 @@ test("sending, changing a task and deciding a request read the room again", asyn
   const decided = await room.requests(() => room.click(room.button("Deny")));
   assert.deepEqual(reads(decided), ["", "/env", "/permissions"]);
 });
+
+test("General room shows General breadcrumb, hides Canvas and Room info, closes saved panels, and keeps Full access", async (t) => {
+  const stored = new Map([["strix.sidePanels.demo", JSON.stringify(["info", "canvas"])]]);
+  const room = await renderRoom(t, {
+    "GET /rooms/demo": detail(
+      { folder: null, project: null, project_id: null, work_folder: null, general: true, permission_mode: "auto" },
+      {
+        full_access_eligible_member_ids: [1],
+        members: [{
+          id: 1, label: "Claude", app: "claude_code", status: "waiting", launched: true,
+          model: null, effort: null, wake_error: null, writer: true, master: true, labels: [],
+        }],
+      },
+    ),
+    "GET /rooms/demo/messages?after=0": [
+      { id: 1, from: "You", kind: "chat", created_at: 1, body: "See .strix/canvas/Flow/Login.html" },
+    ],
+    "GET /rooms/demo/env": env({ folder: null, project: null, project_id: null, git: null, prs: [] }),
+  }, { stored });
+
+  assert.equal(room.header.querySelector(".crumb-folder").textContent, "General");
+  assert.equal(room.header.querySelector(".crumb-title").textContent, "Demo");
+  assert.equal(room.header.querySelector(".crumb-worktree"), null);
+  assert.equal(room.header.querySelector('[aria-label*="room info"]'), null);
+  assert.equal(room.header.querySelector('[aria-label$="canvas"]'), null);
+  assert.equal(room.rootEl.querySelector(".side-panel"), null);
+  assert.equal(room.rootEl.querySelector(".canvas"), null);
+  assert.equal(stored.has("strix.sidePanels.demo"), false);
+  // Relative canvas paths are plain text, never canvas chips in General rooms.
+  assert.equal(room.rootEl.querySelector("button.file-chip"), null);
+
+  // Permission mode menu remains in the composer and offers Full access.
+  const trigger = room.document.querySelector('.composer [aria-haspopup="menu"]');
+  assert.equal(trigger.getAttribute("aria-label"), "Permission mode: Auto");
+  await room.click(trigger);
+  const options = Array.from(room.document.querySelectorAll('[role="menuitemradio"]'), (node) => node.textContent);
+  assert.ok(options.some((label) => label.startsWith("Full access")), options.join("; "));
+});
+
+test("general_room_composer_accepts_uploads", async (t) => {
+  class FileReaderStub {
+    readAsDataURL() {
+      queueMicrotask(() => {
+        this.result = "data:text/plain;base64,aGk=";
+        this.onload?.();
+      });
+    }
+  }
+  const previousReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+  Object.defineProperty(globalThis, "FileReader", { configurable: true, writable: true, value: FileReaderStub });
+  t.after(() => {
+    if (previousReader) Object.defineProperty(globalThis, "FileReader", previousReader);
+    else delete globalThis.FileReader;
+  });
+
+  const room = await renderRoom(t, {
+    "GET /rooms/demo": detail({ folder: null, project: null, project_id: null, general: true }),
+    "POST /rooms/demo/files": {
+      id: 42, message_id: null, from: null, path: ".strix/files/note.txt", name: "note.txt",
+      mime: "text/plain", bytes: 2, note: null, created_at: 1, sha256: "abc", linked: false,
+    },
+  });
+
+  // "From project folder" and its hint are hidden in General rooms; "From this computer" stays.
+  const attachMenuText = room.document.querySelector(".project-attach-options").textContent;
+  assert.doesNotMatch(attachMenuText, /From project folder/);
+  assert.doesNotMatch(attachMenuText, /Set a project folder/);
+  assert.match(attachMenuText, /From this computer/);
+
+  const fileInput = room.document.querySelector('input[type="file"]');
+  const file = new room.window.File(["hi"], "note.txt", { type: "text/plain" });
+  Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+  const requests = await room.requests(() => act(async () => {
+    fileInput.dispatchEvent(new room.window.Event("change", { bubbles: true }));
+  }));
+
+  assert.ok(requests.includes("POST /rooms/demo/files"), requests.join());
+  assert.equal(room.document.querySelector('[role="alert"]'), null);
+});
+
+test("General room can add an agent from the providers menu", async (t) => {
+  const room = await renderRoom(t, {
+    "GET /rooms/demo": detail({ code: "demo", folder: null, project: null, project_id: null, general: true }),
+  });
+
+  await room.click(room.header.querySelector(".header-providers button"));
+  const add = room.button("Add Claude");
+  assert.equal(add.disabled, false);
+  assert.doesNotMatch(room.header.querySelector("#providers-menu").textContent, /no project folder/);
+  const requests = await room.requests(() => room.click(add));
+  assert.ok(requests.some((request) => request.startsWith("POST ")), requests.join());
+});

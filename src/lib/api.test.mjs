@@ -99,4 +99,10 @@ test("hub exposes the same methods and sends the same commands", async (t) => {
     await hub[name](...args);
     assert.deepEqual(sent, expected, name);
   }
+
+  await hub.roomDefaults("general");
+  assert.deepEqual(sent, get("/room-defaults?scope=general"));
+
+  await hub.createLabelsRoom(null, [], false);
+  assert.deepEqual(sent, post("/rooms", { folder: null, providers: [], worktree: false }));
 });

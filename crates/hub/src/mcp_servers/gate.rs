@@ -45,9 +45,16 @@ struct Admitted {
 
 /// The member side of a call: who asks, where, and with what access.
 struct Caller {
+    is_general: bool,
     member: Member,
     folder: PathBuf,
     writes: bool,
+}
+
+impl Caller {
+    fn can_use(&self, server: &Server) -> bool {
+        !self.is_general || server.shared
+    }
 }
 
 impl Hub {
@@ -147,6 +154,7 @@ impl Hub {
             .context("This room has no project folder, so MCP tools are unavailable.")?;
         let writes = self.write_policy(conn, member.id)? == WritePolicy::Full;
         Ok(Caller {
+            is_general: crate::hub::is_general(conn, member.room_id)?,
             member,
             folder: folder.into(),
             writes,
@@ -172,6 +180,10 @@ impl Hub {
         let server = store::verified(&conn, id, &key)?;
         ensure!(server.enabled, "MCP server disabled");
         let caller = self.mcp_caller(&conn, member)?;
+        if !caller.can_use(&server) {
+            self.log_mcp_refusal(DenialSource::Policy, &caller.member);
+            bail!("Per-project MCP servers require a project folder.");
+        }
         let rule = server.policies.get(tool);
         if rule.is_some_and(|rule| rule.policy == Policy::Block) {
             self.log_mcp_refusal(DenialSource::Policy, &caller.member);
@@ -310,7 +322,7 @@ impl Hub {
                 continue;
             };
             let unwanted = only.as_ref().is_some_and(|name| *name != server.name);
-            if unwanted || offers_nothing(&server, caller.writes) {
+            if unwanted || !caller.can_use(&server) || offers_nothing(&server, caller.writes) {
                 continue;
             }
             if let Some(blocked) = untrusted(&state) {
@@ -322,7 +334,9 @@ impl Hub {
             }
             let (hub, folder) = (self.clone(), caller.folder.clone());
             pending.spawn(async move {
-                let tools = hub.mcp_tools(server.id, &folder).await;
+                let tools = hub
+                    .mcp_tools_revision(server.id, server.revision, &folder)
+                    .await;
                 (*server, tools)
             });
         }
@@ -338,7 +352,7 @@ impl Hub {
         listed.extend(
             answered
                 .into_iter()
-                .filter_map(|(asked, tools)| offered(asked, tools, &current, caller.writes)),
+                .filter_map(|(asked, tools)| offered(asked, tools, &current, &caller)),
         );
         listed.sort_by(|a, b| a.server.cmp(&b.server));
         Ok(listed)
@@ -363,13 +377,13 @@ fn offered(
     asked: Server,
     tools: Result<Value>,
     current: &[ListedServer],
-    writes: bool,
+    caller: &Caller,
 ) -> Option<ServerTools> {
     let (server, state) = current.iter().find_map(|entry| match entry {
         ListedServer::Valid { server, state, .. } if server.id == asked.id => Some((server, state)),
         ListedServer::Valid { .. } | ListedServer::Invalid { .. } => None,
     })?;
-    if offers_nothing(server, writes) {
+    if !caller.can_use(server) || offers_nothing(server, caller.writes) {
         return None;
     }
     let tools = if let Some(blocked) = untrusted(state) {
@@ -378,7 +392,7 @@ fn offered(
         Err(RELISTED.into())
     } else {
         tools
-            .and_then(|tools| permitted_tools(server, &tools, writes))
+            .and_then(|tools| permitted_tools(server, &tools, caller.writes))
             // The rest of the message can hold the server's stderr.
             .map_err(|error| ProcessFailed(error.to_string()).kind().to_owned())
     };

@@ -9,6 +9,7 @@ const LOG_TARGET: &str = module_path!();
 pub(crate) mod answer;
 mod briefing;
 mod digest;
+mod general;
 mod handoff;
 mod labels;
 mod maintenance;
@@ -29,6 +30,7 @@ mod usage;
 mod worktree;
 
 use briefing::*;
+pub(crate) use general::is_general;
 pub(crate) use master::{TurnMarks, hand_off_after_failure, record_failed_turn};
 pub(crate) use members::{
     RoomMember, find_member, member_by_id, remove_window_members, room_members,
@@ -83,6 +85,7 @@ pub(crate) const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
+    general_root: PathBuf,
     /// Wakes the agent loop to look for work before its next tick.
     pub(crate) scheduler_wake: Notify,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
@@ -174,6 +177,7 @@ const TURN_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What is left to do after the rows of a deleted room are gone.
 struct PurgedRoom {
+    general_dir: Option<PathBuf>,
     exits: Vec<tokio_util::sync::CancellationToken>,
     uploads: crate::files::RoomUploads,
     /// One-time Antigravity rules that Strix added to the CLI settings for this room.
@@ -238,6 +242,14 @@ pub(crate) struct RoomDefaultProvider {
     pub(crate) effort: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RoomScope {
+    #[default]
+    Project,
+    General,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RoomDefaults {
     pub(crate) from_room: Option<RoomDefaultSource>,
@@ -253,10 +265,10 @@ pub struct RoomInfo {
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     pub(crate) project: Option<String>,
-    /// Project number (to get the project permission rule); None if the room does not have a directory yet.
+    /// Project permission scope. General rooms have no project.
     pub(crate) project_id: Option<i64>,
     pub(crate) folder: Option<String>,
-    /// The room's own work folder in a Git worktree; `None` when it works in `folder`.
+    /// Only Git worktrees expose a separate working folder.
     pub(crate) work_folder: Option<String>,
     /// The agent's authorization number is waiting for the user's approval.
     pub(crate) pending_permissions: i64,
@@ -266,6 +278,7 @@ pub struct RoomInfo {
     pub(crate) folder_missing: bool,
     /// The work folder is gone from disk. The project folder may still be there.
     pub(crate) work_folder_missing: bool,
+    pub(crate) general: bool,
 }
 
 impl RoomInfo {
@@ -275,7 +288,8 @@ impl RoomInfo {
                     p.name, p.folder, r.project_id, r.pinned,
                     (SELECT count(*) FROM permission_requests
                      WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode,
-                    r.folder
+                    CASE WHEN r.worktree IS NOT NULL THEN r.folder END,
+                    r.project_id IS NULL AND r.folder IS NOT NULL
              FROM rooms r LEFT JOIN projects p ON p.id = r.project_id"
         )
     }
@@ -296,6 +310,7 @@ impl RoomInfo {
             pending_permissions: row.get(9)?,
             permission_mode: row.get(10)?,
             work_folder: row.get(11)?,
+            general: row.get(12)?,
             work_folder_missing: false,
         })
     }
@@ -367,8 +382,17 @@ type MemberRow = (MemberView, Option<i64>);
 
 impl Hub {
     pub fn new(conn: Connection) -> Self {
+        #[cfg(not(test))]
+        let data = crate::data_dir();
+        #[cfg(test)]
+        let data = std::env::temp_dir().join(random_code(16));
+        Self::for_data_dir(conn, &data)
+    }
+
+    pub(crate) fn for_data_dir(conn: Connection, data: &Path) -> Self {
         Self {
             db: Mutex::new(conn),
+            general_root: general::general_root_for(data),
             scheduler_wake: Notify::new(),
             canvas: Mutex::new(HashMap::new()),
             canvas_files: Mutex::new(HashMap::new()),

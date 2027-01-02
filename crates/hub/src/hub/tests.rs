@@ -1211,7 +1211,7 @@ fn master_change_and_leave_in_labels_room() {
 fn room_defaults_picks_seed_then_latest_labels_room() {
     let h = hub();
     // There is no label room -> default Claude (Planning, Code; Master) and Antigravity (Design, Design review).
-    let d0 = h.room_defaults().unwrap();
+    let d0 = h.room_defaults(RoomScope::Project).unwrap();
     assert!(d0.from_room.is_none());
     assert_eq!(d0.providers.len(), 3);
     assert_eq!(d0.providers[0].provider, "claude");
@@ -1253,7 +1253,7 @@ fn room_defaults_picks_seed_then_latest_labels_room() {
     h.conn()
         .execute("UPDATE rooms SET status = 'closed' WHERE id = ?1", [r1.id])
         .unwrap();
-    let d1 = h.room_defaults().unwrap();
+    let d1 = h.room_defaults(RoomScope::Project).unwrap();
     assert_eq!(d1.from_room.unwrap().name, "Check checkout");
     assert!(d1.providers[0].enabled && d1.providers[0].master);
     assert_eq!(d1.providers[0].label_ids, [label_id(&h, "Testing")]);
@@ -2143,7 +2143,7 @@ fn create_labels_room_reports_the_first_problem_and_writes_nothing() {
     let before = row_counts(&h);
     let claude = |master| room_provider("claude", master, vec![]);
     let cases = [
-        (" ", vec![], "Choose a project folder"),
+        (" ", vec![], "Select one to three providers"),
         (folder, vec![], "Select one to three providers"),
         // A repeated provider is reported before a second Master.
         (
@@ -3006,7 +3006,7 @@ fn room_defaults_copy_each_provider_of_the_latest_room_and_its_master() {
     .unwrap();
 
     let [claude, antigravity, codex]: [_; 3] = h
-        .room_defaults()
+        .room_defaults(RoomScope::Project)
         .unwrap()
         .providers
         .try_into()

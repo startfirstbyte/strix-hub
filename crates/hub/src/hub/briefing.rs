@@ -1,6 +1,6 @@
 use super::digest::{RoomDecisions, room_decisions};
 use super::handoff::append_session_handoff;
-use super::room_folder::room_folder_in;
+use super::room_folder::room_project_folder_in;
 use super::skill_list::append_skill_list;
 use super::*;
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -48,7 +48,8 @@ pub(super) fn work_folders(
         .query_row(
             "SELECT mb.folder, COALESCE(r.folder, p.folder)
              FROM members mb JOIN rooms r ON r.id = mb.room_id
-             JOIN projects p ON p.id = r.project_id WHERE mb.id = ?1 AND mb.folder IS NOT NULL",
+             LEFT JOIN projects p ON p.id = r.project_id
+             WHERE mb.id = ?1 AND mb.folder IS NOT NULL AND COALESCE(r.folder, p.folder) IS NOT NULL",
             [member_id],
             |r| Ok((r.get::<_, String>(0)?.into(), r.get::<_, String>(1)?.into())),
         )
@@ -244,12 +245,9 @@ const DESIGN_LABEL: &str = "Design";
 /// The project's current kit classes for design members (#64). The rule itself is in their
 /// label instructions.
 fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
-    Ok(match room_folder_in(conn, room_id)? {
+    Ok(match room_project_folder_in(conn, room_id)? {
         Some(f) => crate::design_rules::briefing_section(Path::new(&f)),
-        None => {
-            "\n## Design kit\nThis room has no project folder, so there is no kit class list.\n"
-                .to_string()
-        }
+        None => String::new(),
     })
 }
 

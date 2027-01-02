@@ -13,7 +13,7 @@ export default function RoomPreview({ item, serial, folder, panelRef, onClose, o
   panelRef: (panel: HTMLElement | null) => void;
   onClose: () => void;
   onOpenPath: (file: FileRef) => void;
-  canvasOpener: CanvasOpener;
+  canvasOpener: CanvasOpener | null;
 }) {
   return (
     <OpenCanvasContext.Provider value={canvasOpener}>

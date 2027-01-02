@@ -159,11 +159,13 @@ function startUpload(code: string, item: UploadingFile) {
 export function useAttachments({
   code,
   hasFolder,
+  general,
   onUploadDiscarded,
   onError,
 }: {
   code: string;
   hasFolder?: boolean;
+  general?: boolean;
   onUploadDiscarded: () => void;
   onError: (message: string | null) => void;
 }) {
@@ -175,7 +177,7 @@ export function useAttachments({
 
   function addFiles(files: File[], fromPaste = false) {
     if (!files.length) return;
-    if (hasFolder === false) {
+    if (hasFolder === false && !general) {
       onError("Room has no project folder yet; choose a folder to attach files.");
       return;
     }

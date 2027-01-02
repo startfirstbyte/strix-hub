@@ -30,7 +30,10 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
   const infoButton = useRef<HTMLButtonElement>(null);
   // A new object per click, so a second click on the same mention selects it again.
   const [revealBoard, setRevealBoard] = useState<CanvasRef | null>(null);
-  const side = useSidePanels(code, chatPane, () => setRevealBoard(null));
+  const data = useRoomData(code);
+  const { room, env, permissions, info, folder, activeAgents } = data;
+  const isGeneral = Boolean(info?.general);
+  const side = useSidePanels(code, chatPane, () => setRevealBoard(null), isGeneral);
   const { open: openPanel } = side;
   const preview = useRoomPreview(side, chatPane);
   const widePanelVisible = side.canvasVisible || side.previewVisible;
@@ -40,10 +43,11 @@ export default function Room({ code, header, onOpenConnections, onOpenWorktree }
     openPanel("canvas");
   }, [openPanel]);
 
-  const data = useRoomData(code);
-  const { room, env, permissions, info, folder, activeAgents } = data;
-  // Stable, so memoized chat messages are not rendered again.
-  const canvasOpener = useMemo<CanvasOpener>(() => ({ folder, open: openCanvas }), [folder, openCanvas]);
+  // Stable, so memoized chat messages are not rendered again. General rooms keep Canvas off.
+  const canvasOpener = useMemo<CanvasOpener | null>(
+    () => (isGeneral ? null : { folder, open: openCanvas }),
+    [isGeneral, folder, openCanvas],
+  );
   const worktreeOffer = useWorktreeOffer(info, data.queued, onOpenWorktree);
 
   const providerChanges = useProviderChanges(code, room, () => {

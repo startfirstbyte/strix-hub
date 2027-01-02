@@ -1099,3 +1099,122 @@ test("dragging files over the screen shows where to drop them, and the drop atta
   assert.equal(document.querySelector(".drop-overlay"), null);
   assert.deepEqual(chipNames(), ["notes.txt"]);
 });
+
+async function chooseGeneral() {
+  await click(document.querySelector(".folder-chip"));
+  const option = Array.from(document.querySelectorAll('[role="dialog"] button'))
+    .find((node) => node.textContent.includes("General chat (no folder)"));
+  await click(option);
+}
+
+test("lobby_general_selection_never_falls_back_to_recent_folder", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli, codexCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  const defaultScopes = [];
+  t.mock.method(hub, "roomDefaults", async (scope = "project") => {
+    defaultScopes.push(scope);
+    return scope === "general" ? team("codex", "General chat") : team("claude", "Shop");
+  });
+  const worktreePolls = t.mock.method(hub, "folderWorktree", async () => ({ available: true }));
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "gen1", general: true }));
+  const savedKeys = [];
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  t.mock.method(localStorage, "setItem", (key, value) => savedKeys.push([key, value]));
+  const opened = [];
+
+  const unmount = await mountLobby(t, client, (room) => opened.push(room.code));
+  assert.equal(selectedFolder(), "/work/shop");
+  const pollsBeforeGeneral = worktreePolls.mock.callCount();
+
+  await chooseGeneral();
+  assert.equal(document.querySelector(".folder-chip").textContent, "General");
+  assert.equal(document.querySelector(".folder-chip").title, "General chat (no folder)");
+  assert.equal(worktreeSwitch(), null);
+  assert.equal(worktreePolls.mock.callCount(), pollsBeforeGeneral);
+  assert.equal(agentsChip().getAttribute("aria-label"), "Agents: Codex (Master)");
+  assert.deepEqual(defaultScopes, ["project", "general"]);
+
+  await click(openButton());
+  assert.deepEqual(created.mock.calls[0].arguments[0], null);
+  assert.equal(created.mock.calls[0].arguments[2], false);
+  assert.deepEqual(opened, ["gen1"]);
+  assert.equal(savedKeys.some(([key]) => key === "strix.recentFolders"), false);
+
+  await unmount();
+  // Sidebar shortcut { general: true } selects General over recentFolders()[0].
+  await mountLobby(t, client, undefined, undefined, { general: true });
+  assert.equal(document.querySelector(".folder-chip").textContent, "General");
+  assert.equal(worktreeSwitch(), null);
+});
+
+test("lobby_switch_between_general_and_folder_discards_pending_room", async (t) => {
+  stubFileReader(t);
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old"));
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  const calls = [];
+  const opened = [];
+  let rooms = 0;
+  let uploads = 0;
+  t.mock.method(hub, "createLabelsRoom", async (folder) => {
+    calls.push(`createLabelsRoom ${folder === null ? "null" : folder}`);
+    return { code: `room${++rooms}`, general: folder === null };
+  });
+  t.mock.method(hub, "deleteRoom", async (code) => {
+    calls.push(`deleteRoom ${code}`);
+    return {};
+  });
+  t.mock.method(hub, "uploadFile", async (code) => {
+    calls.push(`uploadFile ${code}`);
+    if (++uploads === 1) throw new Error("upload failed");
+    return { id: uploads };
+  });
+  t.mock.method(hub, "say", async (code) => {
+    calls.push(`say ${code}`);
+    return {};
+  });
+
+  await mountLobby(t, client, (room) => opened.push(room.code), undefined, { general: true });
+  await pasteImage();
+  await click(openButton());
+  assert.deepEqual(opened, []);
+  assert.deepEqual(calls, ["createLabelsRoom null", "uploadFile room1"]);
+
+  calls.length = 0;
+  await chooseFolder("/work/api");
+  await click(openButton());
+  assert.deepEqual(calls, ["deleteRoom room1", "createLabelsRoom /work/api", "uploadFile room2", "say room2"]);
+  assert.deepEqual(opened, ["room2"]);
+});
+
+test("lobby_general_full_access_confirmation_resets_on_target_change", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(localStorage, "getItem", recent("/work/shop", "/work/api"));
+  await mountLobby(t, client, undefined, undefined, { general: true });
+  const label = () => modeTrigger().getAttribute("aria-label");
+  const resetNotice = () => /Permission is back to Auto/.test(text());
+
+  await click(modeTrigger());
+  await click(document.querySelectorAll('[role="menuitemradio"]')[1]);
+  assert.match(text(), /Room: General chat/);
+  assert.doesNotMatch(text(), /Folder:/);
+  assert.match(text(), /Writers can reach files anywhere on this computer/);
+  await click(button("Enable Full access"));
+  assert.equal(label(), "Permission mode: Full access");
+
+  // Switching from General to a folder drops confirmation and shows the reset notice.
+  await chooseFolder("/work/api");
+  assert.equal(label(), "Permission mode: Auto");
+  assert.ok(resetNotice());
+
+  // Switching from a folder to General also drops confirmation and shows the reset notice.
+  await chooseMode("Full access");
+  assert.equal(label(), "Permission mode: Full access");
+  await chooseGeneral();
+  assert.equal(label(), "Permission mode: Auto");
+  assert.ok(resetNotice());
+});

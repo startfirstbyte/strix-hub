@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2027-01-02
+
+- New Room can open a [General chat](domain/rooms-and-chat.md#general-rooms) that belongs to no project. Find these rooms under **General** at the bottom of the sidebar.
+
 ## 2027-01-01
 
 - You can now [change the permission mode during a turn](domain/permissions.md#change-the-mode-during-a-turn). **Apply now** under the message box stops the current step and continues in the same session. Choosing **Auto** while Full access is on continues the turn in Auto; **Revoke Full access** still stops it.

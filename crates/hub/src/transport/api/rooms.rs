@@ -235,8 +235,17 @@ pub(super) async fn link_pr(
     Ok(Json(json!({"linked": linked})))
 }
 
-pub(super) async fn room_defaults(State(h): State<Arc<Hub>>) -> ApiResult {
-    blocking_json(h, |h| h.room_defaults()).await
+#[derive(Deserialize)]
+pub(super) struct DefaultsQuery {
+    #[serde(default)]
+    scope: crate::hub::RoomScope,
+}
+
+pub(super) async fn room_defaults(
+    State(h): State<Arc<Hub>>,
+    Query(query): Query<DefaultsQuery>,
+) -> ApiResult {
+    blocking_json(h, move |h| h.room_defaults(query.scope)).await
 }
 
 #[derive(Deserialize)]

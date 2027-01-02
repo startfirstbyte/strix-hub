@@ -331,7 +331,7 @@ impl Hub {
             let found: Option<(Option<String>, String)> = conn
                 .query_row(
                     "SELECT m.folder, r.name FROM members m JOIN rooms r ON r.id = m.room_id
-                     WHERE m.id = ?1",
+                     WHERE m.id = ?1 AND (r.project_id IS NOT NULL OR r.folder IS NULL)",
                     [member],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -365,7 +365,7 @@ impl Hub {
     ) -> Result<RoomInfo> {
         let folder = normalize_folder(folder).to_string();
         if folder.is_empty() {
-            bail!("Choose a project folder");
+            bail!("A Git worktree requires a project folder");
         }
         let team = labels::parse_room_providers(providers)?;
         // One at a time, so a failed creation never removes what another one made.
@@ -472,7 +472,7 @@ impl Hub {
                 }
                 None => upsert_project(&tx, &folder)?,
             };
-            let room = labels::insert_labels_room(&tx, &code, project_id, &work, &team)?;
+            let room = labels::insert_labels_room(&tx, &code, Some(project_id), &work, &team)?;
             tx.execute(
                 "UPDATE rooms SET folder = ?2, worktree = ?3, worktree_start = ?4 WHERE id = ?1",
                 params![room, work, worktree, start],
@@ -485,11 +485,12 @@ impl Hub {
 }
 
 /// Whether a project or another room works at or under `root`.
-fn folder_in_use(conn: &Connection, root: &Path) -> Result<bool> {
+pub(super) fn folder_in_use(conn: &Connection, root: &Path) -> Result<bool> {
     let folders: Vec<String> = conn
         .prepare(
             "SELECT folder FROM projects WHERE folder IS NOT NULL
-             UNION SELECT folder FROM rooms WHERE folder IS NOT NULL",
+             UNION SELECT folder FROM rooms WHERE folder IS NOT NULL
+             UNION SELECT worktree FROM rooms WHERE worktree IS NOT NULL",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;

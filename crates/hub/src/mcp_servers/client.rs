@@ -114,6 +114,7 @@ struct Request {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub(crate) async fn mcp_tools(self: &Arc<Self>, id: i64, folder: &Path) -> Result<Value> {
         self.mcp_request(
             id,

@@ -665,11 +665,14 @@ fn writer_lock_holder(
     if should_defer_code_turn(job, running) {
         return Ok(Some(LockHolder::SameRoom));
     }
+    if crate::hub::is_general(conn, job.room_id)? {
+        return Ok(None);
+    }
     let Some(tree) = git::working_tree(&job.folder) else {
         return Ok(None);
     };
     for (&member, &(room, writes)) in running {
-        if !writes || room == job.room_id {
+        if !writes || room == job.room_id || crate::hub::is_general(conn, room)? {
             continue;
         }
         let folder = conn
@@ -772,6 +775,7 @@ pub(crate) fn admit_agent_turn(
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     turn.access = label_turn_access(&conn, &job, &turn)?;
     hub.set_admitted_access(&mut job, &mut turn);
+    hub.ensure_room_scratch(&conn, job.room_id)?;
     let holder = writer_lock_holder(&conn, &job, running)?;
     hub.note_lock_holder(member_id, holder);
     if holder.is_some() {
