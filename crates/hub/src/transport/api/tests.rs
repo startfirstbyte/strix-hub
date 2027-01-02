@@ -1375,34 +1375,18 @@ async fn labels_and_room_defaults_api() {
         );
 
         // 4. POST/rooms with faulty providers must roll back completely (0 rooms)
-        let (st, err_missing_folder) = post(
-            "/rooms",
-            json!({
-                "providers": [{ "provider": "claude", "master": true, "label_ids": [code_id] }]
-            }),
-        );
-        assert_eq!(st, 400);
-        assert!(
-            err_missing_folder["error"]
-                .as_str()
-                .unwrap()
-                .contains("folder")
-        );
-
-        let (st, err_blank_folder) = post(
-            "/rooms",
-            json!({
-                "folder": "   ",
-                "providers": [{ "provider": "claude", "master": true, "label_ids": [code_id] }]
-            }),
-        );
-        assert_eq!(st, 400);
-        assert!(
-            err_blank_folder["error"]
-                .as_str()
-                .unwrap()
-                .contains("folder")
-        );
+        for folder in [serde_json::Value::Null, json!("   ")] {
+            let (st, error) = post(
+                "/rooms",
+                json!({
+                    "folder": folder,
+                    "worktree": true,
+                    "providers": [{ "provider": "claude", "master": true, "label_ids": [code_id] }]
+                }),
+            );
+            assert_eq!(st, 400);
+            assert_eq!(error["error"], "A Git worktree requires a project folder");
+        }
 
         let (st, _) = post(
             "/rooms",
@@ -2639,4 +2623,41 @@ async fn creation_survives_a_dropped_request() {
         assert!(std::time::Instant::now() < deadline, "no room was created");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+#[tokio::test]
+async fn general_room_creation_route_accepts_null_and_rejects_a_worktree() {
+    let root = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::with_test_general_root(root.path()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    let room = tokio::task::spawn_blocking(move || {
+        let post = |worktree: bool| ureq::post(&format!("http://{addr}/rooms"))
+            .send_json(json!({"folder":null, "worktree":worktree, "providers":[{"provider":"claude","master":true}]}));
+        assert!(matches!(post(true),Err(ureq::Error::StatusCode(400))));
+        let defaults = |suffix: &str| ureq::get(&format!("http://{addr}/room-defaults{suffix}"))
+            .call().unwrap().body_mut().read_json::<serde_json::Value>().unwrap();
+        let seed = defaults("");
+        assert_eq!(defaults("?scope=general"), seed);
+        let room = post(false).unwrap().body_mut().read_json::<serde_json::Value>().unwrap();
+        assert_eq!(defaults(""), seed);
+        let general = defaults("?scope=general");
+        assert!(!general["from_room"].is_null());
+        assert_eq!(general["providers"][1]["enabled"], false);
+        let project = tempfile::tempdir().unwrap();
+        ureq::post(&format!("http://{addr}/rooms"))
+            .send_json(json!({"folder":project.path(),"providers":[{"provider":"codex","master":true}]})).unwrap();
+        assert_eq!(defaults("")["providers"][2]["master"], true);
+        assert_eq!(defaults("?scope=general"), general);
+        room
+    }).await.unwrap();
+    assert_eq!(room["general"], true);
+    assert!(room["folder"].is_null() && room["work_folder"].is_null());
+    assert!(
+        root.path()
+            .join("general")
+            .join(room["code"].as_str().unwrap())
+            .is_dir()
+    );
 }

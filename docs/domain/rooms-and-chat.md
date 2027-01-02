@@ -34,6 +34,18 @@ A room can work in a Git worktree of its own, so its writers do not wait for a w
 - A message that waits for a write turn of another room names that room. When the project folder can have a worktree and the waiting room has none, **Open a room in a new worktree** opens New Room with the switch on. It creates and sends nothing, and the message stays queued in its room.
 - An Antigravity turn in a worktree room is denied writes to each entry at the root of the project's working tree except `.git`, because its writers otherwise edit them without asking. It can still create a new file or folder directly in that root. Full access has no rule.
 
+## General Rooms
+
+A **General** room is a chat that belongs to no project: `rooms.project_id` is `NULL` and `rooms.folder` holds the room's scratch folder. A room with neither, left from older data, is not a General room. The user chooses **General chat (no folder)** on the New Room screen, or uses the `+` button of the sidebar's **General** group, which stays at the bottom. [General rooms](../../crates/hub/src/hub/general.rs).
+
+- The scratch folder is `<data_dir>-general/<code>`, a sibling of the Hub's data directory. Strix creates it with the room, never reuses an existing one, and recreates it if someone removes it while the room exists. Strix does not make it a Git repository and does not show it as a project folder.
+- Uploads, pasted images, previews and `hub_attach` work there. Canvas, the project file picker, worktrees, Git and pull request tracking, `hub_review_diff`, saved project rules, and skill files read from a project are off. The header hides **Canvas** and **Room info**.
+- Permission modes are those of project rooms: **Auto** by default, and **Full access** when the user turns it on. Agents can write outside the scratch folder when the mode allows it. A General room takes no writer lock against other rooms, so it can edit a repository that another room is working on.
+- Approvals are live cards only, with **Allow once** or **Deny**. No card saves a rule, and `hub_permission_request` is rejected. An Antigravity action that has to leave its sandbox ends the turn as `BLOCKED` on Linux unless the room has Full access.
+- Agents can use shared MCP servers only.
+- A new General room takes its team and labels from the latest General room, and project rooms take theirs from the latest project room.
+- Deleting the room waits for its turns and answer runs, then removes the scratch folder with the uploads in it. If a run does not exit in time or the removal fails, the folder stays and the Hub logs it. Files that agents wrote elsewhere stay.
+
 ## Message Routing and Wake-Ups
 
 - A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master. When exactly one task of the room waits for the user's answer, the message also wakes its assignee. A task that waits for a gate decision does not count.
@@ -52,6 +64,7 @@ A room can work in a Git worktree of its own, so its writers do not wait for a w
 ## Tests
 
 - [Worktree tests](../../crates/hub/src/hub/worktree/tests.rs) cover creation, its cleanup, deletion and the worktree offer against real Git repositories.
+- [General room tests](../../crates/hub/src/hub/general/tests.rs) cover creation, uploads, the project-only features that are off, deletion of the scratch folder and the writer lock.
 
 - `plain_user_message_wakes_only_the_master` covers where an unaddressed user message goes.
 - `post_with_reply_to_wakes_the_author_of_that_message` covers wake-ups from replies.

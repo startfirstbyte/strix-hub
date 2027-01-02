@@ -33,6 +33,7 @@ export type ChatProps = {
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
+  general?: boolean;
   permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
   onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
@@ -59,6 +60,7 @@ export default function Chat(props: ChatProps) {
   const attachments = useAttachments({
     code,
     hasFolder: props.hasFolder,
+    general: props.general,
     onUploadDiscarded: () => props.onChatEvent({ kind: "uploadDiscarded" }),
     onError: setError,
   });
@@ -137,6 +139,7 @@ export default function Chat(props: ChatProps) {
         code={code}
         compact={props.compact}
         hasFolder={props.hasFolder}
+        general={props.general}
         master={master}
         providers={providers}
         permissionMode={props.permissionMode}

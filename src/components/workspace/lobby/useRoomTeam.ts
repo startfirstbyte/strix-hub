@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { hub } from "../../../lib/api";
+import { hub, type RoomScope } from "../../../lib/api";
 import { indexProviders, PROVIDERS } from "../../../lib/providers";
 import { labelListOptions } from "../../../stores/libraryQueries";
 import { providerCatalogOptions } from "../../../stores/providerCatalog";
@@ -8,11 +8,11 @@ import type { NewRoomDraft } from "./newRoomDraft";
 import { connected, resolveRoomProviders } from "./roomProviders";
 
 /** The team a new room would open with, from data read for this visit. Null until every read has answered. */
-export function useRoomTeam(choice: NewRoomDraft["choice"]) {
+export function useRoomTeam(choice: NewRoomDraft["choice"], scope: RoomScope = "project") {
   // The team is read fresh for each visit, so it follows the last room and what is connected now.
   const defaultsQuery = useQuery({
-    queryKey: ["roomDefaults"],
-    queryFn: hub.roomDefaults,
+    queryKey: ["roomDefaults", scope],
+    queryFn: () => hub.roomDefaults(scope),
     retry: false,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,

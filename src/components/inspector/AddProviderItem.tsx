@@ -27,6 +27,8 @@ export default function AddProviderItem(props: {
   const { busy, run } = changes;
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const cliMissing = Boolean(cli && !cli.path);
+  // A General room has no project folder: its agents work in the room's scratch folder.
+  const canWork = Boolean(room.folder) || Boolean(room.general);
   // An untouched draft names the first listed model, so the agent never starts on an unnamed default.
   const { model, effort } = resolveAgentModel(provider.id, cli?.models, draft.selection);
 
@@ -74,7 +76,7 @@ export default function AddProviderItem(props: {
       )}
 
       {cliMissing && <p className="xs err">{provider.missingMessage}</p>}
-      {!room.folder && <p className="xs err">This room has no project folder, so agents can&apos;t work here.</p>}
+      {!canWork && <p className="xs err">This room has no project folder, so agents can&apos;t work here.</p>}
 
       <div className="prov-actions">
         <span className="grow" />
@@ -89,7 +91,7 @@ export default function AddProviderItem(props: {
         <button
           type="button"
           className="pri-sm"
-          disabled={busy || cliMissing || !room.folder}
+          disabled={busy || cliMissing || !canWork}
           onClick={() => {
             props.onLeaving();
             run(() => hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, model, effort));

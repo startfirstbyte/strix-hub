@@ -31,6 +31,7 @@ const CONTEXT_DETAIL_CHARS: usize = 120;
 pub(crate) struct ActiveRun {
     message_id: i64,
     cancel: CancellationToken,
+    pub(super) exited: CancellationToken,
 }
 
 /// Why a queued message cannot be sent now.
@@ -86,7 +87,11 @@ pub(crate) struct AnswerSlot {
 
 impl Drop for AnswerSlot {
     fn drop(&mut self) {
-        crate::lock_or_recover(&self.hub.answer_runs, "answer_runs").remove(&self.member_id);
+        if let Some(run) =
+            crate::lock_or_recover(&self.hub.answer_runs, "answer_runs").remove(&self.member_id)
+        {
+            run.exited.cancel();
+        }
     }
 }
 
@@ -114,6 +119,7 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
         let folder = folder.context("The agent has no project folder")?;
+        self.ensure_room_scratch(&conn, member.room_id)?;
         let prompt = self.answer_prompt(&conn, &member, message_id)?;
         let cancel = CancellationToken::new();
         {
@@ -128,6 +134,7 @@ impl Hub {
                 "{MAX_ANSWER_RUNS} answers are already running. Try again when one ends"
             );
             let run = ActiveRun {
+                exited: CancellationToken::new(),
                 message_id,
                 cancel: cancel.clone(),
             };
@@ -251,10 +258,15 @@ impl Hub {
             [member.room_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let folder = if is_general(conn, member.room_id)? {
+            "this room's scratch folder"
+        } else {
+            "the project folder"
+        };
         let mut out = format!(
             "You are {label}, answering one message that the user sent in the Strix room \"{room}\". \
 Your main run is busy or waiting for another agent, so change nothing: no file, command, task, \
-or message. Answer from what you can read in the project folder and from the context below. \
+or message. Answer from what you can read in {folder} and from the context below. \
 When asked what you or another agent is doing, answer from \"Right now\": it is all you know of \
 the running work. Reply in the user's language.\n\n\
 If the message is a pure question that needs no action of any kind, end your reply with a last \

@@ -39,6 +39,7 @@ fn job_in(dir: &Path, session: Option<&str>) -> AgentJob {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        is_general: false,
         mcp_tools: false,
         protected_folder: None,
     }
@@ -524,6 +525,7 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        is_general: false,
         mcp_tools: false,
         protected_folder: None,
     };
@@ -609,6 +611,7 @@ fn claude_allowed_tools_include_approved_rules() {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        is_general: false,
         mcp_tools: false,
         protected_folder: None,
     };

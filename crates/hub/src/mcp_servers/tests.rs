@@ -63,7 +63,10 @@ pub(crate) fn test_hub() -> Hub {
 }
 
 fn setup() -> (Hub, Arc<Fake>) {
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    with_fake_secrets(Hub::new(crate::db::open_in_memory().unwrap()))
+}
+
+fn with_fake_secrets(hub: Hub) -> (Hub, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
     assert!(hub.mcp_secrets.set(Secrets::new(fake.clone())).is_ok());
     (hub, fake)

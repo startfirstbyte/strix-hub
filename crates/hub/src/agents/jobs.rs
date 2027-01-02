@@ -32,6 +32,7 @@ impl Hub {
         let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else {
             bail!("Choose a project folder before launching an agent");
         };
+        self.ensure_room_scratch(&conn, rid)?;
         let app = provider.app();
         let label = crate::hub::provider_display(app);
         let exists: bool = conn.query_row(
@@ -216,8 +217,8 @@ impl Hub {
         let is_master = row.master_member_id == Some(row.member_id);
         // Only the table: listing the servers would read the OS credential store.
         let mcp_tools = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE enabled = 1)",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE enabled = 1 AND (NOT ?1 OR shared = 1))",
+            [row.is_general],
             |r| r.get(0),
         )?;
         Ok(Some(AgentJob {
@@ -242,6 +243,7 @@ impl Hub {
             turn_rules: Vec::new(),
             handoff_due: false,
             claude_rules: Vec::new(),
+            is_general: row.is_general,
             mcp_tools,
         }))
     }
@@ -286,6 +288,7 @@ struct JobRow {
     status: MemberStatus,
     permission_mode: Option<RoomPermissionMode>,
     protected_folder: Option<String>,
+    is_general: bool,
 }
 
 /// Read the stored settings of a member who is still in the room.
@@ -295,7 +298,8 @@ fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<Jo
             "SELECT m.id, r.id, r.code, r.master_member_id, m.session_key, m.label,
                     m.app, m.model, m.effort, m.cli_session_id,
                     m.folder, r.mode, m.status, r.permission_mode,
-                    CASE WHEN r.worktree IS NOT NULL THEN p.folder END
+                    CASE WHEN r.worktree IS NOT NULL THEN p.folder END,
+                    r.project_id IS NULL AND r.folder IS NOT NULL
              FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN projects p ON p.id = r.project_id
              WHERE m.id = ?1",
@@ -317,6 +321,7 @@ fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<Jo
                     status: r.get(12)?,
                     permission_mode: r.get(13)?,
                     protected_folder: r.get(14)?,
+                    is_general: r.get(15)?,
                 })
             },
         )

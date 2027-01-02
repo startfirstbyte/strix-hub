@@ -469,3 +469,22 @@ fn a_master_handoff_logs_ids_without_message_text() {
     }
     assert!(!log.contains("private upload bug"), "{log}");
 }
+
+#[test]
+fn general_room_master_handoff_on_quota() {
+    for limit in [LIMIT, LIMIT_WITHOUT_RESET] {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::with_test_general_root(dir.path()));
+        let room = Room {
+            room: hub.create_test_general_room(),
+            hub,
+            _dir: dir,
+        };
+        let old = room.master();
+        let planner = room.join(Provider::Codex, &["Planning"]);
+        let request = room.ask("Plan the work");
+        room.fail(old, limit);
+        assert_eq!(room.master(), planner);
+        assert!(room.waits_for(planner, request));
+    }
+}

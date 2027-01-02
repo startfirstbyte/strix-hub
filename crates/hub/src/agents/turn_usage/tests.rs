@@ -29,6 +29,7 @@ fn hub_and_job(provider: Provider, session: Option<&str>) -> (Hub, AgentJob) {
         turn_rules: Vec::new(),
         handoff_due: false,
         claude_rules: Vec::new(),
+        is_general: false,
         mcp_tools: false,
         protected_folder: None,
     };

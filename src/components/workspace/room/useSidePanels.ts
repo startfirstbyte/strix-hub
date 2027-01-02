@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { loadSidePanels, saveSidePanels } from "../../../lib/viewMemory";
 import {
   BOTH_PANELS_MIN_WIDTH, canvasDropped, closePanel, finishClosing, openPanel, parseOpenedPanels, shownPanels, slidingPanel,
@@ -7,13 +7,31 @@ import {
 import { playSlide, slideOf } from "./panelSlide";
 
 /** Room info and Canvas beside the chat: which ones show, and the slide when one opens or closes. */
-export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | null>, onCanvasClosed: () => void) {
+export function useSidePanels(
+  code: string,
+  chatPane: RefObject<HTMLElement | null>,
+  onCanvasClosed: () => void,
+  hideProjectPanels = false,
+) {
   // Restored panels are there from the first frame, so they do not slide in.
   const [panels, setPanels] = useState<SidePanels>(() => ({ opened: parseOpenedPanels(loadSidePanels(code)), closing: null }));
-  useEffect(() => saveSidePanels(code, panels.opened.filter((panel) => panel !== "preview")), [code, panels.opened]);
   const [canvasFull, setCanvasFull] = useState(false);
   const [bothFit, setBothFit] = useState(false);
-  const settled = useRef({ panels, canvasFull, shown: shownPanels(panels, bothFit) });
+  const effectivePanels = useMemo<SidePanels>(
+    () => (hideProjectPanels
+      ? {
+        opened: panels.opened.filter((panel) => panel === "preview"),
+        closing: panels.closing === "preview" ? "preview" : null,
+      }
+      : panels),
+    [hideProjectPanels, panels],
+  );
+  const effectiveCanvasFull = !hideProjectPanels && canvasFull;
+  useEffect(
+    () => saveSidePanels(code, effectivePanels.opened.filter((panel) => panel !== "preview")),
+    [code, effectivePanels.opened],
+  );
+  const settled = useRef({ panels: effectivePanels, canvasFull: effectiveCanvasFull, shown: shownPanels(effectivePanels, bothFit) });
   /** How much of an interrupted slide was still hidden, from 0 to 1, so the next one starts there. */
   const interrupted = useRef<{ panel: SidePanel; hidden: number } | null>(null);
 
@@ -31,14 +49,14 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
 
   useLayoutEffect(() => {
     const before = settled.current;
-    const after = { panels, canvasFull, shown: shownPanels(panels, bothFit) };
+    const after = { panels: effectivePanels, canvasFull: effectiveCanvasFull, shown: shownPanels(effectivePanels, bothFit) };
     settled.current = after;
     const resumed = interrupted.current;
     interrupted.current = null;
 
-    const { closing } = panels;
+    const { closing } = effectivePanels;
     // A sliding Canvas is reported by finishClose instead. Closing another panel can also drop Canvas behind it.
-    if (canvasDropped(before.panels, panels)) {
+    if (canvasDropped(before.panels, effectivePanels)) {
       setCanvasFull(false);
       notifyCanvasClosed();
     }
@@ -65,36 +83,37 @@ export function useSidePanels(code: string, chatPane: RefObject<HTMLElement | nu
       const hidden = stop();
       if (hidden !== null) interrupted.current = { panel, hidden };
     };
-  }, [panels, canvasFull, bothFit, chatPane]);
+  }, [effectivePanels, effectiveCanvasFull, bothFit, chatPane]);
 
   const open = useCallback((panel: SidePanel) => {
+    if (hideProjectPanels && panel !== "preview") return;
     // An expanded Canvas covers Room info.
     if (panel !== "canvas") setCanvasFull(false);
     setPanels((current) => openPanel(current, panel));
-  }, []);
+  }, [hideProjectPanels]);
   const close = useCallback((panel: SidePanel) => {
     setPanels((current) => closePanel(current, panel, bothFit));
   }, [bothFit]);
 
-  const shown = shownPanels(panels, bothFit);
-  const infoOpen = shown.includes("info") && !canvasFull;
+  const shown = shownPanels(effectivePanels, bothFit);
+  const infoOpen = shown.includes("info") && !effectiveCanvasFull;
   const canvasOpen = shown.includes("canvas");
   const previewOpen = shown.includes("preview");
-  const previewVisible = previewOpen || panels.closing === "preview";
-  const infoVisible = infoOpen || panels.closing === "info";
-  const canvasVisible = canvasOpen || panels.closing === "canvas";
+  const previewVisible = previewOpen || effectivePanels.closing === "preview";
+  const infoVisible = infoOpen || effectivePanels.closing === "info";
+  const canvasVisible = canvasOpen || effectivePanels.closing === "canvas";
 
   function toggleCanvasFull() {
     if (!canvasOpen) return;
     // Last opened, so a window that gets narrow keeps showing the expanded Canvas.
     setPanels((current) => openPanel(current, "canvas"));
-    setCanvasFull(!canvasFull);
+    setCanvasFull(!effectiveCanvasFull);
   }
 
   return {
-    infoOpen, infoVisible, previewOpen, previewVisible, canvasOpen, canvasVisible, canvasFull, toggleCanvasFull, open, close,
+    infoOpen, infoVisible, previewOpen, previewVisible, canvasOpen, canvasVisible, canvasFull: effectiveCanvasFull, toggleCanvasFull, open, close,
     /** Canvas stays mounted behind Room info, so it keeps its page, zoom and comment draft. */
-    canvasMounted: canvasVisible || panels.opened.includes("canvas"),
+    canvasMounted: canvasVisible || effectivePanels.opened.includes("canvas"),
     /** The chat is narrow: Canvas takes the rest, or Room info is open in a small window. */
     chatCompact: canvasVisible || previewVisible || (infoVisible && !bothFit),
   };

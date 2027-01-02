@@ -189,6 +189,17 @@ pub(super) fn add_requests_in(
     }
     let tx = conn.unchecked_transaction()?;
     let m = member_by_id(&tx, member_id)?;
+    if crate::hub::is_general(&tx, m.room_id)? {
+        for denial in denials {
+            hub.log_blocked_action(
+                super::DenialSource::NotReviewable,
+                &denial.tool_name,
+                m.id,
+                m.room_id,
+            );
+        }
+        return Ok(vec![]);
+    }
     let task_id = hub.exec_task(member_id);
     let provider = provider_of(&m.app).to_string();
     // Always rules of the project: the authorized portion of the order is not recommended.
@@ -369,6 +380,12 @@ impl Hub {
         reason: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
+        if crate::hub::is_general(&self.conn(), m.room_id)? {
+            self.log_blocked_action(super::DenialSource::NotReviewable, tool, m.id, m.room_id);
+            bail!(
+                "This general chat cannot open permission cards. Stop the blocked operation and tell the user; they can enable Full access."
+            );
+        }
         let command = command.trim();
         if m.app == Provider::Codex.app() {
             self.log_blocked_action(super::DenialSource::NotReviewable, tool, m.id, m.room_id);

@@ -63,7 +63,7 @@ enum LiveApprovalStart {
 
 enum InTurnStart {
     Immediate(PromptOutcome),
-    AutoLive(Member),
+    Live(Member),
     Waiting {
         member: Member,
         id: i64,
@@ -207,7 +207,11 @@ impl Hub {
                             || (provider == Provider::Antigravity.app()
                                 && tool == "AntigravityCommand")
                     }
-                    Some(RoomPermissionMode::FullAccess) | None => false,
+                    Some(RoomPermissionMode::FullAccess) => {
+                        provider == Provider::Claude.app()
+                            && crate::hub::is_general(&conn, member.room_id)?
+                    }
+                    None => false,
                 };
             if !eligible {
                 self.log_blocked_action(DenialSource::TurnEnded, tool, member_id, member.room_id);
@@ -421,8 +425,11 @@ impl Hub {
         if let Some(outcome) = self.check_in_turn_write_policy(&m, mode, tool, input)? {
             return Ok(InTurnStart::Immediate(outcome));
         }
-        if mode == Some(RoomPermissionMode::Auto) {
-            return Ok(InTurnStart::AutoLive(m));
+        if mode == Some(RoomPermissionMode::Auto)
+            || (mode == Some(RoomPermissionMode::FullAccess)
+                && crate::hub::is_general(&self.conn(), m.room_id)?)
+        {
+            return Ok(InTurnStart::Live(m));
         }
         if self.is_covered_by_always_rule(&m, tool, input)? {
             return Ok(InTurnStart::Immediate(PromptOutcome::Allow));
@@ -465,7 +472,7 @@ impl Hub {
             .await?;
         let (m, id, mut rx, _pause) = match start {
             InTurnStart::Immediate(outcome) => return Ok(outcome),
-            InTurnStart::AutoLive(m) => {
+            InTurnStart::Live(m) => {
                 return self
                     .ask_live_in_turn(m, trimmed_tool, input.clone(), wait)
                     .await;

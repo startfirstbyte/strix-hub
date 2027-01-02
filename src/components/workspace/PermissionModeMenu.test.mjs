@@ -230,7 +230,19 @@ test("for a new room the menu names the folder and says when Full access starts"
     assert.doesNotMatch(await confirm(), /Folder:/);
     await act(async () => trigger().click());
 
-    await render({ value: "full_access" });
+    await render({ newRoomGeneral: true, newRoomFolder: undefined });
+    const generalText = await confirm();
+    assert.match(generalText, /Room: General chat/);
+    assert.doesNotMatch(generalText, /Folder:/);
+    assert.match(generalText, /Writers can reach files anywhere on this computer\. Starts when the room opens\./);
+    await act(async () => trigger().click());
+
+    await render({ value: "full_access", newRoomGeneral: true, newRoomFolder: undefined });
+    await act(async () => trigger().click());
+    assert.equal(document.querySelector('[role="status"]').textContent, "Starts for Claude when the room opens.");
+    await act(async () => trigger().click());
+
+    await render({ value: "full_access", newRoomGeneral: false, newRoomFolder: "/work/shop" });
     await act(async () => trigger().click());
     assert.equal(document.querySelector('[role="status"]').textContent, "Starts for Claude when the room opens.");
 

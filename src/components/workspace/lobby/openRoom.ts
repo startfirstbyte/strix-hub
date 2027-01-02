@@ -3,10 +3,15 @@ import { fileToBase64, type PendingFile } from "../chat/useAttachments";
 import { saveDraft } from "../chatDrafts";
 import { rememberFolder } from "./FolderPicker";
 
+/** Concrete destination of a room creation attempt. */
+export type ResolvedTarget =
+  | { readonly kind: "general" }
+  | { readonly kind: "folder"; readonly path: string };
+
 /** A room that was created but not opened yet, because a later step of the send failed. */
 export interface PendingRoom {
   room: RoomInfo;
-  folder: string;
+  target: ResolvedTarget;
   /** The team the room was created with, as JSON. */
   team: string;
   worktree: boolean;
@@ -102,6 +107,20 @@ async function sendTask(code: string, text: string, fileIds: number[]): Promise<
   return null;
 }
 
+function sameTarget(a: ResolvedTarget, b: ResolvedTarget): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "general":
+      return true;
+    case "folder":
+      return b.kind === "folder" && a.path === b.path;
+    default: {
+      const unknown: never = a;
+      return unknown;
+    }
+  }
+}
+
 /**
  * Create the room, set its permission, upload the files and send the task, in that order.
  * `pending` keeps the room and the uploads after a failure, so a retry neither creates a second
@@ -110,7 +129,7 @@ async function sendTask(code: string, text: string, fileIds: number[]): Promise<
 export async function openRoom(
   pending: { current: PendingRoom | null },
   request: {
-    folder: string;
+    target: ResolvedTarget;
     team: NewRoomProvider[];
     /** Give the room a Git worktree of its own. */
     worktree: boolean;
@@ -119,11 +138,12 @@ export async function openRoom(
     files: PendingFile[];
   },
 ): Promise<{ room: RoomInfo } | { failure: OpenFailure }> {
-  const { folder, team, mode, files, worktree } = request;
+  const { target, team, mode, files } = request;
+  const worktree = target.kind === "folder" && request.worktree;
   const teamKey = JSON.stringify(team);
 
   const kept = pending.current;
-  if (kept && (kept.folder !== folder || kept.team !== teamKey || kept.worktree !== worktree)) {
+  if (kept && (!sameTarget(kept.target, target) || kept.team !== teamKey || kept.worktree !== worktree)) {
     const failure = await discardRoom(kept);
     if (failure) return { failure };
     pending.current = null;
@@ -131,9 +151,10 @@ export async function openRoom(
 
   if (!pending.current) {
     try {
+      const folder = target.kind === "folder" ? target.path : null;
       const created = await hub.createLabelsRoom(folder, team, worktree);
-      rememberFolder(folder);
-      pending.current = { room: created, folder, team: teamKey, worktree, uploaded: new Map(), access: "auto" };
+      if (folder !== null) rememberFolder(folder);
+      pending.current = { room: created, target, team: teamKey, worktree, uploaded: new Map(), access: "auto" };
     } catch (e) {
       return { failure: { kind: "other", title: "The room could not be created", detail: String(e) } };
     }

@@ -17,14 +17,14 @@ export default function RoomChat({ code, data, compact, permissionMode, onOpenWo
   permissionMode: ChatProps["permissionMode"];
   onOpenWorktree: ChatProps["onOpenWorktree"];
   preview: ReturnType<typeof useRoomPreview>;
-  canvasOpener: CanvasOpener;
+  canvasOpener: CanvasOpener | null;
 }) {
   const { info } = data;
   return (
     <OpenPreviewContext.Provider value={preview.opener}>
       <OpenCanvasContext.Provider value={canvasOpener}>
         <Chat key={code} code={code} members={data.agents} files={data.files.data ?? EMPTY_FILES}
-          compact={compact} hasFolder={info ? !!info.folder : undefined}
+          compact={compact} hasFolder={info ? !!info.folder : undefined} general={Boolean(info?.general)}
           permissionMode={permissionMode}
           loadErrors={data.loadErrors}
           queued={data.queued ?? EMPTY_QUEUED}

@@ -11,12 +11,12 @@ import FolderPicker, { recentFolders } from "./lobby/FolderPicker";
 import LobbyFailureMessage, { fieldError } from "./lobby/LobbyFailureMessage";
 import {
   completeNewRoom, finishOpening, newRoomDraft, pendingRoom, removeNewRoomFiles, subscribeNewRoomDraft,
-  updateNewRoomDraft, type LobbyFailure, type NewRoomDraft,
+  updateNewRoomDraft, type LobbyFailure, type NewRoomDraft, type NewRoomTarget,
 } from "./lobby/newRoomDraft";
-import { openRoom } from "./lobby/openRoom";
+import { openRoom, type ResolvedTarget } from "./lobby/openRoom";
 import TaskComposer from "./lobby/TaskComposer";
 import TeamNotices from "./lobby/TeamNotices";
-import { useFullAccessGrant } from "./lobby/useFullAccessGrant";
+import { useFullAccessGrant, type FullAccessTarget } from "./lobby/useFullAccessGrant";
 import { useRoomTeam } from "./lobby/useRoomTeam";
 import WorktreeSwitch from "./lobby/WorktreeSwitch";
 import PermissionModeMenu from "./PermissionModeMenu";
@@ -28,17 +28,41 @@ function toWaiting(file: PendingFile): PendingFile {
   return { ...details, status: "waiting" };
 }
 
+function resolvedFolder(target: NewRoomTarget, recentFolder: string | null): string | null {
+  switch (target.kind) {
+    case "general":
+      return null;
+    case "folder":
+      return target.path;
+    case "default":
+      return recentFolder;
+    default: {
+      const unknown: never = target;
+      return unknown;
+    }
+  }
+}
+
+function grantTarget(isGeneral: boolean, cleanFolder: string | null): FullAccessTarget {
+  return isGeneral ? { kind: "general" } : { kind: "folder", path: cleanFolder };
+}
+
+function writerLabels(team: { provider: string }[] | null) {
+  return team?.map((row) => ({ label: PROVIDERS.find((meta) => meta.id === row.provider)?.title ?? row.provider }));
+}
+
 export default function Lobby({ onCreated, onOpenConnections, request }: {
   onCreated: (r: RoomInfo) => void;
   onOpenConnections: () => void;
-  /** The navigation that opened the Lobby. A new object with a folder selects that folder again. */
-  request?: { folder?: string; worktree?: boolean };
+  /** The navigation that opened the Lobby. A new object with a folder or general selects that target again. */
+  request?: { folder?: string; worktree?: boolean; general?: boolean };
 }) {
   // The setup outlives this screen; see newRoomDraft.
   const draft = useSyncExternalStore(subscribeNewRoomDraft, newRoomDraft);
   const { worktree, choice, files, failure, opening: busy } = draft;
   const [recentFolder] = useState(() => recentFolders()[0] ?? null);
-  const folder = draft.folder ?? recentFolder;
+  const isGeneral = draft.target.kind === "general";
+  const folder = resolvedFolder(draft.target, recentFolder);
   const [task, setTask] = useState(loadNewRoomTask);
   const folderChip = useRef<HTMLButtonElement>(null);
 
@@ -51,35 +75,54 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   }
 
   function selectFolder(old: NewRoomDraft, next: string, keptWorktree: boolean): Partial<NewRoomDraft> {
-    return { folder: next, worktree: keptWorktree, failure: old.failure?.kind === "folder" ? null : old.failure };
+    return {
+      target: { kind: "folder", path: next },
+      worktree: keptWorktree,
+      failure: old.failure?.kind === "folder" ? null : old.failure,
+    };
+  }
+
+  function selectGeneral(old: NewRoomDraft): Partial<NewRoomDraft> {
+    return {
+      target: { kind: "general" },
+      worktree: false,
+      failure: old.failure?.kind === "folder" ? null : old.failure,
+    };
   }
 
   function changeFolder(next: string) {
     // The switch was turned on for the folder it was shown beside.
-    updateNewRoomDraft((old) => selectFolder(old, next, next === (old.folder ?? recentFolder) && old.worktree));
+    updateNewRoomDraft((old) => {
+      const previous = resolvedFolder(old.target, recentFolder);
+      return selectFolder(old, next, next === previous && old.worktree);
+    });
   }
 
-  // A project shortcut selects its folder, over the one the user chose before leaving.
-  const applyRequest = useEffectEvent((next: { folder?: string; worktree?: boolean } | undefined) => {
+  // A project or General shortcut selects its target, over the one the user chose before leaving.
+  const applyRequest = useEffectEvent((next: { folder?: string; worktree?: boolean; general?: boolean } | undefined) => {
+    if (next?.general) {
+      updateNewRoomDraft(selectGeneral);
+      return;
+    }
     const target = next?.folder;
     if (target) updateNewRoomDraft((old) => selectFolder(old, target, next.worktree ?? false));
   });
   useLayoutEffect(() => applyRequest(request), [request]);
 
-  const { team, noneConnected, loadError, clis, labels, reload } = useRoomTeam(choice);
+  const { team, noneConnected, loadError, clis, labels, reload } = useRoomTeam(choice, isGeneral ? "general" : "project");
   const cleanFolder = folder?.trim() || null;
   const worktreeQuery = useQuery({
     queryKey: ["folderWorktree", cleanFolder],
     queryFn: () => hub.folderWorktree(cleanFolder ?? ""),
-    enabled: cleanFolder !== null,
+    enabled: !isGeneral && cleanFolder !== null,
     retry: false,
     // Another room can start or finish writing while this screen is open.
     refetchInterval: 5000,
   });
   // Kept while the Hub has not answered yet: a quick Enter must not open the room in the project folder.
-  const useWorktree = worktree && worktreeQuery.data?.available !== false;
+  const useWorktree = !isGeneral && worktree && worktreeQuery.data?.available !== false;
 
-  const access = useFullAccessGrant(cleanFolder, team);
+  const access = useFullAccessGrant(grantTarget(isGeneral, cleanFolder), team);
 
   function addFiles(list: File[], fromPaste = false) {
     if (newRoomDraft().opening || !list.length) return;
@@ -103,7 +146,12 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
   /** `leaveOut` holds the local IDs of files the user chose not to send. */
   async function open(overrides: { mode?: RoomPermissionMode; leaveOut?: string[] } = {}) {
     if (newRoomDraft().opening || noneConnected) return;
-    if (!cleanFolder) {
+    let resolvedTarget: ResolvedTarget;
+    if (isGeneral) {
+      resolvedTarget = { kind: "general" };
+    } else if (cleanFolder) {
+      resolvedTarget = { kind: "folder", path: cleanFolder };
+    } else {
       setFailure({ kind: "folder" });
       folderChip.current?.focus();
       return;
@@ -121,7 +169,7 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
     // Results go to the draft, so they are kept when the user leaves the screen meanwhile.
     try {
       const result = await openRoom(pendingRoom, {
-        folder: cleanFolder,
+        target: resolvedTarget,
         team,
         mode: overrides.mode ?? access.mode,
         worktree: useWorktree,
@@ -181,9 +229,11 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
           />
           <div className="setup-row setup-context">
             <FolderPicker
+              general={isGeneral}
               folder={folder}
               busy={busy}
               onSelect={changeFolder}
+              onSelectGeneral={() => updateNewRoomDraft(selectGeneral)}
               onError={(detail) => setFailure({ kind: "notice", title: "The folder dialog could not be opened", detail })}
               {...fieldError(failure, "folder")}
               chipRef={folderChip}
@@ -204,8 +254,9 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
               />
               <PermissionModeMenu
                 value={access.mode}
-                fullAccessWriters={team?.map((row) => ({ label: PROVIDERS.find((meta) => meta.id === row.provider)?.title ?? row.provider }))}
-                newRoomFolder={cleanFolder}
+                fullAccessWriters={writerLabels(team)}
+                newRoomGeneral={isGeneral}
+                newRoomFolder={isGeneral ? undefined : cleanFolder}
                 disabled={busy}
                 saving={false}
                 working={busy}
@@ -215,7 +266,9 @@ export default function Lobby({ onCreated, onOpenConnections, request }: {
               />
             </div>
           </div>
-          <WorktreeSwitch found={worktreeQuery.data} on={useWorktree} busy={busy} onChange={(on) => updateNewRoomDraft({ worktree: on })} />
+          {!isGeneral && (
+            <WorktreeSwitch found={worktreeQuery.data} on={useWorktree} busy={busy} onChange={(on) => updateNewRoomDraft({ worktree: on })} />
+          )}
         </div>
         {failure && (
           <LobbyFailureMessage

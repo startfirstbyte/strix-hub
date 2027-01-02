@@ -29,7 +29,7 @@ impl WorktreeRoom {
             .code;
         hub.conn()
             .execute(
-                "UPDATE rooms SET folder = ?2 WHERE code = ?1",
+                "UPDATE rooms SET worktree = ?2, folder = ?2 WHERE code = ?1",
                 params![code, text(work.path())],
             )
             .unwrap();
@@ -254,7 +254,7 @@ fn missing_worktree_does_not_mark_the_project_missing() {
     room.hub
         .conn()
         .execute(
-            "UPDATE rooms SET folder = ?2 WHERE code = ?1",
+            "UPDATE rooms SET worktree = ?2, folder = ?2 WHERE code = ?1",
             params![room.code, text(&gone)],
         )
         .unwrap();

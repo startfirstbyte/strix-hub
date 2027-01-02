@@ -32,18 +32,120 @@ function parentName(folder: string): string | undefined {
   return folder.split(/[\\/]/).filter(Boolean).at(-2);
 }
 
+function chipLabel(general: boolean, cleanFolder: string | null): string {
+  if (general) return "General";
+  return cleanFolder ? folderName(cleanFolder) : "Choose a folder";
+}
+
+function FolderMenu({
+  general,
+  cleanFolder,
+  query,
+  matches,
+  recentCount,
+  onQuery,
+  onChooseGeneral,
+  onChooseFolder,
+  onBrowse,
+  onClose,
+}: {
+  general: boolean;
+  cleanFolder: string | null;
+  query: string;
+  matches: string[];
+  recentCount: number;
+  onQuery: (value: string) => void;
+  onChooseGeneral: () => void;
+  onChooseFolder: (folder: string) => void;
+  onBrowse: () => void;
+  onClose: () => void;
+}) {
+  const q = query.trim().toLowerCase();
+  return (
+    <div
+      className="prov-pop setup-menu setup-folders"
+      role="dialog"
+      aria-label="Project folder"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="prov-line"
+        aria-pressed={general}
+        onClick={onChooseGeneral}
+      >
+        {Icon.comment(16)}
+        <span className="prov-line-text">
+          <span className="prov-line-name">General chat (no folder)</span>
+        </span>
+        {general && Icon.check(16)}
+      </button>
+      <div className="hr setup-hr" />
+      <input
+        className="field setup-search"
+        type="text"
+        autoFocus
+        aria-label="Search recent folders"
+        placeholder="Search recent folders"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (matches[0]) onChooseFolder(matches[0]);
+        }}
+      />
+      {matches.map((f, i) => (
+        <button
+          key={f}
+          type="button"
+          className={`prov-line ${q && i === 0 ? "is-first-match" : ""}`}
+          title={f}
+          aria-pressed={f === cleanFolder}
+          onClick={() => onChooseFolder(f)}
+        >
+          <span className="prov-line-text">
+            <span className="prov-line-name">{folderName(f)}</span>
+            <span className="prov-line-sub is-wrap">{f}</span>
+          </span>
+          {f === cleanFolder && Icon.check(16)}
+        </button>
+      ))}
+      {matches.length === 0 && (
+        <p className="small muted" role="status">
+          {recentCount === 0 ? "No recent folders yet." : "No recent folder matches."}
+        </p>
+      )}
+      <div className="hr setup-hr" />
+      <button type="button" className="prov-line" onClick={onBrowse}>
+        {Icon.folder(16)}
+        <span className="small">Browse for a folder…</span>
+      </button>
+    </div>
+  );
+}
+
 export default function FolderPicker({
+  general,
   folder,
   busy,
   onSelect,
+  onSelectGeneral,
   onError,
   invalid,
   describedBy,
   chipRef,
 }: {
+  general: boolean;
   folder: string | null;
   busy: boolean;
   onSelect: (folder: string) => void;
+  onSelectGeneral: () => void;
   onError: (error: string) => void;
   invalid?: boolean;
   describedBy?: string;
@@ -77,6 +179,11 @@ export default function FolderPicker({
     closeMenu();
   }
 
+  function chooseGeneral() {
+    onSelectGeneral();
+    closeMenu();
+  }
+
   async function pick() {
     setMenu(false);
     try {
@@ -99,64 +206,24 @@ export default function FolderPicker({
   return (
     <div className="setup-item" ref={folderWrap}>
       {menu && (
-        <div
-          className="prov-pop setup-menu setup-folders"
-          role="dialog"
-          aria-label="Project folder"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              closeMenu();
-            }
-          }}
-        >
-          <input
-            className="field setup-search"
-            type="text"
-            autoFocus
-            aria-label="Search recent folders"
-            placeholder="Search recent folders"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              if (matches[0]) choose(matches[0]);
-            }}
-          />
-          {matches.map((f, i) => (
-            <button
-              key={f}
-              type="button"
-              className={`prov-line ${q && i === 0 ? "is-first-match" : ""}`}
-              title={f}
-              aria-pressed={f === cleanFolder}
-              onClick={() => choose(f)}
-            >
-              <span className="prov-line-text">
-                <span className="prov-line-name">{folderName(f)}</span>
-                <span className="prov-line-sub is-wrap">{f}</span>
-              </span>
-              {f === cleanFolder && Icon.check(16)}
-            </button>
-          ))}
-          {matches.length === 0 && (
-            <p className="small muted" role="status">
-              {recent.length === 0 ? "No recent folders yet." : "No recent folder matches."}
-            </p>
-          )}
-          <div className="hr setup-hr" />
-          <button type="button" className="prov-line" onClick={() => void pick()}>
-            {Icon.folder(16)}
-            <span className="small">Browse for a folder…</span>
-          </button>
-        </div>
+        <FolderMenu
+          general={general}
+          cleanFolder={cleanFolder}
+          query={query}
+          matches={matches}
+          recentCount={recent.length}
+          onQuery={setQuery}
+          onChooseGeneral={chooseGeneral}
+          onChooseFolder={choose}
+          onBrowse={() => void pick()}
+          onClose={closeMenu}
+        />
       )}
       <button
         ref={trigger}
         type="button"
         className="folder-chip setup-chip"
-        title={cleanFolder ?? undefined}
+        title={general ? "General chat (no folder)" : (cleanFolder ?? undefined)}
         aria-haspopup="dialog"
         aria-expanded={menu}
         aria-invalid={invalid || undefined}
@@ -167,9 +234,9 @@ export default function FolderPicker({
           setMenu(!menu);
         }}
       >
-        {Icon.folder(18)}
-        <span className="cut">{cleanFolder ? folderName(cleanFolder) : "Choose a folder"}</span>
-        {parent && <span className="setup-sub cut">{parent}</span>}
+        {general ? Icon.comment(18) : Icon.folder(18)}
+        <span className="cut">{chipLabel(general, cleanFolder)}</span>
+        {!general && parent && <span className="setup-sub cut">{parent}</span>}
         {Icon.chevronDown(14)}
       </button>
     </div>
