@@ -25,8 +25,10 @@ export default function Skills() {
   const [archived, setArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const toggle = useSkillSwitch(setToast);
+  // A new object per call, so the same text twice restarts the timer.
+  const [toast, setToast] = useState<{ message: string } | null>(null);
+  const showToast = (message: string) => setToast({ message });
+  const toggle = useSkillSwitch(showToast);
 
   useEffect(() => {
     if (!toast) return;
@@ -57,20 +59,20 @@ export default function Skills() {
   function handleSaved(saved: SkillDetail, wasNew: boolean) {
     cacheSavedSkill(client, saved);
     if (wasNew) setSelection({ kind: "skill", id: saved.id });
-    setToast(`Saved - revision ${saved.revision}`);
+    showToast(`Saved - revision ${saved.revision}`);
   }
 
   function handleArchived(summary: SkillSummary) {
     cacheMovedSkill(client, summary, false);
     setSelection(null);
-    setToast("Skill archived");
+    showToast("Skill archived");
   }
 
   function handleRestored(summary: SkillSummary) {
     cacheMovedSkill(client, summary, true);
     setArchived(false);
     setSelection({ kind: "skill", id: summary.id });
-    setToast("Skill restored");
+    showToast("Skill restored");
   }
 
   const editor: SkillEditorHandlers = {
@@ -152,7 +154,7 @@ export default function Skills() {
 
         {toast && (
           <div className="toast-dock" role="status" aria-live="polite">
-            <span className="toast">✓ {toast}</span>
+            <span className="toast">✓ {toast.message}</span>
           </div>
         )}
       </section>

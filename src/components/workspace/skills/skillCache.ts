@@ -26,6 +26,9 @@ export function cacheSavedSkill(client: QueryClient, saved: SkillDetail) {
     summary,
     ...existing.filter((item) => item.id !== saved.id),
   ]);
+  client.setQueryData(skillListOptions(!saved.archived).queryKey, (existing) =>
+    existing?.filter((item) => item.id !== saved.id),
+  );
   void client.invalidateQueries({ queryKey: ["skills"] });
   // A new revision can change or drop a script, which ends its trust.
   void client.invalidateQueries({ queryKey: skillScriptTrustsOptions(saved.id).queryKey });
