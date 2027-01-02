@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearSentDraft, loadDraft, pruneDrafts, saveDraft } from "./chatDrafts.ts";
+import { clearSentDraft, loadDraft, loadNewRoomTask, pruneDrafts, saveDraft, saveNewRoomTask } from "./chatDrafts.ts";
 
 function useStorage(restore) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -48,4 +48,21 @@ test("forgets the drafts and side panels of closed rooms only", (context) => {
   storage.set("strix.lastRoom", "open");
   pruneDrafts(["open"]);
   assert.deepEqual([...storage.keys()], ["strix.draft.open", "strix.sidePanels.open", "strix.lastRoom"]);
+});
+
+test("neither stores nor restores text too long to open the window with", (context) => {
+  const storage = useStorage(context.after.bind(context));
+  const huge = "x".repeat(2_000_000);
+  storage.set("strix.draft.gamma", huge);
+  storage.set("strix.newRoomTask", huge);
+  assert.equal(loadDraft("gamma"), "");
+  assert.equal(loadNewRoomTask(), "");
+
+  saveDraft("gamma", "Short");
+  const clear = clearSentDraft("gamma");
+  saveDraft("gamma", huge);
+  saveNewRoomTask(huge);
+  assert.equal(storage.size, 0);
+  assert.equal(clear(), false);
+  assert.equal(clearSentDraft("gamma")(), true);
 });
